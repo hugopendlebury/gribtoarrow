@@ -1,6 +1,6 @@
 ## Goal
 
-GribToArrow is a C / C++ project which uses C++20 and creates a python module to simplify working with files in the GRIB Format 
+GribToArrow is a C / C++ project which uses C++17 and creates a python module to simplify working with files in the GRIB Format 
 (GRIdded Binary or General Regularly-distributed Information in Binary form).
 
 Under the hood it uses the ECMWF eccodes library. This is wrapped in C++ and exposed to python via the library pybind11 and Apache Arrow. If
@@ -236,3 +236,8 @@ used instead.
 ## Documention
 
     Doc string have been added to grib_to_arrow and it should be possible to generate documents using Sphinx.
+
+## Development (uv)
+
+`uv` is used for the dev/test environment (dependency groups `dev` and `test` are defined in `pyproject.toml`).
+The build backend migration to scikit-build-core is in progress, so the build steps above may change.

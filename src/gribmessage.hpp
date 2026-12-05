@@ -1,34 +1,43 @@
 #ifndef GRIB_MESSAGE_H_INCLUDED
 #define GRIB_MESSAGE_H_INCLUDED
 
-#include <cmath>
-#include <utility>
-#include <memory>
-#include <iostream>
 #include <chrono>
-#include <sstream>
-#include <time.h>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <variant>
+#include <vector>
 #include <arrow/api.h>
-#include <arrow/python/pyarrow.h>
 #include "eccodes.h"
-#include "gribreader.hpp"
-#include "caster.hpp"
-
-
-using namespace std;
 
 class GribReader;
 class GridArea;
 class GribLocationData;
+
+// RAII deleter for codes_handle
+struct CodesHandleDeleter
+{
+    void operator()(codes_handle* handle) const noexcept
+    {
+        if (handle != nullptr) {
+            codes_handle_delete(handle);
+        }
+    }
+};
 
 class GribMessage
 {
 
     public:
 
-        GribMessage(GribReader* reader, 
-                    codes_handle* handle, 
+        // Takes ownership of the handle (it is released with codes_handle_delete)
+        // The reader must outlive the message.
+        GribMessage(GribReader* reader,
+                    codes_handle* handle,
                     long message_id);
+
+        GribMessage(const GribMessage&) = delete;
+        GribMessage& operator=(const GribMessage&) = delete;
 
         long getGribMessageId();
         double getLatitudeOfFirstPoint();
@@ -39,61 +48,53 @@ class GribMessage
         //In some instances different coordinate systems appear to be used
         //eg sometime it's -180 / 180 (Mercator)
         //   othertimes it's 0 / 360
+        //These return the longitude normalised to the range (-180, 180]
         double getStandardisedLongitudeOfFirstPoint();
         double getStandardisedLongitudeOfLastPoint();
 
-        string getShortName();
-        string getCodesHandleAddress();
-        string getObjectAddress();
-        string getDate();
-        chrono::system_clock::time_point getChronoDate();
-        string getTime();
-        chrono::system_clock::time_point getObsDate();
+        std::string getShortName();
+        std::string getCodesHandleAddress();
+        std::string getObjectAddress();
+        std::string getDate();
+        // Date / time (UTC) of the message as a time point
+        std::chrono::system_clock::time_point getChronoDate();
+        std::string getTime();
+        // Validity date / time (UTC) of the message
+        std::chrono::system_clock::time_point getObsDate();
         long getDateNumeric();
         long getTimeNumeric();
         long getParameterId();
         long getModelNumber();
         long getStep();
-        string getStepUnits();
-        string getDataType();
-        long getStepRange();
-        long getHourOffset();
+        std::string getStepUnits();
+        std::string getDataType();
+        std::string getStepRange();
         long getEditionNumber();
         long getNumberOfPoints();
         long getGridDefinitionTemplateNumber();
         bool iScansNegatively();
         bool jScansPositively();
-        long getNumericParameterOrDefault(string parameterName, long defaultValue = -9999);
-        double getDoubleParameterOrDefault(string parameterName, double defaultValue = std::nan(""));
-        string getStringParameterOrDefault(string parameterName, string defaultValue = "");
+        long getNumericParameterOrDefault(std::string parameterName, long defaultValue = -9999);
+        double getDoubleParameterOrDefault(std::string parameterName, double defaultValue = std::nan(""));
+        std::string getStringParameterOrDefault(std::string parameterName, std::string defaultValue = "");
 
-        template <typename T> 
-        T tryGetParameter(string parameterName, T defaultValue = nullptr);
-
-        //template <typename T> 
-        //T tryGetKey(string parameterName);
-        std::variant<long, std::string, double, nullptr_t> tryGetKey(string parameterName);
+        std::variant<long, std::string, double, std::nullptr_t> tryGetKey(std::string parameterName);
 
         std::shared_ptr<arrow::Table> getData();
         std::shared_ptr<arrow::Table> getDataWithLocations();
-        ~ GribMessage();
-
-
+        ~GribMessage() = default;
 
     private:
-        string getStringParameter(string parameterName);
-        long getNumericParameter(string parameterName);
-        double getDoubleParameter(string parameterName);
+        std::string getStringParameter(std::string parameterName);
+        long getNumericParameter(std::string parameterName);
+        double getDoubleParameter(std::string parameterName);
         std::unique_ptr<GridArea> getGridArea();
         std::vector<double> colToVector(std::shared_ptr<arrow::ChunkedArray> columnArray);
-        GribLocationData* getLocationData(std::unique_ptr<GridArea> gridArea);
+        GribLocationData* getLocationData(const GridArea& gridArea);
         GribReader* _reader;
-        codes_handle* h;
+        std::unique_ptr<codes_handle, CodesHandleDeleter> h;
         long _message_id;
-        long gribVersion = 0;
-        double longitudeOfFirstGridPointInDegrees = 0.0;
-        double longitudeOfLastGridPointInDegrees = 0.0;
-   
+
 };
 
 #endif /*GRIB_MESSAGE_H_INCLUDED*/

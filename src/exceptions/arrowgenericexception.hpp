@@ -1,4 +1,6 @@
 #pragma once
+#include <stdexcept>
+#include <string>
 
 class ArrowGenericException :  public std::runtime_error
 {

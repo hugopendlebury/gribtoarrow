@@ -1,27 +1,21 @@
-#include <vector>
 #include <algorithm>
-//#include <ranges>
-#include <arrow/api.h>
-#include <arrow/dataset/dataset.h>
-#include <arrow/compute/api.h>
-
-#include "arrow/dataset/file_ipc.h"
-#include "arrow/table.h"
+#include <cstdio>
+#include <limits>
 #include <set>
-#include <arrow/result.h>
-#include <arrow/status.h>
-#include <arrow/compute/api_scalar.h>
-#include <arrow/dataset/file_ipc.h>
+#include <sstream>
+#include <vector>
+#include <arrow/api.h>
+#include <arrow/dataset/api.h>
+#include <arrow/compute/api.h>
 #include <arrow/compute/expression.h>
 #include <arrow/csv/api.h>
-#include <iostream>
+#include <arrow/result.h>
+#include <arrow/status.h>
+#include "eccodes.h"
 #include "arrowutils.hpp"
-#include "caster.hpp"
 #include "gridarea.hpp"
 #include "gribreader.hpp"
 #include "gribmessage.hpp"
-#include "gribmessageiterator.hpp"
-#include "caster.hpp"
 #include "converter.hpp"
 #include "gribhelpers.hpp"
 #include "exceptions/nosuchgribfileexception.hpp"
@@ -37,18 +31,23 @@ namespace cp = arrow::compute;
 namespace ad = arrow::dataset;
 
 GribReader::GribReader(string filepath) : filepath(filepath) {
-
-    m_endMessage = new GribMessage(
-                    this, 
-                    NULL, 
-                    -999l);
+    // Open the file before anything else is allocated so a throw leaks nothing
     fin = fopen(filepath.c_str(), "rb");
-    if (!fin || fin == NULL) {
+    if (fin == nullptr) {
         throw NoSuchGribFileException(filepath);
-    } 
-};
+    }
+}
 
-GribReader GribReader::withLocations(std::shared_ptr<arrow::Table> locations) {
+GribReader::~GribReader() {
+    // Delete any message we read ahead before closing the file
+    pendingMessage.reset();
+    if (fin != nullptr) {
+        fclose(fin);
+        fin = nullptr;
+    }
+}
+
+GribReader& GribReader::withLocations(std::shared_ptr<arrow::Table> locations) {
     //TODO - add some validation
     validateLocationFields(locations, " passed locations via arrow");
     locations = enrichLocationsWithSurrogateKey(locations);
@@ -87,11 +86,13 @@ std::shared_ptr<arrow::Table> GribReader::enrichLocationsWithSurrogateKey(std::s
     const bool hasSurrogateKey = columnsSet.find("surrogate_key") != columnsSet.end();
 
     if (!hasSurrogateKey) {
-        std::cout << "Enriching with surrogate_key field " << std::endl;
         auto numberOfRows = locationsTable->num_rows();
         auto surrogate_columns = createSurrogateKeyCol(numberOfRows);
-        auto skField = arrow::field("surrogate_key", arrow::uint16());
-        auto chunkedArray = std::make_shared<arrow::ChunkedArray>(arrow::ChunkedArray(surrogate_columns.ValueOrDie()));
+        if (!surrogate_columns.ok()) {
+            throw ArrowGenericException("Error creating surrogate key " + surrogate_columns.status().message());
+        }
+        auto skField = arrow::field("surrogate_key", arrow::uint32());
+        auto chunkedArray = std::make_shared<arrow::ChunkedArray>(surrogate_columns.ValueOrDie());
         auto locationsResult = locationsTable->AddColumn(0, skField, chunkedArray);
         if (!locationsResult.ok()) {
             std::string errDetails = "Error adding surrogate key " 
@@ -99,20 +100,19 @@ std::shared_ptr<arrow::Table> GribReader::enrichLocationsWithSurrogateKey(std::s
                 throw UnableToCreateArrowTableReaderException(errDetails);
             
         } 
-        auto newColumns = locationsResult.ValueOrDie()->ColumnNames();
         return locationsResult.ValueOrDie();
     }
     return locations;
 
 }
 
-GribReader GribReader::withEnabledStationFiltering(bool enableFiltering) {
+GribReader& GribReader::withEnabledStationFiltering(bool enableFiltering) {
     this->filteringEnabled = enableFiltering;
     return *this;
 }
 
 
-GribReader GribReader::withRepeatableIterator(bool repeatable) {
+GribReader& GribReader::withRepeatableIterator(bool repeatable) {
     this->isRepeatable = repeatable;
     return *this;
 }
@@ -140,23 +140,20 @@ void GribReader::validateConversionFields(std::shared_ptr<arrow::Table> conversi
     }
 }
 
-arrow::ArrayVector* GribReader::castColumn(std::shared_ptr<arrow::Table> locations, 
+arrow::ArrayVector GribReader::castColumn(std::shared_ptr<arrow::Table> locations,
                     std::string colName,
                     std::shared_ptr<arrow::DataType> fieldType) {
-    
-    auto table = locations.get();
-    auto col = table->GetColumnByName(colName).get();
+
+    auto col = locations->GetColumnByName(colName);
     cp::CastOptions castOptions;
     castOptions.to_type = fieldType.get();
 
-    auto chunkVector = new arrow::ArrayVector();
+    arrow::ArrayVector chunkVector;
 
-    for (auto chunk : col->chunks()) {
-        auto arr = chunk.get();
-        auto result = cp::Cast(*arr, fieldType.get(), castOptions);
+    for (const auto& chunk : col->chunks()) {
+        auto result = cp::Cast(*chunk, fieldType.get(), castOptions);
         if (result.ok()) {
-            auto converted = result.ValueOrDie();
-            chunkVector->emplace_back(converted);
+            chunkVector.emplace_back(result.ValueOrDie());
         } else{
             std::string errMsg = "Unable to cast conversion column " + colName + " " + result.status().message();
             throw InvalidSchemaException(errMsg);
@@ -193,8 +190,7 @@ std::shared_ptr<arrow::Table> GribReader::castTableFields(std::shared_ptr<arrow:
             fieldVector.push_back(arrow::field(colName, colType));
             
             auto chunkVector = castColumn(arrow_table, colName, colType);
-            auto col = table->GetColumnByName(colName).get();
-            auto chunkedArrayResult = col->Make(*chunkVector, colType);
+            auto chunkedArrayResult = arrow::ChunkedArray::Make(chunkVector, colType);
             if(chunkedArrayResult.ok()) {
                 resultsArray.emplace_back(chunkedArrayResult.ValueOrDie());
             }else {
@@ -207,12 +203,9 @@ std::shared_ptr<arrow::Table> GribReader::castTableFields(std::shared_ptr<arrow:
             //This whole thing seems to messy and complex
             //TODO - Investigate issue with swap 
             //This is a small table so although not ideal this will do for now
-            auto col = table->GetColumnByName(columnName).get();
+            auto col = table->GetColumnByName(columnName);
             fieldVector.push_back(arrow::field(columnName, col->type()));
-            auto chunkedArrayResult = col->Make(col->chunks(), col->type());
-            if(chunkedArrayResult.ok()) {
-                resultsArray.emplace_back(chunkedArrayResult.ValueOrDie());
-            }
+            resultsArray.emplace_back(col);
         }
     }
 
@@ -223,7 +216,7 @@ std::shared_ptr<arrow::Table> GribReader::castTableFields(std::shared_ptr<arrow:
 
 }
 
-GribReader GribReader::withLocations(std::string path){
+GribReader& GribReader::withLocations(std::string path){
 
     //Reads a CSV  with the location data and enriches it with a row_number / surrogate_key
 
@@ -245,8 +238,7 @@ enum conversionDataTypes {
 };
 
 
-GribReader GribReader::withConversions(std::string conversionsPath) {
-    cout << "Reading conversions CSV" << endl;
+GribReader& GribReader::withConversions(std::string conversionsPath) {
 
     auto fieldTypes = getConversionFieldDefinitions();
 
@@ -259,41 +251,39 @@ GribReader GribReader::withConversions(std::string conversionsPath) {
     return *this;
 }
 
-GribReader GribReader::withConversions(std::shared_ptr<arrow::Table> conversions) {
-    cout << "Setting conversions" << endl;
+GribReader& GribReader::withConversions(std::shared_ptr<arrow::Table> conversions) {
 
     //the table should contain 2 columns "lat" and "lon"
     validateConversionFields(conversions, " passed conversions via arrow");
-    std::cout << "Fields validated" << std::endl;
     conversions = castTableFields(conversions, " passed conversions via arrow",  getConversionFieldDefinitions());
         
     auto rowConversion = ColumnarTableToVector(conversions);
-    
-    for (auto row : rowConversion.ValueOrDie()) {
+    if (!rowConversion.ok()) {
+        throw ArrowGenericException("Error reading conversions " + rowConversion.status().message());
+    }
 
-        cout <<  "adding conversions" << endl ;
+    for (const auto& row : rowConversion.ValueOrDie()) {
 
-        
+        // TODO: row.ceilingValue is read but is not applied yet
         vector<pair<conversionMethods, optional<double>>> methods {
-                            make_pair(conversionMethods::Add, row.additionValue), 
-                            make_pair(conversionMethods::Subtract, row.subtractionValue), 
-                            make_pair(conversionMethods::Multiply, row.multiplicationValue), 
+                            make_pair(conversionMethods::Add, row.additionValue),
+                            make_pair(conversionMethods::Subtract, row.subtractionValue),
+                            make_pair(conversionMethods::Multiply, row.multiplicationValue),
                             make_pair(conversionMethods::Divide , row.divisionValue)
         };
 
         pair<conversionMethods, optional<double>> firstMatch;
         bool match = false;
-        for(auto row: methods) {
-            if(row.second.has_value()) {
+        for(const auto& method: methods) {
+            if(method.second.has_value()) {
                 match = true;
-                firstMatch = row;
+                firstMatch = method;
+                break;
             }
-
         }
 
         if (match) {
-            cout << "Adding to cache for " << row.parameterId << endl;
- 
+
             std::function<arrow::Result<arrow::Datum>(arrow::Datum, arrow::Datum)> conversionFunc;
 
             switch(firstMatch.first) {
@@ -319,9 +309,7 @@ GribReader GribReader::withConversions(std::shared_ptr<arrow::Table> conversions
                     break;
             }
 
-            auto converter = new Converter(conversionFunc, firstMatch.second.value());
-
-            conversion_funcs.emplace(row.parameterId, converter);
+            conversion_funcs.emplace(row.parameterId, Converter(conversionFunc, firstMatch.second.value()));
             
         }
         
@@ -335,90 +323,101 @@ optional<function<arrow::Result<shared_ptr<arrow::Array>>(shared_ptr<arrow::Arra
     if (match == conversion_funcs.end()) {
         return std::nullopt;
     } else {
-        return std::optional{*match->second};
+        return std::function<arrow::Result<std::shared_ptr<arrow::Array>>(std::shared_ptr<arrow::Array>)>(match->second);
     }
 }
 
-Iterator GribReader::begin() { 
-    if(isRepeatable) {
-        fseek(fin, 0, SEEK_SET);
-    }
-    if (!isExhausted || isRepeatable) {
-        std::cout << "Creating iterator" << endl;
-        codes_handle* h = codes_handle_new_from_file(0, fin, PRODUCT_GRIB, &err);
-        std::cout << "handle is " << h << std::endl;
-        if(h == nullptr || h == NULL || err != 0) {
-
+std::unique_ptr<GribMessage> GribReader::readMessage(bool failIfNoMessage) {
+    int err = 0;
+    codes_handle* h = codes_handle_new_from_file(0, fin, PRODUCT_GRIB, &err);
+    if (h == nullptr) {
+        if (failIfNoMessage || err != 0) {
             std::ostringstream oss;
             oss << "Error calling codes_handle_new_from_file got error code " << err
              << " whilst processing file " << filepath;
-
             throw GribException (oss.str());
         }
-        auto m = new GribMessage(this, h, 0l);
-        return Iterator(this, m, m_endMessage);
-    } else {
-        std::cout << "Iterator is exhausted returning end_message" << endl;
-        return Iterator( this,  m_endMessage, m_endMessage );
+        return nullptr;
+    }
+    // GribMessage takes ownership of the handle
+    return std::make_unique<GribMessage>(this, h, nextMessageId++);
+}
+
+void GribReader::startIteration() {
+    if (isRepeatable) {
+        pendingMessage.reset();
+        fseek(fin, 0, SEEK_SET);
+        isExhausted = false;
+        nextMessageId = 0;
+    }
+    if (!isExhausted && !pendingMessage) {
+        // The first message must exist, this reports files which aren't grib (e.g. compressed) early
+        if (nextMessageId == 0) {
+            pendingMessage = readMessage(true);
+        }
     }
 }
 
-Iterator GribReader::end()   {
-
-    return Iterator( this,  m_endMessage, m_endMessage );
-
-} 
-
-std::optional<GribLocationData*> GribReader::getLocationDataFromCache(std::unique_ptr<GridArea>& area) {
-
-    //check the cache
-    auto ga = *area.get();
-    auto cache_result = location_cache.find(ga);
-    return cache_result != location_cache.end() ? std::optional<GribLocationData*> {cache_result->second}
-                                         : std::nullopt;
+std::unique_ptr<GribMessage> GribReader::next() {
+    if (pendingMessage) {
+        return std::move(pendingMessage);
+    }
+    if (isExhausted) {
+        return nullptr;
+    }
+    auto message = readMessage(false);
+    if (!message) {
+        isExhausted = true;
+    }
+    return message;
 }
 
-GribLocationData* GribReader::addLocationDataToCache(std::unique_ptr<GridArea>& area, GribLocationData* locationData) {
-
-    auto a = *area.get();
-    location_cache.emplace(a, locationData);
-    return locationData;
-
+GribLocationData* GribReader::getLocationDataFromCache(const GridArea& area) {
+    auto cache_result = location_cache.find(area);
+    return cache_result != location_cache.end() ? cache_result->second.get() : nullptr;
 }
 
-std::shared_ptr<arrow::Table> GribReader::getLocations(std::unique_ptr<GridArea>& area) {
+GribLocationData* GribReader::addLocationDataToCache(const GridArea& area, std::unique_ptr<GribLocationData> locationData) {
+    auto result = location_cache.emplace(area, std::move(locationData));
+    return result.first->second.get();
+}
+
+std::shared_ptr<arrow::Table> GribReader::getLocations(const GridArea& ga) {
 
     if (!filteringEnabled) {
         return shared_locations;
     }
 
-    auto ga = *area.get();
+    auto search = locations_in_area.find(ga);
+    if (search == locations_in_area.end()) {
 
-    if (auto search = locations_in_area.find(ga); search != locations_in_area.end()) {
-            std::cout << "Found area" << std::endl;
-    }
-    else {
-            auto latDirection = ga.m_jScansPositively;   
-            auto lonDirection = ga.m_iScansNegatively;         
+            const bool latPositive = ga.m_jScansPositively;
 
-            cp::Expression c1, c2, c3, c4;
+            cp::Expression c1, c2;
 
-            if(latDirection) {
+            if(latPositive) {
                 c1 = cp::greater_equal(cp::field_ref("lat"), cp::literal(ga.m_latitudeOfFirstPoint));
                 c2 = cp::less_equal(cp::field_ref("lat"), cp::literal(ga.m_latitudeOfLastPoint));
             } else {
                 c1 = cp::less_equal(cp::field_ref("lat"), cp::literal(ga.m_latitudeOfFirstPoint));
                 c2 = cp::greater_equal(cp::field_ref("lat"), cp::literal(ga.m_latitudeOfLastPoint));
             }
-            if(lonDirection) {
-                c3 = cp::less_equal(cp::field_ref("lon"), cp::literal(ga.m_longitudeOfFirstPoint));
-                c4 = cp::greater_equal(cp::field_ref("lon"), cp::literal(ga.m_longitudeOfLastPoint));
-            } else {
-                c3 = cp::greater_equal(cp::field_ref("lon"), cp::literal(ga.m_longitudeOfFirstPoint));
-                c4 = cp::less_equal(cp::field_ref("lon"), cp::literal(ga.m_longitudeOfLastPoint));
-            }
 
-            auto filterCondition = cp::and_({c1,c2,c3,c4});
+            cp::Expression filterCondition = cp::and_(c1, c2);
+
+            if (!ga.m_globalLongitude) {
+                // Longitudes are standardised to -180..180 here
+                const double lonLow = ga.m_iScansNegatively ? ga.m_longitudeOfLastPoint : ga.m_longitudeOfFirstPoint;
+                const double lonHigh = ga.m_iScansNegatively ? ga.m_longitudeOfFirstPoint : ga.m_longitudeOfLastPoint;
+                auto lonGe = cp::greater_equal(cp::field_ref("lon"), cp::literal(lonLow));
+                auto lonLe = cp::less_equal(cp::field_ref("lon"), cp::literal(lonHigh));
+                if (lonLow <= lonHigh) {
+                    filterCondition = cp::and_({filterCondition, lonGe, lonLe});
+                } else {
+                    // The area crosses the antimeridian (e.g. 170E to 170W)
+                    filterCondition = cp::and_(filterCondition, cp::or_(lonGe, lonLe));
+                }
+            }
 
             // Wrap the Table in a Dataset so we can use a Scanner
             std::shared_ptr<arrow::dataset::Dataset> dataset =
@@ -426,31 +425,27 @@ std::shared_ptr<arrow::Table> GribReader::getLocations(std::unique_ptr<GridArea>
 
             auto options = std::make_shared<arrow::dataset::ScanOptions>();
             options->filter = filterCondition;
-            
+
             auto builder = arrow::dataset::ScannerBuilder(dataset, options);
             auto scanner = builder.Finish();
 
-            if (scanner.ok()) {
-            // Perform the Scan and make a Table with the result
-                auto result = scanner.ValueUnsafe()->ToTable();
-                cout << "Successfully filtered location table for area " << ga << endl;
-                auto filteredResults = result.ValueOrDie();
-                cout << "Filtered table has "<< filteredResults.get()->num_rows() << " rows" << endl;
-                locations_in_area.emplace(std::make_pair(ga, filteredResults));
-                std::cout << "Added locations to cache\n";
-            } else {
-                cout << "OH NO" << endl;
+            if (!scanner.ok()) {
+                throw ArrowGenericException("Unable to create a scanner to filter the locations: " + scanner.status().message());
             }
-            
+
+            // Perform the Scan and make a Table with the result
+            auto result = scanner.ValueOrDie()->ToTable();
+            if (!result.ok()) {
+                throw ArrowGenericException("Unable to filter the locations: " + result.status().message());
+            }
+            search = locations_in_area.emplace(ga, result.ValueOrDie()).first;
     }
 
-    //auto required_locations = locations_in_area.find(ga);
-    auto matched =  locations_in_area[ga];
-    return matched;
+    return search->second;
 }
 
 bool GribReader::hasLocations() {
-    return shared_locations.use_count() > 0;
+    return shared_locations != nullptr;
 }
 
 std::shared_ptr<arrow::Table> GribReader::getTableFromCsv(std::string path, arrow::csv::ConvertOptions convertOptions){
@@ -487,22 +482,20 @@ std::shared_ptr<arrow::Table> GribReader::getTableFromCsv(std::string path, arro
 
 arrow::Result<std::shared_ptr<arrow::Array>> GribReader::createSurrogateKeyCol(long numberOfRows){
 
-    vector<uint16_t> row_ids;
-    for(auto i =0 ; i <  numberOfRows; ++i) {
-        row_ids.emplace_back(i);
+    if (numberOfRows > static_cast<long>(std::numeric_limits<uint32_t>::max())) {
+        return arrow::Status::Invalid("Too many locations for a uint32 surrogate key");
     }
 
-    arrow::UInt16Builder surrogateBuilder;
-    ARROW_RETURN_NOT_OK(surrogateBuilder.AppendValues(row_ids));
+    arrow::UInt32Builder surrogateBuilder;
+    ARROW_RETURN_NOT_OK(surrogateBuilder.Reserve(numberOfRows));
+    for(long i = 0 ; i < numberOfRows; ++i) {
+        surrogateBuilder.UnsafeAppend(static_cast<uint32_t>(i));
+    }
     std::shared_ptr<arrow::Array> arrayValues;
     ARROW_ASSIGN_OR_RAISE(arrayValues,surrogateBuilder.Finish());
     return arrayValues;
 
  }
-
-void GribReader::setExhausted(bool status) {
-    isExhausted = status;
-}
 
 std::string GribReader::getFilePath() {
     return filepath;

@@ -95,3 +95,33 @@ class TestLocations:
         assert all('Boddingtons' == field for field in manc['beer'])
         assert all('oasis' == field for field in manc['band'])
 
+    def test_grib1_grib2_versions(self, resource):
+        import pytest
+        from gribtoarrow import GribReader, GribException
+
+        # Canary Wharf, Manchester (Europe grid) and Houston, San Francisco (US grid).
+        # The file holds a Europe grid and a US grid, each as GRIB1 (-180..180
+        # longitudes) and GRIB2 (0..360 longitudes).
+        locations = pl.DataFrame(
+            {"lat": [51.5054, 53.4808, 29.99, 37.77], "lon": [-0.027176, 2.2426, -95.34, -122.41]}
+        ).to_arrow()
+        path = str(resource) + "/multi_version_multi_grids.grib"
+
+        df = pl.concat(
+            pl.from_arrow(message.getDataWithLocations())
+            for message in GribReader(path).withLocations(locations)
+        )
+
+        # Each message only returns the locations inside its own grid, for both editions.
+        europe = df.filter(pl.col("lon") > -20)
+        us = df.filter(pl.col("lon") < -20)
+        assert europe.height == 12  # 6 Europe messages x 2 locations
+        assert us.height == 12  # 6 US messages x 2 locations
+        assert sorted(europe["surrogate_key"].unique().to_list()) == [0, 1]
+        assert sorted(us["surrogate_key"].unique().to_list()) == [2, 3]
+
+        # Without filtering, out-of-grid points are an eccodes error, not garbage values.
+        reader = GribReader(path).withLocations(locations).withEnabledStationFiltering(False)
+        with pytest.raises(GribException):
+            for message in reader:
+                message.getDataWithLocations()

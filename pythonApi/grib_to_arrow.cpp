@@ -10,19 +10,12 @@
 #include "../src/exceptions/memoryallocationexception.hpp"
 #include "../src/exceptions/codesgetdoublevaluesasarrayexception.hpp"
 #include <cmath>
+#include <ctime>
+#include <memory>
+#include <chrono>
 
-//#define USE_CMAKE
-
-#ifdef USE_CMAKE
-    #include "../pybind11/include/pybind11/pybind11.h"
-    #include "../pybind11/include/pybind11/stl.h" 
-    #include "../pybind11/include/pybind11/chrono.h" 
-#else
-    #include <pybind11/pybind11.h>
-    #include <pybind11/stl.h>
-    #include "pybind11/chrono.h" 
-#endif
-
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 
 #include <arrow/api.h>
 #include <arrow/python/pyarrow.h>
@@ -30,7 +23,27 @@
 
 
 namespace py = pybind11;
-using namespace std;
+
+namespace {
+
+// Converts a UTC time point to a naive python datetime holding the same UTC wall clock fields.
+// (pybind11's own chrono caster goes through the local time zone, which made results TZ dependent)
+py::object toNaiveDatetime(std::chrono::system_clock::time_point tp) {
+    auto micros = std::chrono::duration_cast<std::chrono::microseconds>(tp.time_since_epoch()).count();
+    std::time_t secs = static_cast<std::time_t>(micros / 1000000);
+    long rem = static_cast<long>(micros % 1000000);
+    if (rem < 0) {
+        rem += 1000000;
+        secs -= 1;
+    }
+    std::tm tm = {};
+    gmtime_r(&secs, &tm);
+    return py::module_::import("datetime").attr("datetime")(
+        tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, rem);
+}
+
+}
+
 PYBIND11_MODULE(gribtoarrow, m)
 {
 
@@ -46,14 +59,14 @@ PYBIND11_MODULE(gribtoarrow, m)
 
     py::module::import("pyarrow");
     py::class_<GribReader>(m, "GribReader")
-        .def(py::init<string>(), pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
+        .def(py::init<std::string>(), pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
             Creates a new Grib reader. 
 
             Parameters
             ----------
             filepath (str): A string containing the full path of the grib file                  
         )EOL") // constructor
-        .def("withEnabledStationFiltering", &GribReader::withEnabledStationFiltering, pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
+        .def("withEnabledStationFiltering", &GribReader::withEnabledStationFiltering, py::return_value_policy::reference_internal, pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
             Enables location data filtering to be disabled
 
             Parameters
@@ -73,7 +86,7 @@ PYBIND11_MODULE(gribtoarrow, m)
             is called on the message. e.g. if you passed a table with the columns "LocationName, Country, lat, lon" then 
             the fields of LocationName and Country would also be present in the results of the message.                 
         )EOL")
-        .def("withLocations", py::overload_cast<std::string>(&GribReader::withLocations), pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
+        .def("withLocations", py::overload_cast<std::string>(&GribReader::withLocations), py::return_value_policy::reference_internal, pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
             Adds locations which will be filtered in each message. 
 
             Parameters
@@ -86,7 +99,7 @@ PYBIND11_MODULE(gribtoarrow, m)
             is called on the message. e.g. if you passed a table with the columns "LocationName, Country, lat, lon" then 
             the fields of LocationName and Country would also be present in the results of the message.                 
         )EOL") 
-        .def("withConversions", py::overload_cast<std::string>(&GribReader::withConversions), pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
+        .def("withConversions", py::overload_cast<std::string>(&GribReader::withConversions), py::return_value_policy::reference_internal, pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
             Adds conversion which be filtered in each message matching message. 
 
             Parameters
@@ -122,13 +135,34 @@ PYBIND11_MODULE(gribtoarrow, m)
             e.g. If you wanted to convert from Kelvin to Celcius you would pass a table which contained the parameterId and
             contained 273.15 in the column subtraction_value                
         )EOL") 
-        .def("withRepeatableIterator", &GribReader::withRepeatableIterator, pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
+        .def("withRepeatableIterator", &GribReader::withRepeatableIterator, py::return_value_policy::reference_internal, pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
             Enables the message to be iterated multiple times.                 
         )EOL") 
         .def(
             "__iter__",
-            [](GribReader &s) { return py::make_iterator(s.begin(), s.end()); },
-            py::keep_alive<0, 1>() )
+            [](GribReader &r) -> GribReader& {
+                {
+                    py::gil_scoped_release release;
+                    r.startIteration();
+                }
+                return r;
+            },
+            py::return_value_policy::reference)
+        .def(
+            "__next__",
+            [](GribReader &r) {
+                std::unique_ptr<GribMessage> message;
+                {
+                    py::gil_scoped_release release;
+                    message = r.next();
+                }
+                if (!message) {
+                    throw py::stop_iteration();
+                }
+                // Python owns the message, keep_alive keeps the reader (which the message points back to) alive
+                return message;
+            },
+            py::keep_alive<0, 1>())
         .doc() = R"EOL(
             Enables the easy conversion of data in the grib format to Apache Arrow. 
 
@@ -178,10 +212,24 @@ PYBIND11_MODULE(gribtoarrow, m)
             Gets the time as a number / decimal  
             If you don't want to apply any conversion then use  getChronoDate which will return a datetime object                 
         )EOL") 
-        .def("getChronoDate", &GribMessage::getChronoDate, pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
+        .def("getChronoDate", [](GribMessage &m) {
+                std::chrono::system_clock::time_point tp;
+                {
+                    py::gil_scoped_release release;
+                    tp = m.getChronoDate();
+                }
+                return toNaiveDatetime(tp);
+            }, R"EOL(
             Gets the date / time as a python Datetime object                
         )EOL") 
-        .def("getObsDate", &GribMessage::getObsDate, pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
+        .def("getObsDate", [](GribMessage &m) {
+                std::chrono::system_clock::time_point tp;
+                {
+                    py::gil_scoped_release release;
+                    tp = m.getObsDate();
+                }
+                return toNaiveDatetime(tp);
+            }, R"EOL(
             Gets the Observation date / time as a python Datetime object                
         )EOL") 
         .def("getLatitudeOfFirstPoint", &GribMessage::getLatitudeOfFirstPoint, pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
@@ -217,19 +265,19 @@ PYBIND11_MODULE(gribtoarrow, m)
             Return if the grib version e.g. 1/2              
         )EOL") 
         .def("getNumericParameterOrDefault", &GribMessage::getNumericParameterOrDefault, 
-                py::arg(nullptr), 
+                py::arg("parameterName"), 
                 py::arg("defaultValue") = -9999
                 ,pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
             Get the key passed to it or if the key is missing returns the user supplied default value              
         )EOL") 
         .def("getDoubleParameterOrDefault", &GribMessage::getDoubleParameterOrDefault, 
-                py::arg(nullptr), 
+                py::arg("parameterName"), 
                 py::arg("defaultValue") = std::nan("")
                 ,pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
             Get the key passed to it or if the key is missing returns the user supplied default value              
         )EOL") 
         .def("getStringParameterOrDefault", &GribMessage::getStringParameterOrDefault, 
-                py::arg(nullptr), 
+                py::arg("parameterName"), 
                 py::arg("defaultValue") = ""
                 ,pybind11::call_guard<pybind11::gil_scoped_release>(), R"EOL(
             Get the key passed to it or if the key is missing returns the user supplied default value              

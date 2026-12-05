@@ -33,7 +33,7 @@ class TestLocations:
         locations = self.__getLocations()
 
         reader = GribReader(
-            str(resource) + "/ecmwfaifs0h.grib"
+            str(resource) + "/ecmwfaifs6h.grib"
         ).withLocations(locations)
 
         df = pl.concat(

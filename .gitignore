@@ -1,9 +1,43 @@
+# Python bytecode and caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+
+# Packaging / build output
 build/
 dist/
+*.egg-info/
+_skbuild/
+wheelhouse/
 temp_eccodes/
-__pycache__/*
-CMakeFiles
-tests/__pycache__*
-CMakeCache*
+temp_libaec/
+
+# Compiled extensions
 *.so
+*.dylib
+*.pyd
+
+# CMake
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
 Makefile
+
+# Editor / OS
+.DS_Store
+.vscode/
+
+# Notebooks
+Untitled*.ipynb
+
+# Generated test outputs
+tests/outputrust
+tests/rule
+tests/test_conversions.csv
+tests__TEST__MISSING_CONVERSION_COL.csv
