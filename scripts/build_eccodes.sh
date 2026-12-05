@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Build libaec and eccodes (shared libraries, definitions embedded via MEMFS) into the prefix given as $1.
+# Works on manylinux_2_28 (AlmaLinux 8) and macOS. Usage: scripts/build_eccodes.sh <prefix>
+set -euo pipefail
+
+PREFIX="${1:?usage: $0 <install-prefix>}"
+mkdir -p "$PREFIX"
+PREFIX="$(cd "$PREFIX" && pwd)"
+
+LIBAEC_VERSION=1.1.4
+LIBAEC_URL="https://github.com/MathisRosenhauer/libaec/releases/download/v${LIBAEC_VERSION}/libaec-${LIBAEC_VERSION}.tar.gz"
+LIBAEC_SHA256=1b9f3b913d9111469a83820ab62bb6a9f3ec7a5f9b6d681761776aecbc7fefbe
+
+ECCODES_VERSION=2.41.0
+ECCODES_URL="https://confluence.ecmwf.int/download/attachments/45757960/eccodes-${ECCODES_VERSION}-Source.tar.gz"
+ECCODES_SHA256=a1467842e11ed7f62a2f5cc1982e04eec62398f4962e6ba03ace7646f32cf270
+
+if ! command -v cmake >/dev/null 2>&1; then
+  if command -v dnf >/dev/null 2>&1; then
+    dnf install -y cmake
+  else
+    echo "cmake is required" >&2
+    exit 1
+  fi
+fi
+
+# eccodes' MEMFS generation needs a python3 executable (no Python libraries).
+if ! command -v python3 >/dev/null 2>&1; then
+  if command -v dnf >/dev/null 2>&1; then
+    dnf install -y python3
+  else
+    echo "python3 is required" >&2
+    exit 1
+  fi
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256() { sha256sum "$1" | cut -d' ' -f1; }
+else
+  sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+fi
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+JOBS="$( (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2) )"
+
+fetch() { # url sha256 dest
+  curl -fsSL --retry 3 -o "$3" "$1"
+  local got
+  got="$(sha256 "$3")"
+  if [ "$got" != "$2" ]; then
+    echo "sha256 mismatch for $1: expected $2 got $got" >&2
+    exit 1
+  fi
+}
+
+EXTRA=()
+if [ "$(uname -s)" = "Darwin" ] && [ -n "${MACOSX_DEPLOYMENT_TARGET:-}" ]; then
+  EXTRA+=("-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET}")
+fi
+if [ -n "${CMAKE_OSX_ARCHITECTURES:-}" ]; then
+  EXTRA+=("-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
+fi
+
+# ---- libaec -----------------------------------------------------------------
+fetch "$LIBAEC_URL" "$LIBAEC_SHA256" "$WORK/libaec.tar.gz"
+mkdir "$WORK/libaec-src" && tar -xzf "$WORK/libaec.tar.gz" -C "$WORK/libaec-src" --strip-components=1
+cmake -S "$WORK/libaec-src" -B "$WORK/libaec-build" \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+  -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF ${EXTRA[@]+"${EXTRA[@]}"}
+cmake --build "$WORK/libaec-build" -j "$JOBS"
+cmake --install "$WORK/libaec-build"
+
+# ---- eccodes ----------------------------------------------------------------
+# JPG (openjpeg) is OFF: only affects JPEG2000-packed GRIB; CCSDS/AEC (via libaec) and simple/complex packing are supported.
+fetch "$ECCODES_URL" "$ECCODES_SHA256" "$WORK/eccodes.tar.gz"
+mkdir "$WORK/eccodes-src" && tar -xzf "$WORK/eccodes.tar.gz" -C "$WORK/eccodes-src" --strip-components=1
+cmake -S "$WORK/eccodes-src" -B "$WORK/eccodes-build" \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+  -DCMAKE_PREFIX_PATH="$PREFIX" \
+  -DBUILD_SHARED_LIBS=ON \
+  -DENABLE_MEMFS=ON \
+  -DENABLE_FORTRAN=OFF -DENABLE_NETCDF=OFF -DENABLE_JPG=OFF -DENABLE_PYTHON=OFF \
+  -DENABLE_AEC=ON \
+  -DENABLE_EXAMPLES=OFF -DENABLE_BUILD_TOOLS=OFF -DENABLE_TESTS=OFF \
+  ${EXTRA[@]+"${EXTRA[@]}"}
+cmake --build "$WORK/eccodes-build" -j "$JOBS"
+cmake --install "$WORK/eccodes-build"
+
+echo "eccodes ${ECCODES_VERSION} and libaec ${LIBAEC_VERSION} installed in $PREFIX"

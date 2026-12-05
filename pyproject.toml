@@ -1,21 +1,24 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13", "pyarrow==20.0.0"]
+build-backend = "scikit_build_core.build"
+
 [project]
 name = "gribtoarrow"
 version = "0.2.0"
 description = "gribtoarrow is a python module to export data in the GRIB format to Apache Arrow"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [
     { name = "Hugo Pendlebury" },
     { name = "Lewis Wilkins" },
 ]
 dependencies = [
-    "pyarrow>=14.0.2",
+    "pyarrow>=20.0,<21",
 ]
 
 [dependency-groups]
 dev = [
     "ruff>=0.6",
-    "pybind11-stubgen>=2.4.2",
 ]
 test = [
     "pytest>=8",
@@ -25,27 +28,36 @@ test = [
 [tool.uv]
 default-groups = ["dev", "test"]
 
-[tool.poetry]
-name = "gribtoarrow"
-version = "0.2.0"
-description = "gribtoarrow is a python module to export data in the GRIB format to Apache Arrow"
-authors = ["Hugo Pendlebury", "Lewis Wilkins"]
-readme = "README.md"
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+wheel.packages = ["gribtoarrow"]
+cmake.version = ">=3.26"
+build-dir = "build/{wheel_tag}"
+sdist.include = ["tests/*.py"]
+sdist.exclude = ["tests/*.grib", "tests/10times*", "temp_*", "*.ipynb", "dist", "build"]
 
-[tool.poetry.build]
-script = "build.py"
-generate-setup-file = true
+# eccodes + libaec are built by scripts/build_eccodes.sh; pyarrow's own libraries
+# are resolved from the installed pyarrow wheel at runtime and never vendored.
+[tool.cibuildwheel]
+build = "cp310-* cp311-* cp312-* cp313-*"
+skip = "*-musllinux_* *-win32 *-manylinux_i686"
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+test-requires = ["pytest", "polars"]
+# Run from a temp cwd so the repo-root gribtoarrow/ source package cannot shadow the installed wheel.
+test-command = "python -m pytest {project}/tests -p no:cacheprovider -q"
 
-[tool.poetry.dependencies]
-python = "^3.9"
-pyarrow = "^14.0.2"
-pybind11 = "^2.11.1"
-cmake = "^3.28.1"
+[tool.cibuildwheel.linux]
+before-all = "bash scripts/build_eccodes.sh /tmp/eccodes"
+environment = { CMAKE_PREFIX_PATH = "/tmp/eccodes", ECCODES_ROOT = "/tmp/eccodes" }
+repair-wheel-command = "LD_LIBRARY_PATH=/tmp/eccodes/lib:$LD_LIBRARY_PATH auditwheel repair --exclude 'libarrow*.so*' -w {dest_dir} {wheel}"
 
-# TODO phase 2: replace with scikit-build-core
-[build-system]
-requires = ["poetry-core", "wheel", "setuptools-cpp", "pyarrow", "requests==2.31.0", "urllib3==1.26.18", "cmake"]
-build-backend = "poetry.core.masonry.api"
+[tool.cibuildwheel.macos]
+before-all = "bash scripts/build_eccodes.sh $HOME/eccodes-prefix"
+environment = { MACOSX_DEPLOYMENT_TARGET = "12.0", CMAKE_PREFIX_PATH = "$HOME/eccodes-prefix", ECCODES_ROOT = "$HOME/eccodes-prefix" }
+# pyarrow is installed in the build venv only so delocate can resolve (and then exclude) the libarrow* dependencies.
+before-build = "pip install pyarrow==20.0.0"
+repair-wheel-command = "DYLD_LIBRARY_PATH=$HOME/eccodes-prefix/lib:$(python -c 'import pyarrow; print(pyarrow.get_library_dirs()[0])') delocate-wheel --require-archs {delocate_archs} --exclude libarrow -w {dest_dir} -v {wheel}"
 
 [tool.ruff]
 # Ruff's built-in excludes (.venv, build, dist, .git, ...) still apply;
@@ -61,7 +73,7 @@ extend-exclude = [
 line-length = 88
 indent-width = 4
 
-target-version = "py39"
+target-version = "py310"
 
 [tool.ruff.lint]
 # Enable Pyflakes (`F`), a subset of pycodestyle (`E`), isort (`I`) and pyupgrade (`UP`).
