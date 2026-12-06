@@ -235,6 +235,33 @@ tools overlapped, and in one repetition on a faster link Herbie was ahead (10.9 
 Herbie's fixed per-file overhead (about 1 s), so read it as a direction and not as a constant: see
 [Remote subsetting: from_url vs Herbie](https://github.com/hugopendlebury/gribtoarrow/blob/main/benchmarks/RESULTS.md#remote-subsetting-from_url-vs-herbie).
 
+### One API for GRIB and Zarr
+
+`gribtoarrow.open()` chooses the reader from the source: a GRIB file (by its magic bytes or suffix), GRIB bytes, a GRIB URL
+(read through the `.idx` next to it), or `gs://` / `s3://` paths, read from their public HTTPS endpoints. Each item is a `Field`,
+one 2-D grid with its metadata, and `where`, `map`, `to_table` and `to_parquet` work the same whatever the source.
+
+```python
+from datetime import datetime
+import gribtoarrow
+
+field = next(iter(gribtoarrow.open("forecast.grib2")))
+print(field.variable, field.level, field.level_type, field.valid_time, field.reference_time,
+      field.step, field.member, field.units, field.grid_id)
+
+selection = dict(variable="2t", level=2, level_type="heightAboveGround",
+                 valid_time=slice(datetime(2024, 3, 17), datetime(2024, 3, 18)))
+table = gribtoarrow.open("forecast.grib2").where(**selection).to_table()   # one row per grid point, with the message metadata
+gribtoarrow.open("forecast.grib2").where(**selection).to_parquet("t2m_parquet/")
+```
+
+`where` is applied before decoding, so a message which is excluded costs no decoding. A `.idx`-based remote file only downloads
+the selected messages: `gribtoarrow.open("https://.../gfs.t00z.pgrb2.0p25.f000", where={"variable": "TMP"})`.
+
+Zarr (ARCO-ERA5, WeatherBench 2 and similar stores) is planned but **not supported yet**: `gribtoarrow.open("era5.zarr")` raises
+`NotImplementedError`. The design and the task plan are in
+[docs/plans/zarr.md](https://github.com/hugopendlebury/gribtoarrow/blob/main/docs/plans/zarr.md).
+
 ### Export a whole file to Parquet with low memory use
 
 Every message is a separate table, so you can stream a file of any size to Parquet. Only one message is held in memory at a
