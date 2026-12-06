@@ -21,10 +21,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/eccodes-prefix
-          key: eccodes-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_eccodes.sh') }}
-      - name: Build pinned eccodes
+          key: eccodes-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_eccodes.sh', 'scripts/build_zarr_deps.sh') }}
+      - name: Build pinned eccodes and the Zarr native dependencies (zstd, c-blosc2)
         if: steps.cache-eccodes.outputs.cache-hit != 'true'
-        run: bash scripts/build_eccodes.sh "$HOME/eccodes-prefix"
+        run: |
+          bash scripts/build_eccodes.sh "$HOME/eccodes-prefix"
+          bash scripts/build_zarr_deps.sh "$HOME/eccodes-prefix"
       - run: echo "CMAKE_PREFIX_PATH=$HOME/eccodes-prefix" >> "$GITHUB_ENV"
       - run: uv sync
       - run: uv run pytest -q

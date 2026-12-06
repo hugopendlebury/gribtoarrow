@@ -17,6 +17,11 @@
 
 #include "nanoarrow/nanoarrow.h"
 
+#ifdef GRIBTOARROW_WITH_ZARR
+#include <stdexcept>
+#include "zarr/codecs.hpp"
+#endif
+
 #include "arrowdata.hpp"
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
@@ -331,4 +336,42 @@ NB_MODULE(_core, m)
                 }
                 return nb::none();
             }, "parameterName"_a);
+#ifdef GRIBTOARROW_WITH_ZARR
+    // Private native self-tests / building blocks for the Zarr reader (see src/zarr/codecs.hpp).
+    m.def("_crc32c", [](nb::bytes data) -> uint32_t {
+            return gta::zarr::crc32c(reinterpret_cast<const uint8_t*>(data.c_str()), data.size());
+        }, "data"_a);
+    m.def("_zarr_selftest", [](nb::bytes chunk, int typesize, int start, int n) -> nb::bytes {
+            const auto* src = reinterpret_cast<const uint8_t*>(chunk.c_str());
+            const size_t size = chunk.size();
+            std::vector<uint8_t> out;
+            try {
+                if (gta::zarr::blosc_typesize(src, size) != typesize) {
+                    throw std::runtime_error("blosc: typesize does not match the chunk header");
+                }
+                nb::gil_scoped_release release;
+                out = gta::zarr::blosc_getitem(src, size, start, n);
+            } catch (const std::exception& e) {
+                throw nb::value_error(e.what());
+            }
+            return nb::bytes(reinterpret_cast<const char*>(out.data()), out.size());
+        }, "chunk"_a, "typesize"_a, "start"_a, "n"_a);
+    m.def("_zarr_decompress", [](nb::bytes data, const std::string& codec, size_t size_hint) -> nb::bytes {
+            const auto* src = reinterpret_cast<const uint8_t*>(data.c_str());
+            const size_t size = data.size();
+            std::vector<uint8_t> out;
+            try {
+                nb::gil_scoped_release release;
+                if (codec == "blosc") out = gta::zarr::blosc_decompress(src, size);
+                else if (codec == "zstd") out = gta::zarr::zstd_decompress(src, size, size_hint);
+                else if (codec == "zlib" || codec == "gzip") out = gta::zarr::zlib_decompress(src, size);
+                else throw std::invalid_argument("unknown codec: " + codec);
+            } catch (const std::invalid_argument& e) {
+                throw nb::value_error(e.what());
+            } catch (const std::exception& e) {
+                throw nb::value_error(e.what());
+            }
+            return nb::bytes(reinterpret_cast<const char*>(out.data()), out.size());
+        }, "data"_a, "codec"_a, "size_hint"_a = 0);
+#endif
 }
