@@ -42,6 +42,11 @@ def tool_supports(tool: str, scenario: str) -> bool:
 # --------------------------------------------------------------------------------------------------------------
 # worker
 # --------------------------------------------------------------------------------------------------------------
+def out_file(a):
+    from common import OUT
+    return OUT / f"{a.tool}_{a.dataset}_{a.scenario}{'_' + str(a.n) if a.scenario == 'points' else ''}.parquet"
+
+
 def worker(a) -> dict:
     from common import OUT, Timers, make_locations, setup_eccodes_env, loaded_eccodes_libs
     setup_eccodes_env()
@@ -55,7 +60,8 @@ def worker(a) -> dict:
     t = Timers()
     extra: dict = {}
     OUT.mkdir(parents=True, exist_ok=True)
-    out = OUT / f"{a.tool}_{a.dataset}_{a.scenario}{'_' + str(a.n) if a.scenario == 'points' else ''}.parquet"
+    out = out_file(a)
+    out.unlink(missing_ok=True)
     w0, c0 = time.perf_counter(), time.process_time()
     if a.scenario == "metadata":
         rows = fn(a.dataset, t)
@@ -156,6 +162,7 @@ def run_config(a, timeout=900) -> dict:
     for i in range(a.warmup + a.runs):
         r = run_once(a, timeout)
         if r.get("exit_code") != 0 or r.get("timed_out"):
+            out_file(a).unlink(missing_ok=True)   # never leave a truncated Parquet behind
             return dict(cfg, status="failed", error=r.get("error"), timed_out=r.get("timed_out"), wall_s=r["wall_s"])
         if i < a.warmup:
             warm = r

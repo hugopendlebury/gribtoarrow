@@ -65,6 +65,28 @@ class RG:
     def read(self, i):
         return self.pf.read_row_group(i)
 
+    def relink(self, ref_keys):
+        """eccodes' `level` is an integer (sigma 0.1 -> 0, 0.5-0.8 sigma layer -> 1) while cfgrib's coordinate is the
+        scaled value.  An unmatched cfgrib key is re-keyed onto the single unmatched reference key that is equal
+        in everything but `level`.  Returns [(reference key, cfgrib key)] for the report."""
+        loose = lambda k: k[:5] + k[6:]  # noqa: E731
+        ref_keys = set(ref_keys)
+        free_ref = defaultdict(list)
+        for k in ref_keys:
+            if k not in self.by_key:
+                free_ref[loose(k)].append(k)
+        free_x = defaultdict(list)
+        for k in list(self.by_key):
+            if k not in ref_keys:
+                free_x[loose(k)].append(k)
+        done = []
+        for lk, rk in free_ref.items():
+            if len(rk) == 1 and len(free_x.get(lk, [])) == 1:
+                xk = free_x[lk][0]
+                self.by_key[rk[0]] = self.by_key.pop(xk)
+                done.append((rk[0], xk))
+        return done
+
 
 def stats():
     return Counter()
@@ -92,6 +114,25 @@ def verify_metadata(ds):
         gk[key_of(r)].append(r)
     xk = Counter(key_of(r) for r in x)
     dropped, ok_valid, bad_valid = [], 0, []
+    xv = defaultdict(set)
+    for r in x:
+        xv[key_of(r)].add(r["valid_time"])
+    # eccodes' integer `level` vs cfgrib's scaled level coordinate (sigma 0.1 -> 0, 0.5-0.8 sigma layer -> 1)
+    loose = lambda k: k[:5] + k[6:]  # noqa: E731
+    fg, fx = defaultdict(list), defaultdict(list)
+    for k in gk:
+        if k not in xk:
+            fg[loose(k)].append(k)
+    for k in xk:
+        if k not in gk:
+            fx[loose(k)].append(k)
+    relinked = []
+    for lk, ks in fg.items():
+        if len(ks) == 1 and len(fx.get(lk, [])) == 1:
+            kx = fx[lk][0]
+            xk[ks[0]] = xk.pop(kx)
+            xv[ks[0]] = xv.pop(kx)
+            relinked.append(dict(eccodes_key=list(ks[0]), cfgrib_key=list(kx)))
     for k, rows in gk.items():
         if k not in xk:
             dropped += [dict(msg_index=r["msg_index"], key=list(k), why="key absent from cfgrib") for r in rows]
@@ -99,10 +140,6 @@ def verify_metadata(ds):
         if len(rows) > xk[k]:
             dropped += [dict(msg_index=r["msg_index"], key=list(k), why="ambiguous key: cfgrib keeps %d of %d"
                              % (xk[k], len(rows))) for r in rows[xk[k]:]]
-        xv = {r["valid_time"] for r in x if key_of(r) == k} if False else None  # replaced below (perf)
-    xv = defaultdict(set)
-    for r in x:
-        xv[key_of(r)].add(r["valid_time"])
     for k, rows in gk.items():
         if k in xk:
             if all(r["valid_time"] in xv[k] for r in rows[:1]):
@@ -112,6 +149,7 @@ def verify_metadata(ds):
     extra = [list(k) for k in xk if k not in gk]
     res["xarray"] = dict(keys_in_file=len(gk), matched_keys=len([k for k in gk if k in xk]), valid_time_equal_keys=ok_valid,
                          valid_time_mismatches=bad_valid[:EX_LIMIT], extra_in_cfgrib=extra[:EX_LIMIT],
+                         extra_in_cfgrib_count=len(extra), relinked_level_representation=relinked,
                          dropped_messages=len(dropped), dropped=dropped)
     return res
 
@@ -185,6 +223,9 @@ def verify_decode(ds, scenario):
     E = RG(out_path("eccodes", ds, scenario))
     X = RG(out_path("xarray", ds, scenario))
     st, ex = stats(), {}
+    relinked = X.relink(G.by_key.keys())
+    st["xarray_keys_relinked_level_representation"] = len(relinked)
+    ex["xarray_relinked"] = [dict(eccodes_key=list(a), cfgrib_key=list(b)) for a, b in relinked]
     claimed, xr_fail = set(), {}
     gmeta = {}
     for m, i in sorted(G.by_msg.items()):
@@ -210,6 +251,11 @@ def verify_decode(ds, scenario):
                 continue
             xt = X.read(X.by_key[k][0])
             xa = table_arrays(xt)
+            if len(G.by_key[k]) == 1:      # unambiguous: always compare, differences are reported, not hidden
+                ok = compare_decode(ea, xa, st, ex, "xarray")
+                st["xarray_messages_matched" if ok else "xarray_messages_with_differences"] += 1
+                claimed.add(k)
+                continue
             local_st, local_ex = stats(), {}
             ok = compare_decode(ea, xa, local_st, local_ex, "xarray")
             if ok:
@@ -231,6 +277,13 @@ def verify_decode(ds, scenario):
             add_ex(ex, "xarray_mismatch", dict(msg_index=m, key=list(k), stats=dict(ls), examples=le))
     extra = [k for k in X.by_key if k not in set(gmeta.values())]
     st["xarray_extra_keys"] = len(extra)
+    for k in extra:   # messages cfgrib has but the file does not: hypercube padding?
+        xa = table_arrays(X.read(X.by_key[k][0]))
+        if np.isnan(xa["value"]).all():
+            st["xarray_extra_all_nan_messages"] += 1
+        else:
+            st["xarray_extra_messages_with_data"] += 1
+            add_ex(ex, "xarray_extra_with_data", list(k))
     return dict(scenario=scenario, dataset=ds, counts=dict(st), examples=ex,
                 dropped_by_cfgrib=st["xarray_dropped_duplicate_key"] + st["xarray_dropped_key_absent"])
 
@@ -329,6 +382,11 @@ def verify_points(ds, n, tools):
     st, ex = stats(), {}
     trees = {}
     claimed = {t: set() for t in R}
+    ncand = Counter(key_of(r) for r in pq.read_table(out_path("eccodes", ds, "metadata")).to_pylist())
+    if "xarray" in R:
+        relinked = R["xarray"].relink(ncand.keys())
+        st["xarray_keys_relinked_level_representation"] = len(relinked)
+        ex["xarray_relinked"] = [dict(eccodes_key=list(a), cfgrib_key=list(b)) for a, b in relinked]
     fails = defaultdict(list)
     chosen = {}                      # (tool, msg) -> (loc ids, grid idx) for cross-tool comparison
     gkeys = {}
@@ -347,7 +405,8 @@ def verify_points(ds, n, tools):
             glat, glon = ec.codes_get_array(h, "latitudes"), ec.codes_get_array(h, "longitudes")
             glon = norm_lon(glon)
             vals = ec.codes_get_values(h)
-            vals = np.where(vals == g("missingValue"), np.nan, vals)
+            if g("bitmapPresent"):   # eccodes semantics: values are missing only where the bitmap says so
+                vals = np.where(vals == g("missingValue"), np.nan, vals)
             h_id = hash((glat.tobytes(), glon.tobytes()))
             if h_id not in trees:
                 trees[h_id] = cKDTree(xyz(glat, glon))
@@ -366,6 +425,10 @@ def verify_points(ds, n, tools):
             st["file_messages"] += 1
             for tool, rg in R.items():
                 label = tool
+                if len(exp_locs) == 0:    # no location lies in this message's grid: no rows expected
+                    has = (k in rg.by_key) if tool == "xarray" else (m in rg.by_msg)
+                    st[f"{tool}_messages_expected_empty_{'and_not_empty' if has else 'ok'}"] += 1
+                    continue
                 if tool == "xarray":
                     if k not in rg.by_key:
                         st["xarray_dropped_key_absent"] += 1
@@ -384,9 +447,10 @@ def verify_points(ds, n, tools):
                 pa_ = points_arrays(rg.read(rgi))
                 lst, lex = stats(), {}
                 ok, ch = check_points(label, pa_, truth, lst, lex, lat, lon)
-                if tool == "xarray" and not ok:
-                    fails[k].append((m, lst, lex))
-                    continue
+                if tool == "xarray" and ncand[k] > 1:
+                    if not ok:       # ambiguous key: maybe cfgrib kept another message of the group
+                        fails[k].append((m, lst, lex))
+                        continue
                 if tool == "xarray":
                     claimed[tool].add(k)
                     st["xarray_messages_matched"] += 1
@@ -425,11 +489,30 @@ def verify_points(ds, n, tools):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dataset", required=True, choices=list(DATASETS))
-    ap.add_argument("--scenario", required=True, choices=("metadata", "decode", "filtered", "points"))
+    ap.add_argument("--all", action="store_true", help="verify every output that exists, for every dataset")
+    ap.add_argument("--dataset", choices=list(DATASETS))
+    ap.add_argument("--scenario", choices=("metadata", "decode", "filtered", "points"))
     ap.add_argument("--n", type=int, default=1000)
     ap.add_argument("--tools", default="gribtoarrow,eccodes,eccodes_reuse,xarray")
     a = ap.parse_args()
+    if a.all:
+        RESULTS.mkdir(exist_ok=True)
+        for ds in DATASETS:
+            todo = [("metadata", None), ("decode", None), ("filtered", None)] + [("points", n) for n in (10, 1000, 100000)]
+            for sc, n in todo:
+                if not any(out_path(t, ds, sc, n).exists() for t in ("gribtoarrow", "eccodes", "xarray")):
+                    continue
+                print("verifying", ds, sc, n, flush=True)
+                if sc == "metadata":
+                    r = verify_metadata(ds)
+                elif sc == "points":
+                    r = verify_points(ds, n, a.tools.split(","))
+                else:
+                    r = verify_decode(ds, sc)
+                (RESULTS / f"verify_{ds}_{sc}{'_' + str(n) if n else ''}.json").write_text(json.dumps(r, indent=1, default=str))
+        return
+    if not a.dataset or not a.scenario:
+        ap.error("--dataset and --scenario are required without --all")
     if a.scenario == "metadata":
         res = verify_metadata(a.dataset)
     elif a.scenario == "points":

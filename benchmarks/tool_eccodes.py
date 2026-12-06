@@ -128,8 +128,11 @@ def _nearest(h, lat, lon):
 
 
 def _mask_missing(h, val):
-    # same rule as gribtoarrow: value == the message's missingValue (default 9999) is missing
-    return pa.array(val, mask=(val == ec.codes_get(h, "missingValue")))
+    # eccodes semantics: with a bitmap the missing points are returned as the message's missingValue (default 9999);
+    # without a bitmap every value is real (a genuine 9999.0 must not become null)
+    if ec.codes_is_defined(h, "bitmapPresent") and ec.codes_get(h, "bitmapPresent"):
+        return pa.array(val, mask=(val == ec.codes_get(h, "missingValue")))
+    return pa.array(val)
 
 
 def points(ds, lat, lon, out, t: Timers, per_message=None, reuse=False, max_messages=0):
