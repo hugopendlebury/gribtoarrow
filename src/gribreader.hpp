@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdio>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -13,6 +14,16 @@
 #include "griblocationdata.hpp"
 
 class GribMessage;
+
+// Latitudes / longitudes of every point of a grid, in the order of the eccodes iterator. They only depend on the
+// grid, so they are computed once and shared (zero copy) by all the messages with that grid.
+struct GridGeometry
+{
+    std::shared_ptr<std::vector<double>> latitudes;
+    std::shared_ptr<std::vector<double>> longitudes;
+    // iterator position k holds values[perm[k]]; empty when the iterator order is the order of "values"
+    std::vector<int> perm;
+};
 
 // Thread safety: once configured (setLocations, withEnabledStationFiltering, withRepeatableIterator), any number
 // of threads may use the messages of one reader at the same time (decode, nearest point search ...). The
@@ -63,6 +74,11 @@ public:
 
     void clearCache();
 
+    // The geometry of a grid, built with `build` once per grid (same protocol as getOrBuildLocationData). Only the
+    // most recent few grids are kept.
+    std::shared_ptr<GridGeometry> getOrBuildGeometry(
+        const GridArea& area, const std::function<std::unique_ptr<GridGeometry>()>& build);
+
     // Number of grids in the cache (for tests)
     size_t locationCacheSize() const;
 
@@ -91,6 +107,14 @@ public:
             std::mutex mutex;
             std::shared_ptr<GribLocationData> data;
         };
+        struct GeometrySlot
+        {
+            std::mutex mutex;
+            std::shared_ptr<GridGeometry> data;
+        };
+        static constexpr size_t maxGeometries = 8;
+        std::mutex geometryMutex;
+        std::list<std::pair<GridArea, std::shared_ptr<GeometrySlot>>> geometries;
         mutable std::mutex cacheMutex;
         std::unordered_map<GridArea, std::shared_ptr<CacheSlot>> location_cache;
 };

@@ -237,3 +237,24 @@ class TestConcurrentMessages:
         assert len(done) == len(expected)
         for i, table in done.items():
             _same(table, expected[i])
+
+
+class TestSharedGeometry:
+    @pytest.mark.parametrize("name", [
+        "lambert_small.grib2", "lambert_mixed_regular.grib", "other_grids_small.grib2",
+        "multi_version_multi_grids.grib", "gep01.t00z.pgrb2a.0p50.f003", "meps_weatherapi_sorlandet.grb",
+        "norkyst800m_weatherapi_west_norway.grb", "missing_values.grib",
+    ])
+    def test_get_data_matches_cold_decode(self, resource, name):
+        """Messages after the first with a grid reuse its coordinates: same table as a cold reader per message."""
+        warm = []
+        for i, message in enumerate(GribReader(str(resource / name))):
+            if i == 8:
+                break
+            warm.append(message.get_data())
+        for i, table in enumerate(warm):
+            cold = GribReader(str(resource / name))
+            for j, message in enumerate(cold):
+                if j == i:
+                    _same(table, message.get_data())
+                    break

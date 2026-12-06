@@ -98,6 +98,32 @@ void GribReader::clearCache() {
     location_cache.clear();
 }
 
+std::shared_ptr<GridGeometry> GribReader::getOrBuildGeometry(
+        const GridArea& area, const std::function<std::unique_ptr<GridGeometry>()>& build) {
+    std::shared_ptr<GeometrySlot> slot;
+    {
+        std::lock_guard<std::mutex> lock(geometryMutex);
+        for (auto& entry : geometries) {
+            if (entry.first == area) {
+                slot = entry.second;
+                break;
+            }
+        }
+        if (!slot) {
+            slot = std::make_shared<GeometrySlot>();
+            if (geometries.size() >= maxGeometries) {
+                geometries.pop_front();
+            }
+            geometries.emplace_back(area, slot);
+        }
+    }
+    std::lock_guard<std::mutex> slotLock(slot->mutex);
+    if (!slot->data) {
+        slot->data = build();
+    }
+    return slot->data;
+}
+
 size_t GribReader::locationCacheSize() const {
     std::lock_guard<std::mutex> lock(cacheMutex);
     size_t n = 0;
