@@ -1,0 +1,431 @@
+{
+ "session": {
+  "label": "net_c_scattered",
+  "machine": {
+   "platform": "macOS-27.2.1-arm64-arm-64bit",
+   "python": "3.12.6",
+   "cpu_count": 10,
+   "cpu": "Apple M2 Pro",
+   "memory_gb": 16.0,
+   "versions": {
+    "gribtoarrow": "0.3.0",
+    "xarray": "2026.12.0",
+    "zarr": "3.4.2",
+    "zarrs": "0.2.3",
+    "tensorstore": "0.1.87",
+    "dask": "2026.11.0",
+    "fsspec": "2026.9.0",
+    "aiohttp": "3.14.5",
+    "numpy": "2.5.5",
+    "pyarrow": "26.0.1",
+    "numcodecs": "0.17.1"
+   }
+  },
+  "started": "2026-12-06 19:42:46",
+  "source": "net",
+  "bandwidth_start": {
+   "mb": 27.921687,
+   "seconds": 6.673096249985974,
+   "mb_per_s": 4.184217633614783,
+   "at": "2026-12-06 19:42:52"
+  },
+  "finished": "2026-12-06 19:58:09",
+  "bandwidth_end": {
+   "mb": 27.921687,
+   "seconds": 4.018744542001514,
+   "mb_per_s": 6.947863121972355,
+   "at": "2026-12-06 19:58:13"
+  }
+ },
+ "results": [
+  {
+   "scenario": "c_scattered",
+   "source": "net",
+   "hours": 168,
+   "tool": "gribtoarrow",
+   "runs": [
+    {
+     "wall_s": 58.90645562499412,
+     "cpu_s": 9.836685,
+     "peak_rss_bytes": 1307181056,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 58.72498291701777,
+     "work_cpu_s": 9.681897000000001,
+     "phases_wall_s": {
+      "open": 1.299381666991394,
+      "read": 57.37152591699851,
+      "canonical": 0.0026361659984104335
+     },
+     "info": {
+      "net": {
+       "requests": 359,
+       "bytes": 393855713,
+       "not_found": 0
+      },
+      "rows": 168000,
+      "partial": {
+       "bytes": 535731840,
+       "entries": 129,
+       "hits": 0,
+       "misses": 168
+      }
+     },
+     "rep": 0
+    },
+    {
+     "wall_s": 57.06490100000519,
+     "cpu_s": 9.919048,
+     "peak_rss_bytes": 1307328512,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 56.87131233297987,
+     "work_cpu_s": 9.781129,
+     "phases_wall_s": {
+      "open": 1.0359251250047237,
+      "read": 55.76443300000392,
+      "canonical": 0.0025597909989301115
+     },
+     "info": {
+      "net": {
+       "requests": 359,
+       "bytes": 393855713,
+       "not_found": 0
+      },
+      "rows": 168000,
+      "partial": {
+       "bytes": 535731840,
+       "entries": 129,
+       "hits": 0,
+       "misses": 168
+      }
+     },
+     "rep": 1
+    },
+    {
+     "wall_s": 62.63663266698131,
+     "cpu_s": 11.609171,
+     "peak_rss_bytes": 1307475968,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 62.48289474999183,
+     "work_cpu_s": 11.467384,
+     "phases_wall_s": {
+      "open": 4.772289834014373,
+      "read": 57.65714945801301,
+      "canonical": 0.0026032919995486736
+     },
+     "info": {
+      "net": {
+       "requests": 359,
+       "bytes": 393855713,
+       "not_found": 0
+      },
+      "rows": 168000,
+      "partial": {
+       "bytes": 535731840,
+       "entries": 129,
+       "hits": 0,
+       "misses": 168
+      }
+     },
+     "rep": 2
+    }
+   ],
+   "wall_median_s": 58.90645562499412,
+   "rss_median_bytes": 1307328512
+  },
+  {
+   "scenario": "c_scattered",
+   "source": "net",
+   "hours": 168,
+   "tool": "xarray",
+   "runs": [
+    {
+     "wall_s": 56.56720725001651,
+     "cpu_s": 6.653727,
+     "peak_rss_bytes": 260767744,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 56.38202537500183,
+     "work_cpu_s": 6.501793,
+     "phases_wall_s": {
+      "open": 1.408346917014569,
+      "read": 54.42018258298049
+     },
+     "info": {
+      "net": {
+       "requests": 197,
+       "bytes": 393518631,
+       "not_found": 1
+      }
+     },
+     "rep": 0
+    },
+    {
+     "wall_s": 55.250125165999634,
+     "cpu_s": 6.7262509999999995,
+     "peak_rss_bytes": 260767744,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 55.100738291977905,
+     "work_cpu_s": 6.585673,
+     "phases_wall_s": {
+      "open": 0.512855708017014,
+      "read": 54.104577499994775
+     },
+     "info": {
+      "net": {
+       "requests": 197,
+       "bytes": 393518631,
+       "not_found": 1
+      }
+     },
+     "rep": 1
+    },
+    {
+     "wall_s": 75.89907279101317,
+     "cpu_s": 8.566006,
+     "peak_rss_bytes": 259063808,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 75.73575749999145,
+     "work_cpu_s": 8.421709,
+     "phases_wall_s": {
+      "open": 1.3243106250010896,
+      "read": 73.94600850000279
+     },
+     "info": {
+      "net": {
+       "requests": 197,
+       "bytes": 393518631,
+       "not_found": 1
+      }
+     },
+     "rep": 2
+    }
+   ],
+   "wall_median_s": 56.56720725001651,
+   "rss_median_bytes": 260767744
+  },
+  {
+   "scenario": "c_scattered",
+   "source": "net",
+   "hours": 168,
+   "tool": "xarray_dask",
+   "runs": [
+    {
+     "wall_s": 56.338682166999206,
+     "cpu_s": 7.989311,
+     "peak_rss_bytes": 723206144,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 56.13261212501675,
+     "work_cpu_s": 7.802429,
+     "phases_wall_s": {
+      "open": 1.8051254579913802,
+      "read": 53.93267012501019
+     },
+     "info": {
+      "net": {
+       "requests": 201,
+       "bytes": 393651616,
+       "not_found": 2
+      }
+     },
+     "rep": 0
+    },
+    {
+     "wall_s": 57.35763837498962,
+     "cpu_s": 8.544026,
+     "peak_rss_bytes": 724713472,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 57.142396125011146,
+     "work_cpu_s": 8.3554,
+     "phases_wall_s": {
+      "open": 1.3268223339982796,
+      "read": 55.40672587501467
+     },
+     "info": {
+      "net": {
+       "requests": 201,
+       "bytes": 393651616,
+       "not_found": 2
+      }
+     },
+     "rep": 1
+    },
+    {
+     "wall_s": 74.6923390829761,
+     "cpu_s": 9.96956,
+     "peak_rss_bytes": 722894848,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 74.47547241701977,
+     "work_cpu_s": 9.758307,
+     "phases_wall_s": {
+      "open": 3.2495744999905583,
+      "read": 70.83855337498244
+     },
+     "info": {
+      "net": {
+       "requests": 201,
+       "bytes": 393651616,
+       "not_found": 2
+      }
+     },
+     "rep": 2
+    }
+   ],
+   "wall_median_s": 57.35763837498962,
+   "rss_median_bytes": 723206144
+  },
+  {
+   "scenario": "c_scattered",
+   "source": "net",
+   "hours": 168,
+   "tool": "xarray_zarrs",
+   "runs": [
+    {
+     "wall_s": 55.031156125012785,
+     "cpu_s": 7.438344,
+     "peak_rss_bytes": 258015232,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 54.86723300002632,
+     "work_cpu_s": 7.291427,
+     "phases_wall_s": {
+      "open": 0.7180872499884572,
+      "read": 53.75646262499504
+     },
+     "info": {
+      "net": {
+       "requests": 172,
+       "bytes": 393438316,
+       "not_found": 1
+      },
+      "codec_pipeline": "zarrs.ZarrsCodecPipeline"
+     },
+     "rep": 0
+    },
+    {
+     "wall_s": 55.546853292005835,
+     "cpu_s": 7.389584999999999,
+     "peak_rss_bytes": 257146880,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 55.40552733300137,
+     "work_cpu_s": 7.253512,
+     "phases_wall_s": {
+      "open": 0.9114712909795344,
+      "read": 54.095667292014696
+     },
+     "info": {
+      "net": {
+       "requests": 172,
+       "bytes": 393438316,
+       "not_found": 1
+      },
+      "codec_pipeline": "zarrs.ZarrsCodecPipeline"
+     },
+     "rep": 1
+    },
+    {
+     "wall_s": 70.58536329100025,
+     "cpu_s": 9.034395,
+     "peak_rss_bytes": 268550144,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 70.40582920901943,
+     "work_cpu_s": 8.88138,
+     "phases_wall_s": {
+      "open": 1.371882082981756,
+      "read": 68.6307839580113
+     },
+     "info": {
+      "net": {
+       "requests": 172,
+       "bytes": 393438316,
+       "not_found": 1
+      },
+      "codec_pipeline": "zarrs.ZarrsCodecPipeline"
+     },
+     "rep": 2
+    }
+   ],
+   "wall_median_s": 55.546853292005835,
+   "rss_median_bytes": 258015232
+  },
+  {
+   "scenario": "c_scattered",
+   "source": "net",
+   "hours": 168,
+   "tool": "tensorstore",
+   "runs": [
+    {
+     "wall_s": 52.82140579097904,
+     "cpu_s": 6.438064000000001,
+     "peak_rss_bytes": 158793728,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 52.714972958987346,
+     "work_cpu_s": 6.353718000000001,
+     "phases_wall_s": {
+      "open": 0.07265712498337962,
+      "read": 52.56123616700643
+     },
+     "info": {
+      "net": {
+       "requests": 169,
+       "bytes": 393305704
+      }
+     },
+     "rep": 0
+    },
+    {
+     "wall_s": 53.40629037498729,
+     "cpu_s": 6.370246,
+     "peak_rss_bytes": 162988032,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 53.310429375007516,
+     "work_cpu_s": 6.292098,
+     "phases_wall_s": {
+      "open": 0.0867032090027351,
+      "read": 53.18405029200949
+     },
+     "info": {
+      "net": {
+       "requests": 169,
+       "bytes": 393305704
+      }
+     },
+     "rep": 1
+    },
+    {
+     "wall_s": 74.21963595898706,
+     "cpu_s": 7.685212,
+     "peak_rss_bytes": 154419200,
+     "exit_code": 0,
+     "timed_out": false,
+     "work_wall_s": 74.12102879100712,
+     "work_cpu_s": 7.608981,
+     "phases_wall_s": {
+      "open": 0.06166662499890663,
+      "read": 74.01823175000027
+     },
+     "info": {
+      "net": {
+       "requests": 169,
+       "bytes": 393305704
+      }
+     },
+     "rep": 2
+    }
+   ],
+   "wall_median_s": 53.40629037498729,
+   "rss_median_bytes": 158793728
+  }
+ ]
+}

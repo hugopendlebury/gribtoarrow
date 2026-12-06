@@ -21,7 +21,9 @@ def run(tool, scenario, source, hours, out, t):
     stop = START + dt.timedelta(hours=hours)  # where(valid_time=slice) is half open: start <= t < stop
     url = source_url(source)
     with t.phase("open"):
-        reader = ZarrReader(url, variables=list(sc["variables"]))
+        # gribtoarrow_lowmem: a 32 MiB chunk cache instead of the default 512 MiB (points never reuse a chunk)
+        extra = dict(cache_bytes=32 * 2**20) if tool == "gribtoarrow_lowmem" else {}
+        reader = ZarrReader(url, variables=list(sc["variables"]), **extra)
     if sc["kind"] == "field":
         with t.phase("read"):
             field = next(iter(reader.where(valid_time=START)))
@@ -75,6 +77,24 @@ def _parquet(tool, reader, sc, hours, stop, out, t):
         return dict(net=_stats(reader), rows=int(result.rows), fields=int(result.messages))
     rows = fields = 0
     writer = None
+    if tool == "gribtoarrow_map":  # decode on 8 threads (map), one serial writer
+        def build(field):
+            data = field.get_data()
+            n = data.num_rows
+            return field.variable, field.valid_time, pa.table({
+                "shortName": pa.repeat(pa.scalar(field.variable, pa.string()), n),
+                "datetime": pa.repeat(pa.scalar(field.valid_time, pa.timestamp("us")), n),
+                "Latitudes": data.column("Latitudes"), "Longitudes": data.column("Longitudes"),
+                "Values": data.column("Values")})
+        for _, _, table in reader.where(valid_time=slice(START, stop)).map(build, max_workers=8):
+            with t.phase("write"):
+                if writer is None:
+                    writer = parquet_writer(out, table.schema)
+                writer.write_table(table, row_group_size=table.num_rows)
+            rows += table.num_rows
+            fields += 1
+        writer.close()
+        return dict(net=_stats(reader), rows=rows, fields=fields)
     # one row group per field, fields in (variable, hour) order, like every other tool
     selected = reader.where(valid_time=slice(START, stop))
     for field in selected:

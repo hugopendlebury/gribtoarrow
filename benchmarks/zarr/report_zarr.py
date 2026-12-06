@@ -28,7 +28,7 @@ TITLES = {
     "d_clustered": "(d) temperature, 10 clustered points x 37 levels x {hours} hours",
     "d_scattered": "(d) temperature, 10 scattered points x 37 levels x {hours} hours",
 }
-LABELS = {"gribtoarrow": "gribtoarrow", "gribtoarrow_parquet": "gribtoarrow `to_parquet` (4 workers)",
+LABELS = {"gribtoarrow": "gribtoarrow (iterate fields)", "gribtoarrow_lowmem": "gribtoarrow, 32 MiB chunk cache", "gribtoarrow_map": "gribtoarrow `map` (8 threads) + 1 writer", "gribtoarrow_parquet": "gribtoarrow `to_parquet` (4 workers)",
           "xarray": "xarray + zarr-python 3", "xarray_dask": "xarray + zarr-python 3 + Dask threads",
           "xarray_zarrs": "xarray + zarrs-python", "tensorstore": "TensorStore"}
 
@@ -53,10 +53,10 @@ def mb(x) -> str:
 def row(tool: str, r: dict, gta: dict | None) -> str:
     ok = [x for x in r["runs"] if x["exit_code"] == 0]
     if not ok:
-        return f"| {LABELS[tool]} | failed | | | |"
+        return f"| {LABELS[tool]} | failed | | | | | |"
     walls = [x["wall_s"] for x in r["runs"] if x["exit_code"] == 0]
     med = statistics.median(walls)
-    runs = ", ".join(f"{w:.1f}" for w in walls)
+    runs = ", ".join(f"{w:.2f}" for w in walls)
     rss = statistics.median(x["peak_rss_bytes"] for x in ok) / 1e6
     nets = [(x.get("info") or {}).get("net") for x in ok]
     net = nets[0] if nets and nets[0] else None
@@ -69,8 +69,9 @@ def row(tool: str, r: dict, gta: dict | None) -> str:
         ratio = f"{med / gta['wall_median_s']:.2f}x"
     elif tool == "gribtoarrow":
         ratio = "1 (ref.)"
-    return (f"| {LABELS[tool]} | **{med:.1f}** ({runs}) | {rss:,.0f} | {mb(nbytes)} | "
-            f"{reqs if reqs is not None else 'n/a'} | {ratio} |")
+    work = statistics.median(x["work_wall_s"] for x in ok)
+    return (f"| {LABELS[tool]} | **{med:.2f}** ({runs}) | {work:.2f} | {rss:,.0f} | {mb(nbytes)} | "
+            f"{reqs if reqs is not None else 'n/a'} | {ratio} | {r['_label']} |")
 
 
 def main() -> None:
@@ -84,8 +85,8 @@ def main() -> None:
         bw = {t["_bandwidth"] for t in tools.values() if t.get("_bandwidth")}
         if bw:
             print(f"Link at the start of the session: {', '.join(f'{b:.1f}' for b in sorted(bw))} MB/s.\n")
-        print("| tool | wall s, median (runs) | peak RSS MB | MB downloaded | requests | wall time / gribtoarrow |")
-        print("|---|---|---|---|---|---|")
+        print("| tool | process wall s, median (runs) | in-process s (after imports) | peak RSS MB | MB downloaded | requests | wall time / gribtoarrow | session |")
+        print("|---|---|---|---|---|---|---|---|")
         gta = tools.get("gribtoarrow")
         for tool in LABELS:
             if tool in tools:

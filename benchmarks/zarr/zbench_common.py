@@ -26,8 +26,8 @@ ARCO_URL = "https://storage.googleapis.com/gcp-public-data-arco-era5/ar/full_37-
 EPOCH = dt.datetime(1900, 1, 1)               # the store's time unit is "hours since 1900-01-01 00:00:00"
 START = dt.datetime(2020, 1, 1)               # all scenarios start here (hourly)
 
-TOOLS = ("gribtoarrow", "gribtoarrow_parquet", "xarray", "xarray_dask", "xarray_zarrs", "tensorstore")
-MODULES = {"gribtoarrow": "ztool_gribtoarrow", "gribtoarrow_parquet": "ztool_gribtoarrow", "xarray": "ztool_xarray",
+TOOLS = ("gribtoarrow", "gribtoarrow_lowmem", "gribtoarrow_map", "gribtoarrow_parquet", "xarray", "xarray_dask", "xarray_zarrs", "tensorstore")
+MODULES = {"gribtoarrow": "ztool_gribtoarrow", "gribtoarrow_lowmem": "ztool_gribtoarrow", "gribtoarrow_map": "ztool_gribtoarrow", "gribtoarrow_parquet": "ztool_gribtoarrow", "xarray": "ztool_xarray",
            "xarray_dask": "ztool_xarray", "xarray_zarrs": "ztool_xarray", "tensorstore": "ztool_tensorstore"}
 
 SINGLE_LEVEL_VARS = ("2m_temperature", "10m_u_component_of_wind", "10m_v_component_of_wind")

@@ -1,0 +1,703 @@
+[
+ {
+  "scenario": "a_field",
+  "source": "local",
+  "hours": 1,
+  "kind": "field",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     721,
+     1440
+    ],
+    "values": 1038240,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     721,
+     1440
+    ],
+    "values": 1038240,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "identical": true
+   },
+   "xarray_dask": {
+    "shape": [
+     721,
+     1440
+    ],
+    "values": 1038240,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "identical": true
+   },
+   "xarray_zarrs": {
+    "shape": [
+     721,
+     1440
+    ],
+    "values": 1038240,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "a_field",
+  "source": "net",
+  "hours": 1,
+  "kind": "field",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     721,
+     1440
+    ],
+    "values": 1038240,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     721,
+     1440
+    ],
+    "values": 1038240,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "identical": true
+   },
+   "xarray_dask": {
+    "shape": [
+     721,
+     1440
+    ],
+    "values": 1038240,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "identical": true
+   },
+   "xarray_zarrs": {
+    "shape": [
+     721,
+     1440
+    ],
+    "values": 1038240,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "b_parquet",
+  "source": "net",
+  "hours": 24,
+  "kind": "parquet",
+  "tools": {
+   "gribtoarrow": {
+    "identical": true,
+    "rows": 74753280,
+    "fields": 72
+   },
+   "gribtoarrow_parquet": {
+    "identical": true,
+    "rows": 74753280,
+    "fields": 72
+   },
+   "xarray": {
+    "identical": true,
+    "rows": 74753280,
+    "fields": 72
+   },
+   "xarray_dask": {
+    "identical": true,
+    "rows": 74753280,
+    "fields": 72
+   },
+   "xarray_zarrs": {
+    "identical": true,
+    "rows": 74753280,
+    "fields": 72
+   },
+   "tensorstore": {
+    "identical": true,
+    "rows": 74753280,
+    "fields": 72
+   },
+   "gribtoarrow_map": {
+    "identical": true,
+    "rows": 74753280,
+    "fields": 72
+   }
+  }
+ },
+ {
+  "scenario": "c_clustered",
+  "source": "local",
+  "hours": 48,
+  "kind": "points",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     48,
+     1000
+    ],
+    "values": 48000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     48,
+     1000
+    ],
+    "values": 48000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_dask": {
+    "shape": [
+     48,
+     1000
+    ],
+    "values": 48000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_zarrs": {
+    "shape": [
+     48,
+     1000
+    ],
+    "values": 48000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "c_clustered",
+  "source": "net",
+  "hours": 168,
+  "kind": "points",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     168,
+     1000
+    ],
+    "values": 168000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     168,
+     1000
+    ],
+    "values": 168000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_dask": {
+    "shape": [
+     168,
+     1000
+    ],
+    "values": 168000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_zarrs": {
+    "shape": [
+     168,
+     1000
+    ],
+    "values": 168000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "c_clustered",
+  "source": "net",
+  "hours": 720,
+  "kind": "points",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     720,
+     1000
+    ],
+    "values": 720000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     720,
+     1000
+    ],
+    "values": 720000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "c_scattered",
+  "source": "local",
+  "hours": 48,
+  "kind": "points",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     48,
+     1000
+    ],
+    "values": 48000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "gribtoarrow_lowmem": {
+    "shape": [
+     48,
+     1000
+    ],
+    "values": 48000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     48,
+     1000
+    ],
+    "values": 48000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_dask": {
+    "shape": [
+     48,
+     1000
+    ],
+    "values": 48000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_zarrs": {
+    "shape": [
+     48,
+     1000
+    ],
+    "values": 48000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "c_scattered",
+  "source": "net",
+  "hours": 168,
+  "kind": "points",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     168,
+     1000
+    ],
+    "values": 168000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "gribtoarrow_lowmem": {
+    "shape": [
+     168,
+     1000
+    ],
+    "values": 168000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     168,
+     1000
+    ],
+    "values": 168000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_dask": {
+    "shape": [
+     168,
+     1000
+    ],
+    "values": 168000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_zarrs": {
+    "shape": [
+     168,
+     1000
+    ],
+    "values": 168000,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "d_clustered",
+  "source": "local",
+  "hours": 3,
+  "kind": "points",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_dask": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_zarrs": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "d_clustered",
+  "source": "net",
+  "hours": 6,
+  "kind": "points",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     6,
+     37,
+     10
+    ],
+    "values": 2220,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     6,
+     37,
+     10
+    ],
+    "values": 2220,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_dask": {
+    "shape": [
+     6,
+     37,
+     10
+    ],
+    "values": 2220,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_zarrs": {
+    "shape": [
+     6,
+     37,
+     10
+    ],
+    "values": 2220,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "d_clustered",
+  "source": "net",
+  "hours": 24,
+  "kind": "points",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     24,
+     37,
+     10
+    ],
+    "values": 8880,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     24,
+     37,
+     10
+    ],
+    "values": 8880,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "d_scattered",
+  "source": "local",
+  "hours": 3,
+  "kind": "points",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_dask": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_zarrs": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   }
+  }
+ },
+ {
+  "scenario": "d_scattered",
+  "source": "net",
+  "hours": 3,
+  "kind": "points",
+  "tools": {
+   "gribtoarrow": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "tensorstore": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_dask": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   },
+   "xarray_zarrs": {
+    "shape": [
+     3,
+     37,
+     10
+    ],
+    "values": 1110,
+    "nans": 0,
+    "mismatches": 0,
+    "max_abs_diff": 0.0,
+    "nearest_cells_identical": true,
+    "identical": true
+   }
+  }
+ }
+]
