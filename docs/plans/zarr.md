@@ -24,7 +24,7 @@ Google's ARCO-ERA5 (`gs://gcp-public-data-arco-era5/ar/`, public, served over HT
   - `temperature` has 294 blocks per chunk, and the header plus offsets is 1,192 bytes.
 
   So the value at one point (and one level) needs only **one block**:
-  - about 0.3 MB instead of 2.34 MB for 2-D (about 8x less);
+  - about 0.3 MB instead of 2.34 MB for 2-D (about 8x less, for one point or clustered points: see §3);
   - about 0.3 MB instead of 85 MB for 3-D (about 290x less).
 
   This is the Zarr equivalent of ECMWF's gribjump, and it is the biggest opportunity (see §3).
@@ -55,9 +55,14 @@ Recommendation:
 Likely wins (hypotheses to measure in T3.2):
 
 1. **Points × long time windows** (the headline). Fetch each chunk's 48-byte to 1.2 KB header once (cacheable), then
-   only the blocks containing the requested points, decompressing only those blocks in C++. That means 8x to 290x
-   fewer bytes than any whole-chunk reader, plus much less decompression. xarray, zarr-python and TensorStore all read
-   whole chunks, unless sharded inner chunks exist, and ARCO has none.
+   only the blocks containing the requested points, decompressing only those blocks in C++. xarray, zarr-python and
+   TensorStore all read whole chunks, unless sharded inner chunks exist, and ARCO has none.
+   **Measured in T0.2** (`docs/plans/zarr_spike_block_ranges.md`, bit-identical to xarray in every case):
+   - 3-D variables: 3 levels × 100 points needs 27 of 294 blocks, 11.4x fewer bytes; 1 level × 1 point about 300x.
+   - 2-D, one point (or spatially clustered points): 8.3x fewer bytes, about 5x less wall time.
+   - 2-D, 100 scattered global points: **no gain**, they touch all 8 blocks of every chunk. 10 scattered points: 24 % fewer.
+   So the planner (T2.7) falls back to whole-chunk fetches when the needed blocks cover most of a chunk, and the README
+   claims the gain for 3-D and clustered points only.
 2. **Many chunks, no per-chunk Python overhead.** Concurrent range fetches plus GIL-free decode, with no Dask graph of
    thousands of tasks.
 3. **Arrow and Parquet output directly.** No pandas or xarray materialisation, streaming with bounded memory: the same
