@@ -306,9 +306,8 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel. Pushing a `v*` tag
 
 - **Pythonic API and type hints:** every public method of `GribReader` and `GribMessage` now has a snake_case name
   (`get_data`, `with_locations`, `try_get_key`, ...) with full type hints and docstrings, and the package ships `py.typed`.
-  The old camelCase names (`getData`, `withLocations`, ...) are kept as aliases of the same functions. One difference: the
-  keyword argument names are snake_case too (`default_value=`, `enable_filtering=`), so only keyword calls with the old
-  camelCase argument names need updating.
+  The old camelCase names (`getData`, `withLocations`, ...) are kept as aliases, including their old keyword argument
+  names (`getNumericParameterOrDefault(parameterName=..., defaultValue=...)`), so existing code runs unchanged.
 - **Build and packaging:**
   - Poetry, `setup.py` and `build.py` are replaced by uv + scikit-build-core.
   - pybind11 is replaced by nanobind with the stable ABI.

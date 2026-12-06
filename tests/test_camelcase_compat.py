@@ -51,7 +51,31 @@ MESSAGE_ALIASES = {
 def test_aliases_are_the_same_function(cls, aliases):
     for old, new in aliases.items():
         assert hasattr(cls, old), old
+        if old in KEYWORD_WRAPPERS:
+            continue  # a wrapper so the old keyword names keep working, see test_old_keyword_names
         assert getattr(cls, old) is getattr(cls, new), old
+
+
+# camelCase names which take arguments by the old (camelCase) keyword names
+KEYWORD_WRAPPERS = {
+    "withEnabledStationFiltering",
+    "getNumericParameterOrDefault",
+    "getDoubleParameterOrDefault",
+    "getStringParameterOrDefault",
+    "tryGetKey",
+}
+
+
+def test_old_keyword_names(resource):
+    path = str(resource / "multi_version_multi_grids.grib")
+    message = next(iter(GribReader(path)))
+    assert message.getNumericParameterOrDefault(parameterName="edition", defaultValue=-1) == message.get_numeric_parameter_or_default("edition")
+    assert message.getNumericParameterOrDefault(parameterName="noSuchKey", defaultValue=7) == 7
+    assert message.getDoubleParameterOrDefault(parameterName="noSuchKey", defaultValue=1.5) == 1.5
+    assert message.getStringParameterOrDefault(parameterName="shortName", defaultValue="x") == message.get_short_name()
+    assert message.tryGetKey(parameterName="level") == message.try_get_key("level")
+    reader = GribReader(path).withEnabledStationFiltering(enableFiltering=False)
+    assert isinstance(reader, GribReader)
 
 
 def test_old_names_return_identical_results(resource):

@@ -523,10 +523,23 @@ class GribMessage:
     getPerturbationNumber = get_perturbation_number
     getData = get_data
     getDataWithLocations = get_data_with_locations
-    getNumericParameterOrDefault = get_numeric_parameter_or_default
-    getDoubleParameterOrDefault = get_double_parameter_or_default
-    getStringParameterOrDefault = get_string_parameter_or_default
-    tryGetKey = try_get_key
+    # These camelCase aliases are wrappers, not plain aliases, so the old keyword names (parameterName, defaultValue) still work
+    def getNumericParameterOrDefault(self, parameterName: str, defaultValue: int = -9999) -> int:  # noqa: N802, N803
+        """Alias of :meth:`get_numeric_parameter_or_default`."""
+        return self.get_numeric_parameter_or_default(parameterName, defaultValue)
+
+    def getDoubleParameterOrDefault(self, parameterName: str, defaultValue: float = math.nan) -> float:  # noqa: N802, N803
+        """Alias of :meth:`get_double_parameter_or_default`."""
+        return self.get_double_parameter_or_default(parameterName, defaultValue)
+
+    def getStringParameterOrDefault(self, parameterName: str, defaultValue: str = "") -> str:  # noqa: N802, N803
+        """Alias of :meth:`get_string_parameter_or_default`."""
+        return self.get_string_parameter_or_default(parameterName, defaultValue)
+
+    def tryGetKey(self, parameterName: str) -> int | float | str | None:  # noqa: N802, N803
+        """Alias of :meth:`try_get_key`."""
+        return self.try_get_key(parameterName)
+
     getCodesHandleAddress = get_codes_handle_address
     getObjectAddress = get_object_address
     getParameterId = get_parameter_id
@@ -705,7 +718,10 @@ class GribReader:
         return GribMessage(message, self)
 
     # camelCase aliases (the pre-snake_case API); the same function objects as the snake_case methods
-    withEnabledStationFiltering = with_enabled_station_filtering
+    def withEnabledStationFiltering(self, enableFiltering: bool) -> GribReader:  # noqa: N802, N803
+        """Alias of :meth:`with_enabled_station_filtering` (keeps the old keyword name)."""
+        return self.with_enabled_station_filtering(enableFiltering)
+
     withLocations = with_locations
     withConversions = with_conversions
     withRepeatableIterator = with_repeatable_iterator
