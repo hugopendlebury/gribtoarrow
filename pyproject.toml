@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "gribtoarrow"
-version = "0.2.0"
+version = "0.3.0"
 description = "gribtoarrow is a python module to export data in the GRIB format to Apache Arrow"
 readme = "README.md"
 requires-python = ">=3.10"
