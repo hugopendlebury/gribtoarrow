@@ -165,6 +165,46 @@ The same pattern works with `get_data_with_locations()`. In the benchmarks below
 messages of a 1.9 million point HRRR file and writing 17 million rows to Parquet peaks at **388 MB**. xarray + cfgrib needs
 **1.7 GB** for the same job. On a file that mixes a regular lat/lon grid and a Lambert grid, the figures are **333 MB vs 5.3 GB**.
 
+### Parallel decoding
+
+`GribReader.map` reads the messages one after the other in the calling thread and runs your function on them in a thread pool.
+Decoding releases the GIL, so it scales with the number of cores:
+
+```python
+from gribtoarrow import GribReader
+
+reader = GribReader("hrrr.t00z.wrfsfcf00.grib2").with_locations("stations.csv")
+
+# results come back in file order; ordered=False yields them as they finish
+for table in reader.map(lambda m: m.get_data_with_locations(), max_workers=8):
+    ...
+
+# or everything in one table, with message_id, shortName, parameterId, step, level, typeOfLevel and datetime columns
+table = GribReader("gfs.grib2").to_table(max_workers=8)
+```
+
+- At most `prefetch` messages (default 2 x `max_workers`) are in flight, so memory stays bounded on huge files.
+- An exception in your function is raised from the iterator and the remaining work is cancelled.
+  Breaking out of the loop stops the pool.
+- `to_table` holds the whole result in memory. For big files use `map` and write each table out as you go.
+- Messages of one reader may be decoded from any number of threads, so your own `ThreadPoolExecutor` works too.
+  Iterating the reader (the file read) is sequential, and the reader must be fully configured (`with_*`) before decoding starts.
+
+Measured on a 10 core M2 Pro (wall time of the whole file, 1 / 2 / 4 / 8 workers):
+
+| Scenario | Sequential loop | 1 | 2 | 4 | 8 | Speedup at 8 |
+|---|---|---|---|---|---|---|
+| HRRR (170 x 1.9M points), `map(get_data)` | 1.60 s | 1.54 s | 0.84 s | 0.48 s | 0.33 s | 4.8x |
+| GFS subset, `map(get_data)` | 1.02 s | 0.97 s | 0.52 s | 0.28 s | 0.19 s | 5.4x |
+| HRRR, `to_table()` of the first 40 messages | n/a | 2.14 s | 1.27 s | 0.84 s | 0.65 s | 3.3x |
+| GFS subset, `to_table()` | n/a | 4.15 s | 2.23 s | 1.27 s | 0.88 s | 4.7x |
+| HRRR, `map(get_data_with_locations)`, 100,000 locations | 2.47 s | 2.41 s | 1.57 s | 1.16 s | 0.98 s | 2.5x |
+| GFS subset, `map(get_data_with_locations)`, 100,000 locations | 2.21 s | 2.14 s | 1.59 s | 1.30 s | 1.18 s | 1.9x |
+
+The locations runs scale less because the first message of each grid has to build the nearest point lookup (0.6 s for HRRR, 0.9 s
+for GFS) before the others can reuse it. That part is sequential, the rest scales. `get_data` also got faster even without threads
+(HRRR 11.4 s to 1.6 s): the coordinates of a grid are computed once and shared by every message with that grid.
+
 ## Benchmarks
 
 gribtoarrow was compared with eccodes-python (the official ECMWF bindings) and xarray + cfgrib on high resolution NOAA data:
@@ -261,8 +301,18 @@ eccodes handle alive for as long as you hold it. Fluent methods configure the re
 - **`with_conversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
 - **`with_repeatable_iterator()`** allows the reader to be iterated more than once.
 
-Release wheels and `pip install` builds release the GIL while decoding, so a thread pool reading several files in parallel scales.
-A single reader is not thread safe: use one reader per thread.
+Release wheels and `pip install` builds release the GIL while decoding, so threads scale, and the bundled eccodes is built with
+its thread support (`ENABLE_ECCODES_THREADS`). Thread safety:
+- **Messages of one reader can be used concurrently**: any number of threads may call `get_data()` / `get_data_with_locations()` and the
+  getters on different messages of the same reader at the same time, including while another thread iterates. The nearest point
+  cache is shared and built once per grid. `GribReader.map` and `to_table` do this for you (see "Parallel decoding").
+- **Iterating a reader is sequential**: `next()` advances one file position. Concurrent calls are serialised, not parallel, and
+  would split the messages between the threads.
+- **Configure first**: call `with_locations`, `with_conversions`, `with_enabled_station_filtering` and `with_repeatable_iterator` before
+  any thread starts decoding. Changing them meanwhile is not supported.
+- A message is not meant to be shared between threads while it is being decoded (though its getters are safe).
+- If you build against your own eccodes, it must be configured with `-DENABLE_ECCODES_THREADS=ON` (the default is OFF) for
+  concurrent decoding to be safe. `scripts/build_eccodes.sh` does this.
 
 ## Building from source
 
@@ -284,6 +334,8 @@ If eccodes is installed somewhere unusual, pass its prefix, e.g. `CMAKE_PREFIX_P
 
 To build with AddressSanitizer and UBSan (the CMake option `GRIBTOARROW_SANITIZE`), run
 `uv sync --config-setting=cmake.define.GRIBTOARROW_SANITIZE=ON`.
+The CMake option `GRIBTOARROW_TSAN` builds with ThreadSanitizer instead (the two cannot be combined). Run Python with the
+sanitizer runtime preloaded (`DYLD_INSERT_LIBRARIES` on macOS, `LD_PRELOAD` on Linux) to use either build.
 
 The code is in two parts:
 - **The compiled core, `gribtoarrow._core`** (`src/`): everything that needs eccodes. It builds the Arrow data with nanoarrow and
@@ -329,6 +381,10 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel. Pushing a `v*` tag
   - Nearest-point extraction is up to 95x faster on large location sets.
   - 0..360 longitudes are accepted.
   - `try_get_key` returns the key's native type.
+- **Parallel decoding:** `GribReader.map(func, max_workers=...)` and `GribReader.to_table(max_workers=...)` decode messages in a thread
+  pool (up to 5x faster on 8 cores), and messages of one reader can now be used from several threads. The reader's old "one reader per
+  thread" rule is gone. The bundled eccodes is built with `ENABLE_ECCODES_THREADS`, and the coordinates of a grid are computed once
+  and shared by all messages with that grid, which also speeds up `get_data()` in a plain loop.
 - **CI:** GitHub Actions runs the tests on Linux and macOS, builds every wheel and publishes on tags.
 
 ## Documentation
