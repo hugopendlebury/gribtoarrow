@@ -23,6 +23,7 @@ from ._open import open
 from ._parquet import ParquetResult
 from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
+from ._zarr import ZarrField, ZarrReader
 from .index import read_index
 
 __all__ = [
@@ -42,6 +43,8 @@ __all__ = [
     "ParquetResult",
     "RangeRequestError",
     "UnableToCreateArrowTableReaderException",
+    "ZarrField",
+    "ZarrReader",
     "index",
     "open",
     "read_index",

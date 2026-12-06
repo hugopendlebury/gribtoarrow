@@ -1,14 +1,15 @@
 import shutil
+from pathlib import Path
 
 import pytest
 from rangeserver import RangeServer, make_idx
 
 import gribtoarrow
-from gribtoarrow import FieldReader, GribReader, _open
+from gribtoarrow import FieldReader, GribReader, ZarrReader, _open
 
 GEP = "gep01.t00z.pgrb2a.0p50.f003"  # GRIB2, 85 messages, no file suffix
 NORWAY = "norway.grb"  # GRIB1, 510 messages, .grb suffix
-ZARR_NOT_IMPLEMENTED = "Zarr support is coming"
+STORES = Path(__file__).parent / "data" / "zarr" / "stores"
 
 
 def count(reader) -> int:
@@ -96,12 +97,33 @@ class TestFormatOverride:
             gribtoarrow.open(b"", format="GRIB")
 
     def test_zarr_format_forces_zarr_on_grib_file(self, resource):
-        with pytest.raises(NotImplementedError, match=ZARR_NOT_IMPLEMENTED):
+        # the GRIB file is handed to ZarrReader, which does not find a store in it
+        with pytest.raises(ValueError, match="Not a Zarr store"):
             gribtoarrow.open(str(resource / GEP), format="zarr")
 
     def test_zarr_format_forces_zarr_on_bytes(self, gep_bytes):
-        with pytest.raises(NotImplementedError, match=ZARR_NOT_IMPLEMENTED):
+        with pytest.raises(ValueError, match="format='zarr' needs a store path or URL"):
             gribtoarrow.open(gep_bytes, format="zarr")
+
+    def test_zarr_format_on_directory_without_suffix(self, tmp_path):
+        store = tmp_path / "plain"
+        shutil.copytree(STORES / "packed_int16_v2.zarr", store)
+        reader = gribtoarrow.open(store, format="zarr")
+        assert isinstance(reader, ZarrReader)
+        assert reader.to_table(max_workers=1).num_rows > 0
+
+    def test_zarr_format_on_url_without_zarr_segment(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            _open, "ZarrReader", lambda url, **kw: calls.append((url, kw)) or "reader"
+        )
+        assert (
+            gribtoarrow.open(
+                "https://example.org/data/store", format="zarr", max_workers=2
+            )
+            == "reader"
+        )
+        assert calls == [("https://example.org/data/store", {"max_workers": 2})]
 
     def test_grib_format_forces_grib_on_unknown_name(self, tmp_path, resource):
         target = tmp_path / "data.txt"
@@ -182,48 +204,125 @@ class TestLocalGrib:
         assert 0 < count(selected) < 510
 
 
-class TestZarrNotImplemented:
+def served_store(stem: str, prefix: str) -> dict[str, bytes]:
+    root = STORES / f"{stem}.zarr"
+    return {
+        f"{prefix}/{p.relative_to(root).as_posix()}": p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+
+
+class TestZarr:
     def test_v2_directory_with_zgroup(self, zarr_v2):
-        with pytest.raises(NotImplementedError, match=ZARR_NOT_IMPLEMENTED):
-            gribtoarrow.open(zarr_v2)
+        reader = gribtoarrow.open(zarr_v2)
+        assert isinstance(reader, ZarrReader)
+        assert count(reader) == 0
 
     def test_v3_directory_with_zarr_json(self, zarr_v3):
-        with pytest.raises(NotImplementedError, match=ZARR_NOT_IMPLEMENTED):
-            gribtoarrow.open(str(zarr_v3))
+        reader = gribtoarrow.open(str(zarr_v3))
+        assert isinstance(reader, ZarrReader)
+        assert reader.to_table(max_workers=1).num_rows == 0
 
-    def test_zarr_name_without_metadata(self, tmp_path):
+    def test_zarr_name_without_metadata_is_not_a_store(self, tmp_path):
         store = tmp_path / "empty.zarr"
         store.mkdir()
-        with pytest.raises(NotImplementedError, match=ZARR_NOT_IMPLEMENTED):
+        with pytest.raises(ValueError, match="Not a Zarr store"):
             gribtoarrow.open(store)
 
-    @pytest.mark.parametrize("marker", [".zmetadata", ".zarray"])
-    def test_directory_with_other_metadata_files(self, tmp_path, marker):
+    def test_directory_with_zarray_metadata(self, tmp_path):
         store = tmp_path / "group"
         store.mkdir()
-        (store / marker).write_text("{}")
-        with pytest.raises(NotImplementedError):
-            gribtoarrow.open(store)
+        (store / ".zarray").write_text("{}")
+        assert isinstance(gribtoarrow.open(store), ZarrReader)
 
-    def test_zarr_url_suffix_zarr_json(self, server):
-        with pytest.raises(NotImplementedError, match=ZARR_NOT_IMPLEMENTED):
-            gribtoarrow.open("https://example.org/store.zarr/zarr.json")
-        with pytest.raises(NotImplementedError):
-            gribtoarrow.open("https://example.org/data/store/zarr.json")
-        with pytest.raises(NotImplementedError):
-            gribtoarrow.open("https://example.org/data/store/.zmetadata")
+    def test_directory_with_zmetadata(self, tmp_path):
+        store = tmp_path / "consolidated"
+        shutil.copytree(STORES / "era5_like_v2.zarr", store)
+        reader = gribtoarrow.open(store)
+        assert isinstance(reader, ZarrReader)
+        assert count(reader) == 8
 
-    def test_zarr_url_with_zarr_segment(self):
-        with pytest.raises(NotImplementedError):
+    def test_store_from_fixture(self):
+        reader = gribtoarrow.open(STORES / "era5_like_v2.zarr")
+        assert isinstance(reader, ZarrReader)
+        assert reader.variables == ["2m_temperature", "temperature"]
+        assert count(reader) == 8
+
+    def test_kwargs_are_forwarded_to_zarr_reader(self):
+        reader = gribtoarrow.open(
+            STORES / "era5_like_v2.zarr", variables="temperature", max_workers=2
+        )
+        assert reader.variables == ["temperature"]
+        assert count(reader) == 6
+
+    def test_unknown_keyword_is_a_zarr_reader_error(self):
+        with pytest.raises(TypeError):
+            gribtoarrow.open(STORES / "era5_like_v2.zarr", index=None)
+
+
+class TestZarrUrl:
+    @pytest.fixture()
+    def era5(self):
+        with RangeServer(served_store("era5_like_v2", "/era5.zarr")) as s:
+            yield s
+
+    def test_store_root_url(self, era5):
+        reader = gribtoarrow.open(era5.base + "/era5.zarr")
+        assert isinstance(reader, ZarrReader)
+        assert reader.variables == ["2m_temperature", "temperature"]
+        assert count(reader) == 8
+
+    def test_zmetadata_url_is_opened_at_the_store_root(self, era5):
+        reader = gribtoarrow.open(era5.base + "/era5.zarr/.zmetadata")
+        assert isinstance(reader, ZarrReader)
+        assert count(reader) == 8
+        assert "/era5.zarr/.zmetadata" in {path for path, _ in era5.requests}
+
+    def test_v3_store_zarr_json_url(self):
+        with RangeServer(served_store("pm180_v3", "/pm.zarr")) as s:
+            reader = gribtoarrow.open(s.base + "/pm.zarr/zarr.json")
+            assert reader.variables == ["temperature_2m"]
+            assert count(reader) == 4
+            assert "/pm.zarr/zarr.json" in {path for path, _ in s.requests}
+
+    def test_gs_url_is_passed_to_zarr_reader_unchanged(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            _open, "ZarrReader", lambda url, **kw: calls.append((url, kw)) or "reader"
+        )
+        assert (
+            gribtoarrow.open("gs://bucket/era5/full.zarr/zarr.json", group="x")
+            == "reader"
+        )
+        assert calls == [("gs://bucket/era5/full.zarr", {"group": "x"})]
+
+    def test_s3_zarr_url_is_passed_to_zarr_reader_unchanged(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            _open, "ZarrReader", lambda url, **kw: calls.append(url) or "reader"
+        )
+        gribtoarrow.open("s3://bucket/data/store.zarr")
+        assert calls == ["s3://bucket/data/store.zarr"]
+
+    def test_zarr_url_with_zarr_segment(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            _open, "ZarrReader", lambda url, **kw: calls.append(url) or "reader"
+        )
+        assert (
             gribtoarrow.open("gs://bucket/era5/full.zarr/temperature/0.0.0.0")
+            == "reader"
+        )
+        assert calls == ["gs://bucket/era5/full.zarr/temperature/0.0.0.0"]
 
-    def test_zarr_url_makes_no_request(self, server, monkeypatch):
+    def test_zarr_url_does_not_read_grib(self, server, monkeypatch):
         monkeypatch.setattr(
             GribReader, "from_url", lambda *a, **k: pytest.fail("no GRIB read expected")
         )
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(ValueError, match="Not a Zarr store"):
             gribtoarrow.open(server.base + "/store.zarr")
-        assert server.requests == []
+        assert all(path != "/gep.grib2" for path, _ in server.requests)
 
 
 class TestLocalDetection:

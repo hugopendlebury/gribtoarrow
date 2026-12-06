@@ -1,7 +1,6 @@
-"""`gribtoarrow.open`: one entry point for GRIB files, GRIB bytes and, later, Zarr stores.
+"""`gribtoarrow.open`: one entry point for GRIB files, GRIB bytes and Zarr stores.
 
-The dispatch rules are in ``docs/plans/zarr.md`` section 4. Zarr is not implemented yet, so a Zarr source raises
-``NotImplementedError``.
+The dispatch rules are in ``docs/plans/zarr.md`` section 4.
 """
 
 from __future__ import annotations
@@ -11,15 +10,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ._api import FieldReader
 from ._reader import GribReader
 from ._stores import _anonymous_https_url
+from ._zarr import ZarrReader
 
 _FORMATS = ("grib", "zarr")
 _GRIB_SUFFIXES = (".grib", ".grb", ".grib2", ".grb2", ".grib1")
 _ZARR_MARKERS = (".zmetadata", ".zgroup", ".zarray", "zarr.json")
+_ZARR_DOCUMENTS = ("/zarr.json", "/.zmetadata")
 _URL_PREFIXES = ("http://", "https://", "gs://", "s3://")
-_ZARR_NOT_IMPLEMENTED = "Zarr support is coming; see docs/plans/zarr.md"
 
 
 def _is_zarr_url(url: str) -> bool:
@@ -27,6 +26,14 @@ def _is_zarr_url(url: str) -> bool:
     if any(segment.endswith(".zarr") for segment in segments):
         return True
     return segments[-1] in ("zarr.json", ".zmetadata")
+
+
+def _zarr_store_url(url: str) -> str:
+    """The store root of a URL that names a metadata file inside the store (``.../store.zarr/zarr.json``)."""
+    for document in _ZARR_DOCUMENTS:
+        if url.endswith(document):
+            return url[: -len(document)]
+    return url
 
 
 def _is_zarr_path(path: Path) -> bool:
@@ -55,9 +62,9 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     *,
     format: str | None = None,  # noqa: A002 - part of the public signature
     **kwargs: Any,
-) -> FieldReader[Any]:
+) -> GribReader | ZarrReader:
     """
-    Open GRIB data, or (later) a Zarr store, behind the common `FieldReader` interface.
+    Open GRIB data or a Zarr store behind the common `FieldReader` interface.
 
     Parameters
     ----------
@@ -68,27 +75,29 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
           ``.grb``, ``.grib2``, ``.grb2``, ``.grib1``) is GRIB.
         * an ``http://``, ``https://``, ``gs://`` or ``s3://`` URL: a path with a ``.zarr`` segment, or ending in
           ``zarr.json`` / ``.zmetadata``, is Zarr; anything else is GRIB, read through the ``.idx`` next to it
-          (`GribReader.from_url`). ``gs://`` and ``s3://`` are read from their public HTTPS endpoints.
+          (`GribReader.from_url`). ``gs://`` and ``s3://`` are read from their public HTTPS endpoints. A Zarr URL
+          ending in ``/zarr.json`` or ``/.zmetadata`` is opened at the store root.
     format : {"grib", "zarr"}, optional
-        Forces the format and skips the detection above.
+        Forces the format and skips the detection above. ``format="zarr"`` also opens a directory whose name does
+        not end in ``.zarr`` and a URL without a Zarr-looking path. Bytes cannot be Zarr.
     **kwargs
-        Passed to `GribReader.from_url` for a GRIB URL (``index``, ``where``, ``max_workers``, ``timeout``,
-        ``storage_options``). Other sources take no keyword arguments.
+        For a GRIB URL, passed to `GribReader.from_url` (``index``, ``where``, ``max_workers``, ``timeout``,
+        ``storage_options``). For a Zarr source, passed to `ZarrReader` (``variables``, ``group``,
+        ``storage_options``, ``coords``, ``cache_bytes``, ``max_workers``). Other sources take no keyword arguments.
 
     Returns
     -------
-    FieldReader
-        A `GribReader` for GRIB sources. It iterates `Field` objects and supports ``where``, ``map``, ``to_table``
-        and ``to_parquet``.
+    GribReader or ZarrReader
+        A `GribReader` for GRIB sources, a `ZarrReader` for Zarr stores. Both iterate `Field` objects and support
+        ``where``, ``map``, ``to_table`` and ``to_parquet``.
 
     Raises
     ------
     ValueError
-        If ``format`` is not "grib" or "zarr", or the format of a local path can't be told apart.
+        If ``format`` is not "grib" or "zarr", if bytes are given with ``format="zarr"``, or the format of a local
+        path can't be told apart.
     TypeError
         If keyword arguments are given for a source that takes none.
-    NotImplementedError
-        For Zarr sources, which are not supported yet.
 
     Examples
     --------
@@ -100,7 +109,9 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
 
     if isinstance(source, (bytes, bytearray, memoryview)):
         if format == "zarr":
-            raise NotImplementedError(_ZARR_NOT_IMPLEMENTED)
+            raise ValueError(
+                "format='zarr' needs a store path or URL: a Zarr store is a directory, not bytes"
+            )
         _no_kwargs(kwargs, "bytes")
         return GribReader.from_bytes(source)
 
@@ -110,12 +121,12 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
 
     if location.startswith(_URL_PREFIXES):
         if format == "zarr" or (format is None and _is_zarr_url(location)):
-            raise NotImplementedError(_ZARR_NOT_IMPLEMENTED)
+            return ZarrReader(_zarr_store_url(location), **kwargs)
         return GribReader.from_url(_anonymous_https_url(location), **kwargs)
 
     path = Path(location)
     if format == "zarr" or (format is None and _is_zarr_path(path)):
-        raise NotImplementedError(_ZARR_NOT_IMPLEMENTED)
+        return ZarrReader(location, **kwargs)
     if format is None and not _is_grib_file(path):
         raise ValueError(
             f"Cannot tell the format of {location!r}: it is neither a Zarr directory (a name ending in .zarr, or "
