@@ -1,0 +1,9 @@
+{
+  "units": "K",
+  "long_name": "2 metre temperature",
+  "_ARRAY_DIMENSIONS": [
+    "time",
+    "longitude",
+    "latitude"
+  ]
+}
