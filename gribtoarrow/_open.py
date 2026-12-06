@@ -13,23 +13,13 @@ from urllib.parse import urlsplit
 
 from ._api import FieldReader
 from ._reader import GribReader
+from ._stores import _anonymous_https_url
 
 _FORMATS = ("grib", "zarr")
 _GRIB_SUFFIXES = (".grib", ".grb", ".grib2", ".grb2", ".grib1")
 _ZARR_MARKERS = (".zmetadata", ".zgroup", ".zarray", "zarr.json")
 _URL_PREFIXES = ("http://", "https://", "gs://", "s3://")
 _ZARR_NOT_IMPLEMENTED = "Zarr support is coming; see docs/plans/zarr.md"
-
-
-def _anonymous_https_url(url: str) -> str:
-    """The public HTTPS endpoint of a ``gs://`` or ``s3://`` URL; other URLs are returned unchanged."""
-    if url.startswith("gs://"):
-        bucket, _, key = url[len("gs://") :].partition("/")
-        return f"https://storage.googleapis.com/{bucket}/{key}"
-    if url.startswith("s3://"):
-        bucket, _, key = url[len("s3://") :].partition("/")
-        return f"https://{bucket}.s3.amazonaws.com/{key}"
-    return url
 
 
 def _is_zarr_url(url: str) -> bool:
