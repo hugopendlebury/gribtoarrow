@@ -191,6 +191,41 @@ index = read_index("https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261201/con
 print(index.select(["message", "offset", "length", "variable", "level"]).slice(0, 3).to_pylist())
 ```
 
+#### Compared with xarray
+
+xarray + cfgrib can't do this on its own. cfgrib needs a local file, and it builds its own index by scanning the whole file
+the first time it opens it. It can't use the `.idx` and can't read over HTTP or S3. The same request with xarray therefore
+needs one of these:
+
+```python
+# 1. Download the whole file (~500 MB), then filter
+import xarray as xr
+ds = xr.open_dataset("gfs.t00z.pgrb2.0p25.f000", engine="cfgrib",
+                     backend_kwargs={"filter_by_keys": {"shortName": "2t"}})
+
+# 2. Herbie: reads the .idx, downloads the matching ranges to a local subset file, then opens it with cfgrib
+from herbie import Herbie
+ds = Herbie("2026-12-01 00:00", model="gfs", product="pgrb2.0p25", fxx=0).xarray(":TMP:2 m above ground:")
+
+# 3. Kerchunk / VirtualiZarr: build a Zarr reference file for the GRIBs once, then
+#    xr.open_dataset(refs, engine="zarr", ...) fetches each message's byte range lazily
+```
+
+| | `GribReader.from_url` | xarray + cfgrib | Herbie + xarray | Kerchunk / VirtualiZarr + xarray |
+|---|---|---|---|---|
+| Uses the `.idx` / `.index` | yes | no | yes | yes (when references are built from it) |
+| Downloads only the selected messages | yes | no, the whole file | yes | yes, lazily |
+| Temporary file on disk | no, in memory | the whole file | a subset file | no |
+| Setup step | none | none | none | build and store references, per model run |
+| Extra dependencies | none (stdlib `urllib`) | cfgrib | herbie, cfgrib | kerchunk or virtualizarr, fsspec, zarr |
+| Result | Arrow tables, one row per grid point or location | labelled n-d arrays | labelled n-d arrays | lazy labelled n-d arrays (Dask) |
+| Many files or runs as one dataset | no, one reader per file | via `open_mfdataset` | per call | yes, the main strength |
+
+Use `from_url` to pull a few variables into tables for polars, duckdb or Parquet in one call. Use xarray with
+Kerchunk/VirtualiZarr if you want a whole forecast archive as one lazy n-dimensional dataset. In both cases the
+smallest piece you can download is a whole message, i.e. the full grid of one variable, level and time step.
+For region or point-in-time-series access that is cheaper with data already stored as Zarr.
+
 ### Export a whole file to Parquet with low memory use
 
 Every message is a separate table, so you can stream a file of any size to Parquet. Only one message is held in memory at a
