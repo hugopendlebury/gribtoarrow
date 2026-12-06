@@ -602,6 +602,9 @@ nor pyarrow is needed to build. You need:
 - An eccodes install: `brew install eccodes`, `apt-get install libeccodes-dev`, or build one with
   `scripts/build_eccodes.sh <prefix>` and point CMake at it with `CMAKE_PREFIX_PATH=<prefix>` or `ECCODES_ROOT=<prefix>`.
   eccodes >= 2.41 is recommended; older versions have a GRIB1 nearest-point bug on negative longitude grids.
+- Static zstd and c-blosc2 for the native Zarr codecs (`GRIBTOARROW_WITH_ZARR`, ON by default): build them with
+  `scripts/build_zarr_deps.sh <prefix>` (into the same prefix as eccodes is fine) and add the prefix to `CMAKE_PREFIX_PATH`
+  (`:`-separated in the environment variable). zlib comes from the system. Pass `-DGRIBTOARROW_WITH_ZARR=OFF` to skip them.
 
 Then:
 
@@ -626,7 +629,7 @@ The code is in two parts:
 
 Relocatable wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io). The configuration is in `pyproject.toml` and
 the GitHub Actions workflow is `.github/workflows/wheels.yml`. `scripts/build_eccodes.sh` builds eccodes and libaec, which
-auditwheel (Linux) or delocate (macOS) vendor into the wheel. Pushing a `v*` tag publishes to PyPI with trusted publishing.
+auditwheel (Linux) or delocate (macOS) vendor into the wheel; `scripts/build_zarr_deps.sh` builds static zstd and c-blosc2, which are linked into the extension. Pushing a `v*` tag publishes to PyPI with trusted publishing.
 
     uvx cibuildwheel --platform linux      # needs docker
     uvx cibuildwheel --platform macos
