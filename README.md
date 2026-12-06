@@ -226,6 +226,13 @@ Kerchunk/VirtualiZarr if you want a whole forecast archive as one lazy n-dimensi
 smallest piece you can download is a whole message, i.e. the full grid of one variable, level and time step.
 For region or point-in-time-series access that is cheaper with data already stored as Zarr.
 
+Measured against Herbie (GFS and HRRR on AWS, 1 to 12 messages, same 00z cycle): both download the same bytes, and
+`from_url` was faster in the median in every scenario of a 5-repetition run (for example 2.1 s vs 3.5 s for one GFS message,
+10.5 s vs 12.7 s for 12 messages), by skipping Herbie's existence checks, the subset file and the cfgrib open, and by fetching ranges
+concurrently. The values are bit-identical after casting to float32 (cfgrib's default). The run was on a slow, noisy link,
+so read it as a direction and not as a constant: see
+[Remote subsetting: from_url vs Herbie](benchmarks/RESULTS.md#remote-subsetting-from_url-vs-herbie).
+
 ### Export a whole file to Parquet with low memory use
 
 Every message is a separate table, so you can stream a file of any size to Parquet. Only one message is held in memory at a
