@@ -1010,6 +1010,13 @@ class ZarrReader(_BaseReader[ZarrField]):
     ones along one dimension (unstructured grids). Time coordinates need ``"<unit> since <date>"`` units with the
     ``standard``, ``gregorian`` or ``proleptic_gregorian`` calendar; lead times are numbers with time units.
     Zarr ``datetime64`` / ``timedelta64`` dtypes are not supported.
+
+    Examples
+    --------
+    >>> import datetime
+    >>> reader = ZarrReader("era5.zarr", variables="2m_temperature")  # doctest: +SKIP
+    >>> window = slice(datetime.datetime(2020, 1, 1), datetime.datetime(2020, 1, 2))  # doctest: +SKIP
+    >>> table = reader.where(valid_time=window).extract_points("points.csv")  # doctest: +SKIP
     """
 
     def __init__(
