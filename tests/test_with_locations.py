@@ -1,3 +1,5 @@
+import math
+
 import polars as pl
 
 class TestLocations:
@@ -95,3 +97,126 @@ class TestLocations:
         assert all('Boddingtons' == field for field in manc['beer'])
         assert all('oasis' == field for field in manc['band'])
 
+    @staticmethod
+    def _norm_lon(lon):
+        return (lon + 180.0) % 360.0 - 180.0
+
+    def _reference(self, message, locations):
+        """Brute force haversine nearest point for each location inside the message's grid.
+
+        Returns {location row: (value, lat, lon, distance_km)}.
+        """
+        ref = pl.from_arrow(message.getData()).select(
+            pl.col("Latitudes").alias("glat"),
+            self._norm_lon(pl.col("Longitudes")).alias("glon"),
+            pl.col("Values").alias("gval"),
+        )
+        lat_min, lat_max = ref["glat"].min(), ref["glat"].max()
+        lon_min, lon_max = ref["glon"].min(), ref["glon"].max()
+        is_global = (lon_max - lon_min) > 358.0
+        out = {}
+        for k, (lat, lon) in enumerate(zip(locations["lat"].to_pylist(), locations["lon"].to_pylist())):
+            lon = self._norm_lon(lon)
+            lon_ok = is_global or lon_min <= lon <= lon_max
+            if not (lat_min <= lat <= lat_max and lon_ok):
+                continue
+            p1 = math.radians(lat)
+            a = (
+                ((pl.col("glat").radians() - p1) / 2).sin() ** 2
+                + math.cos(p1) * pl.col("glat").radians().cos()
+                * (((pl.col("glon") - lon).radians()) / 2).sin() ** 2
+            )
+            best = (
+                ref.with_columns((2 * 6371.0 * a.sqrt().arcsin()).alias("d"))
+                .sort("d").head(1).row(0, named=True)
+            )
+            out[k] = (best["gval"], best["glat"], best["glon"], best["d"])
+        return out
+
+    def _check_against_reference(self, message, locations, expected_keys, max_km=20):
+        ref = self._reference(message, locations)
+        assert set(ref) == set(expected_keys), (message.getMessageId() if hasattr(message, "getMessageId") else "", ref.keys())
+        table = message.getDataWithLocations()
+        df = pl.from_arrow(table)
+        assert sorted(df["surrogate_key"].to_list()) == sorted(expected_keys)
+        missing = message.getMissingValue() if hasattr(message, "getMissingValue") else None
+        for row in df.iter_rows(named=True):
+            rvalue, rlat, rlon, rdist = ref[row["surrogate_key"]]
+            value = row["value"]
+            if value is None:
+                assert rvalue is None or (missing is not None and rvalue == missing)
+            else:
+                assert rvalue is not None
+                assert math.isclose(value, rvalue, rel_tol=1e-6, abs_tol=1e-9), (row, rvalue)
+            assert math.isclose(row["nearestlatitude"], rlat, abs_tol=1e-6), (row, rlat, rlon)
+            nlon = self._norm_lon(row["nearestlongitude"])
+            assert math.isclose(nlon, rlon, abs_tol=1e-6), (row, rlat, rlon)
+            assert row["distance"] < max_km
+            assert abs(row["distance"] - rdist) < 0.5, (row, rdist)
+
+    def test_grib1_grib2_versions(self, resource):
+        import pytest
+        from gribtoarrow import GribReader, GribException
+
+        # Canary Wharf, Manchester (Europe grid) and Houston, San Francisco (US grid).
+        # The file holds a Europe grid and a US grid, each as GRIB1 (-180..180
+        # longitudes) and GRIB2 (0..360 longitudes).
+        locations = pl.DataFrame(
+            {"lat": [51.5054, 53.4808, 29.99, 37.77], "lon": [-0.027176, -2.2426, -95.34, -122.41]}
+        ).to_arrow()
+        path = str(resource) + "/multi_version_multi_grids.grib"
+
+        count = 0
+        for message in GribReader(path).withLocations(locations):
+            europe = self._norm_lon(message.getLongitudeOfFirstPoint()) < -20 + 0 and False
+            lat_first = message.getLatitudeOfFirstPoint()
+            expected = [0, 1] if lat_first > 60 else [2, 3]
+            self._check_against_reference(message, locations, expected)
+            count += 1
+        assert count == 12
+
+        # Without filtering, out-of-grid points are an eccodes error, not garbage values.
+        reader = GribReader(path).withLocations(locations).withEnabledStationFiltering(False)
+        with pytest.raises(GribException):
+            for message in reader:
+                message.getDataWithLocations()
+
+    def test_filtering_on_and_off_agree_for_in_grid_points(self, resource):
+        from gribtoarrow import GribReader
+
+        locations = pl.DataFrame(
+            {"lat": [51.5054, 53.4808], "lon": [-0.027176, -2.2426]}
+        ).to_arrow()
+        path = str(resource) + "/multi_version_multi_grids.grib"
+
+        def run(filtering):
+            reader = GribReader(path).withLocations(locations).withEnabledStationFiltering(filtering)
+            frames = []
+            for message in reader:
+                if message.getLatitudeOfFirstPoint() < 60:
+                    continue  # US grid: would raise with filtering disabled
+                frames.append(pl.from_arrow(message.getDataWithLocations()))
+            return pl.concat(frames)
+
+        on, off = run(True), run(False)
+        assert on.height == off.height == 12  # 6 Europe messages x 2 points
+        cols = ["surrogate_key", "value", "nearestlatitude", "nearestlongitude", "distance"]
+        key = ["surrogate_key", "parameterId", "modelNo"] if all(c in on.columns for c in ["parameterId", "modelNo"]) else ["surrogate_key"]
+        assert on.select(cols).equals(off.select(cols)) or (
+            on.sort(key + cols).select(cols).equals(off.sort(key + cols).select(cols))
+        )
+
+    def test_global_grid_reference_check(self, resource):
+        from gribtoarrow import GribReader
+
+        lats = [51.5054, 40.0, -33.9, 10.0, 10.0, 10.0]
+        lons = [-0.027176, -95.34, 151.2, 179.9, -179.9, -0.1]
+        locations = pl.DataFrame({"lat": lats, "lon": lons}).to_arrow()
+        reader = GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003").withLocations(locations)
+        n = 0
+        for message in reader:
+            self._check_against_reference(message, locations, list(range(len(lats))), max_km=40)
+            n += 1
+            if n >= 3:
+                break
+        assert n > 0

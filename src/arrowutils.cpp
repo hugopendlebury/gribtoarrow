@@ -8,7 +8,6 @@
 #include <chrono>
 #include <sstream>
 #include <time.h>
-#include <iostream>
 #include <vector>
 #include "arrowutils.hpp"
 
@@ -31,13 +30,19 @@ using arrow::ListBuilder;
 
 
 arrow::Result<std::vector<data_row>> ColumnarTableToVector(
-    const std::shared_ptr<arrow::Table>& table) {
+    const std::shared_ptr<arrow::Table>& input) {
 
     //Converts the table to a row wise representation
     //Note we have already checked the table column names and cast and data types
     //so the schema should be fine
 
-    //TODO - should we really be just using chunk(0) ?
+    std::vector<data_row> rows;
+    if (input->num_rows() == 0) {
+        return rows;
+    }
+
+    //Make sure every column is a single chunk so chunk(0) holds all the rows
+    ARROW_ASSIGN_OR_RAISE(auto table, input->CombineChunks());
 
   auto parameterIds = std::static_pointer_cast<arrow::Int64Array>(table->GetColumnByName("parameterId")->chunk(0));
   auto additionValues =
@@ -51,10 +56,7 @@ arrow::Result<std::vector<data_row>> ColumnarTableToVector(
   auto ceilingValues =
       std::static_pointer_cast<arrow::DoubleArray>(table->GetColumnByName("ceiling_value")->chunk(0));
 
-  std::vector<data_row> rows;
   for (int64_t i = 0; i < table->num_rows(); i++) {
-    // Another simplification in this example is that we assume that there are
-    // no null entries, e.g. each row is fill with valid values.
     int64_t parameterId = parameterIds->Value(i);
     auto additionValue = additionValues->IsNull(i) ? std::nullopt : std::optional<double> {additionValues->Value(i)};
     auto subtractionValue = subtractionValues->IsNull(i) ? std::nullopt : std::optional<double> {subtractionValues->Value(i)};
@@ -69,22 +71,23 @@ arrow::Result<std::vector<data_row>> ColumnarTableToVector(
 }
 
 
-arrow::Result<std::shared_ptr<arrow::Array>> doubleFieldToArrow(long numberOfPoints, 
-            double *fieldValues, 
-            bool replaceMissingWithNull) {
+arrow::Result<std::shared_ptr<arrow::Array>> doubleFieldToArrow(long numberOfPoints,
+            const double *fieldValues,
+            bool replaceMissingWithNull,
+            double missingValue) {
 
     arrow::DoubleBuilder valuesBuilder;
 
     if (replaceMissingWithNull) {
 
-        uint8_t *nullFlags = (uint8_t*)malloc(numberOfPoints * sizeof(uint8_t));
+        std::vector<uint8_t> nullFlags(numberOfPoints);
 
-        for( size_t i = 0 ; i < numberOfPoints ; i++ ) {
-            nullFlags[i] = fieldValues[i] != 9999;
+        for( long i = 0 ; i < numberOfPoints ; i++ ) {
+            nullFlags[i] = fieldValues[i] != missingValue;
         }
 
-        ARROW_RETURN_NOT_OK(valuesBuilder.AppendValues(fieldValues, numberOfPoints, nullFlags));
-    } 
+        ARROW_RETURN_NOT_OK(valuesBuilder.AppendValues(fieldValues, numberOfPoints, nullFlags.data()));
+    }
     else {
         ARROW_RETURN_NOT_OK(valuesBuilder.AppendValues(fieldValues, numberOfPoints));
     }
@@ -92,9 +95,7 @@ arrow::Result<std::shared_ptr<arrow::Array>> doubleFieldToArrow(long numberOfPoi
     std::shared_ptr<arrow::Array> arrayValues;
     ARROW_ASSIGN_OR_RAISE(arrayValues, valuesBuilder.Finish());
     return arrayValues;
-
-//return arrow::Status::OK();
-}  
+}
 
 
 arrow::Result<std::shared_ptr<arrow::Array>> fieldToArrow(long numberOfPoints, long value ) {
@@ -134,6 +135,17 @@ arrow::Result<std::shared_ptr<arrow::Array>> fieldToArrow(long numberOfPoints, u
 
 //return arrow::Status::OK();
 }  
+
+arrow::Result<std::shared_ptr<arrow::Array>> fieldToArrow(long numberOfPoints, int32_t value ) {
+
+    arrow::Int32Builder valuesBuilder;
+    std::vector<int32_t> column_values(numberOfPoints, value);
+
+    ARROW_RETURN_NOT_OK(valuesBuilder.AppendValues(column_values));
+    std::shared_ptr<arrow::Array> arrayValues;
+    ARROW_ASSIGN_OR_RAISE(arrayValues,valuesBuilder.Finish());
+    return arrayValues;
+}
 
 arrow::Result<std::shared_ptr<arrow::Array>> fieldToArrow(long numberOfPoints, uint8_t value ) {
 

@@ -1,4 +1,6 @@
 #pragma once
+#include <stdexcept>
+#include <string>
 
 class  NoSuchLocationsFileException :  public std::runtime_error
 {

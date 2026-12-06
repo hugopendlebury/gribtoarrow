@@ -1,4 +1,6 @@
 #pragma once
+#include <stdexcept>
+#include <string>
 
 class UnableToCreateArrowTableReaderException :  public std::runtime_error
 {

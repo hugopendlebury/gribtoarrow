@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Cache eccodes
+        id: cache-eccodes
+        uses: actions/cache@v4
+        with:
+          path: ~/eccodes-prefix
+          key: eccodes-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_eccodes.sh') }}
+      - name: Build pinned eccodes
+        if: steps.cache-eccodes.outputs.cache-hit != 'true'
+        run: bash scripts/build_eccodes.sh "$HOME/eccodes-prefix"
+      - run: echo "CMAKE_PREFIX_PATH=$HOME/eccodes-prefix" >> "$GITHUB_ENV"
+      - run: uv sync
+      - run: uv run pytest -q

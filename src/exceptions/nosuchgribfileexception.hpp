@@ -1,4 +1,6 @@
 #pragma once
+#include <stdexcept>
+#include <string>
 
 class  NoSuchGribFileException :  public std::runtime_error
 {

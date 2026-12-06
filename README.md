@@ -1,6 +1,6 @@
 ## Goal
 
-GribToArrow is a C / C++ project which uses C++20 and creates a python module to simplify working with files in the GRIB Format 
+GribToArrow is a C / C++ project which uses C++17 and creates a python module to simplify working with files in the GRIB Format 
 (GRIdded Binary or General Regularly-distributed Information in Binary form).
 
 Under the hood it uses the ECMWF eccodes library. This is wrapped in C++ and exposed to python via the library pybind11 and Apache Arrow. If
@@ -95,143 +95,41 @@ Each iteratation of the reader will return a GribMessage.
 
 GribMessage also provides methods to get attribute based fields and the data.
 
-## Creating the Python module
+## Installing
 
-At the time of writing the project can be built two ways.
+    pip install gribtoarrow
 
--  CMAKE. The paths are currently hardcoded into the CMAKE file so you will need to amend the paths to match the location of the libraries on 
-your system. It should noted that after you have installed arrow and pyarrow you can find the include and library paths using these commands.
-pyarrow.get_library_dirs() and pyarrow.get_include()
+Wheels bundle eccodes (with its definitions embedded) and libaec, so eccodes does not need to be installed.
+pyarrow is a runtime dependency and must be the major version the wheel was built against
+(pinned in the package metadata, currently pyarrow 20).
 
-- Poetry. A pyproject.toml file is present in the repo which simplies the build.
-    Simply execute the commands below
+## Building from source
 
+The build uses scikit-build-core, CMake, pybind11 and the pyarrow wheel's C++ libraries.
+To build from source you need a C++17 compiler, CMake >= 3.26 and an eccodes install
+(`brew install eccodes`, `apt-get install libeccodes-dev`, or build one with `scripts/build_eccodes.sh <prefix>`
+and point CMake at it with `CMAKE_PREFIX_PATH=<prefix>` or `ECCODES_ROOT=<prefix>`).
 
-    poetry build
-    poetry install
+    uv sync            # builds the extension into .venv (editable-style install) and installs dev/test deps
+    uv run pytest      # run the test suite
+    uv build           # build an sdist and a wheel into dist/ (not relocatable on its own)
 
-### Install Dependencies - This will depend on if you are building the project with CMAKE or poetry.
+If eccodes is installed somewhere unusual, e.g. `CMAKE_PREFIX_PATH=/usr/local uv sync`.
 
-- Install ECCODES -> build from source
-- Install arrow -> use homebrew on osx (we need both arrow and pyarrow)
+For the CMake option `GRIBTOARROW_SANITIZE` (ASan + UBSan) pass
+`uv sync --config-setting=cmake.define.GRIBTOARROW_SANITIZE=ON`.
 
-If using cmake you will also need to install the follow
+### Release wheels
 
-- pip install pyarrow (or use venv but remember to activate it when testing)
-- pip install polars (if you want to run the samples / tests). At the lowest level you can interact with the results using pyArrow or any 
-tools which can work with the Apache Arrow ecosystem e.g. Pandas, Polars, Duckdb, Vaex etc..
+Relocatable wheels (manylinux_2_28 x86_64/aarch64, macOS arm64/x86_64, CPython 3.10-3.13) are built with
+[cibuildwheel](https://cibuildwheel.pypa.io); configuration lives in `pyproject.toml` and the GitHub Actions workflow in
+`.github/workflows/wheels.yml`. eccodes and libaec are built by `scripts/build_eccodes.sh` and vendored into the wheel by
+auditwheel/delocate; the pyarrow libraries are deliberately excluded and resolved from the installed pyarrow at runtime.
 
-If you are using poetry this will be taken care of for you.
+    uvx cibuildwheel --platform linux      # needs docker
+    uvx cibuildwheel --platform macos
 
-### Clone This project
-
-Clone this project using git
-
-Then cd into the folder and clone pybind11 at the root level of the folder.
-
-### Clone pybind11
-
-The module is created using pybind11. Rather than adding this as source to this repository you should instead clone the latest version into this 
-repo. This can be done with a command similar to the one below, note it might not be exactly this command git might suggest to use a sub-project 
-or similar, follow the git recommendation.
-
-In the project folder, clone pybind11
-
-git clone https://github.com/pybind/pybind11.git
-Look at .gitignore file, pybind11 repo is ignored as we just read it.
-
-### Compile
-
-The recommended way to create the project is to use poetry.
-
-Use an IDE / Plugin such as visual studio code 
-
-Or...
-
-Open a terminal and cd into the project folder then run
-
-mkdir build
-cd build
-cmake ..
-make 
-In the build directory, you should have a compiled module with the name similar to:
-
-gribtoarrow.cpython-312-x86_64-linux-gnu.so
-
-or on OSX
-
-gribtoarrow.cpython-312-darwin.so
-
-Where 312 is your python version (In the case above the author is running python 3.12)
-
-### Run
-
-If you have used poetry then a wheel will be built which contains gribtoarrow and eccodes.
-The resulting ELF files on linux should be linked correctly and have the rpath set so there is no need to set LD_LIBRARY_PATH 
-
-OSX should also work the same way.
-
-If you have any issues shout out.
-
-Note it might be necessary to import pyarrow prior to gribtoarrow
-
-e.g. You might need to
-
-import pyarrow
-import gribtoarrow
-
-This will be necessary if Poetry build the project with a different version of arrow / pyarrow than is normally installed
-
-If this is the case your will see something like the below
-
->>> import gribtoarrow
-Traceback (most recent call last):
-  File "<stdin>", line 1, in <module>
-ImportError: dlopen(/Users/hugo/Development/cpp/grib_to_arrow/dist/temp/gribtoarrow.cpython-312-darwin.so, 0x0002): Library not loaded: @rpath/libarrow_python.dylib
-
-This is because arrow and pyarrow are needed in the build and are linked against. However poetry uses venv so gribtoarrow is build
-against a version in a poetry venv which can't later be found.
-
-I might be able to play with @rpaths / @rpath-link but for now just import the system installed pyarrow first.
-
-## Poetry Building
-
-The poetry build performs the following steps:
-
-- Defines cmake as a dependency (this is required to build eccodes and may not be installed on the system in question)
-
-Downloads eccodes from ECMWF
-Compiles ECCODES (into a folder called temp_eccodes)
-Compiles this project using PyBind11
-    Note the following (The build of this project is done in build.py)
-    In build.py we set rpath. This is the runtime path which is baked into the shared object which will be used to look 
-    for any dependencies. The rpath is set to a folder called "eccodes" which should be in the same location the the gribtopython.so
-    The eccodes libraries are copied into a folder in "dist"
-    A folder called "lib" is also created in dist into which eccodes_memfs is copied
-    This is done so that the wheel is bundled with all of it's dependencies and everything can be found without the need 
-    to specify environment variables such as LD_LIBRARY_PATH
-
-A visual representation of the files inside the wheel is given below
-
-    .
-    ├── eccodes
-    │   ├── libeccodes.dylib
-    │   └── libeccodes_memfs.dylib
-    ├── gribtoarrow.cpython-312-darwin.so
-    └── lib
-        └── libeccodes_memfs.dylib
-
-As can be seen the main dynamic library gribtoarrow.cpython-312-darwin.so (will have a different name on linux) is at the root level.
-In order for gribtoarrow to be able to use libeccodes -Wl,-rpath,$ORIGIN/eccodes in set in the linker.
-$ORIGIN in a linux specific option an basically means the current location (which when installed will be part of site-packages)
-So in effect gribtoarrow looks in a child folder called eccodes for libeccodes. 
-Note how libeccodes_memfs is present twice and also in a location called "lib".
-This isn't documented on ECMWFs page and it appread that libeccoes either has it's own rpath or look in some locations one of which
-is ../lib (this was found via the use of strace)
-
-In the case of OSX the logic and the wheel is basically the same except rather than using $ORIGIN in the rpath @loader_path is
-used instead.
-
+Note it is necessary for pyarrow to be imported before the extension; `import gribtoarrow` does this for you.
 
 ## Documention
 

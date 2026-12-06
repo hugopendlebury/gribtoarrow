@@ -1,6 +1,8 @@
 #ifndef CONVERTER_INCLUDED
 #define CONVERTER_INCLUDED
 
+#include <functional>
+#include <memory>
 #include <arrow/api.h>
 
 class Converter
