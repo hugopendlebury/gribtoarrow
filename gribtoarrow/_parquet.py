@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 _FLOAT_COLUMNS = ("Latitudes", "Longitudes", "Values", "nearestlatitude", "nearestlongitude", "distance", "value")
 _VALUE_COLUMNS = ("Values", "value")
+_MAX_REMEMBERED_GRIDS = 16
 
 
 @dataclass(frozen=True)
@@ -211,6 +212,11 @@ class _Grids:
             digest.update(memoryview(column.buffers()[1]))
         return int.from_bytes(digest.digest(), "little") >> 1
 
+    @staticmethod
+    def _flat(column: pa.ChunkedArray) -> pa.Array:
+        # combine_chunks copies even a single chunk, which would also defeat the buffer address lookup
+        return column.chunk(0) if column.num_chunks == 1 else column.combine_chunks()
+
     def points(self, n: int) -> pa.Array:
         with self._lock:
             points = self._points.get(n)
@@ -223,8 +229,8 @@ class _Grids:
 
     def grid_id(self, table: pa.Table) -> int:
         """The id of the grid of ``table`` (its Latitudes / Longitudes); writes the grid the first time it is seen."""
-        lat = table.column("Latitudes").combine_chunks()
-        lon = table.column("Longitudes").combine_chunks()
+        lat = self._flat(table.column("Latitudes"))
+        lon = self._flat(table.column("Longitudes"))
         n = len(lat)
         # the geometry of a grid is computed once per reader and shared by its messages, so the buffer address
         # identifies it for free; a content hash (computed once per distinct buffer) gives the stable id
@@ -236,6 +242,8 @@ class _Grids:
             gid = self._content_id(lat, lon)
             # keep the arrays alive so that the address cannot be reused by another grid
             self._by_buffer[key] = (gid, lat, lon)
+            while len(self._by_buffer) > _MAX_REMEMBERED_GRIDS:  # bounded even if a reader never shares geometry
+                del self._by_buffer[next(iter(self._by_buffer))]
             first = gid not in self._written
             self._written.add(gid)
         if first:
