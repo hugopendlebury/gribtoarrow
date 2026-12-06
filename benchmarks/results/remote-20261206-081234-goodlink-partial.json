@@ -1,0 +1,9610 @@
+{
+ "machine": {
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "python": "3.12.6 (main, Sep  9 2024, 21:36:32) [Clang 18.1.8 ]",
+  "cpu_count": 10,
+  "versions": {
+   "gribtoarrow": "0.3.0",
+   "herbie-data": "2025.12.0",
+   "cfgrib": "0.9.15.1",
+   "xarray": "2026.12.0",
+   "eccodes": "2.41.0",
+   "requests": "2.34.2",
+   "pandas": "3.1.2",
+   "pyarrow": "26.0.1",
+   "numpy": "2.5.5",
+   "scipy": "1.18.1",
+   "pyproj": "3.8.0"
+  },
+  "ECCODES_DIR": "/private/tmp/claude-501/s/675931602094/scratchpad/eccodes-prefix-threads",
+  "gribtoarrow_commit": "1e305070e4dfd888403d30c971be8358f927ba5f",
+  "start": "2026-12-06 08:12:34 GMT"
+ },
+ "date": "2026-12-06",
+ "cycle": 0,
+ "scenarios": {
+  "S1": {
+   "model": "gfs",
+   "fxx": [
+    0
+   ],
+   "regex": ":TMP:2 m above ground:",
+   "desc": "GFS 0.25 f000, 2 m TMP (1 message)"
+  },
+  "S2": {
+   "model": "gfs",
+   "fxx": [
+    0
+   ],
+   "regex": ":(?:TMP|UGRD|VGRD|HGT):(?:1000|850|500) mb:",
+   "desc": "GFS 0.25 f000, TMP/UGRD/VGRD/HGT at 1000/850/500 mb (12 messages)"
+  },
+  "S3": {
+   "model": "gfs",
+   "fxx": [
+    0,
+    3,
+    6,
+    9,
+    12,
+    15
+   ],
+   "regex": ":TMP:2 m above ground:",
+   "desc": "GFS 0.25 2 m TMP, f000-f015 every 3 h (6 files)"
+  },
+  "S4": {
+   "model": "hrrr",
+   "fxx": [
+    0
+   ],
+   "regex": ":TMP:2 m above ground:",
+   "desc": "HRRR conus wrfsfcf00, 2 m TMP (1 message)"
+  },
+  "S5": {
+   "model": "hrrr",
+   "fxx": [
+    0
+   ],
+   "regex": ":(?:TMP|UGRD|VGRD):(?:850|700|500) mb:|:TMP:2 m above ground:|:(?:UGRD|VGRD):10 m above ground:",
+   "desc": "HRRR f00, TMP/UGRD/VGRD at 850/700/500 mb + TMP 2 m + UGRD/VGRD 10 m (12 messages)"
+  }
+ },
+ "n_points": 1000,
+ "runs": [
+  {
+   "tool": "gta",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 1.952916209003888,
+   "cpu_s": 0.59276,
+   "peak_rss_mb": 244.4375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:35",
+   "work_wall_s": 1.7667199580173474,
+   "phases_s": {
+    "index_fetch": 0.4809630000090692,
+    "transfer": 0.878002249985002,
+    "from_url": 1.533955833001528,
+    "decode": 0.19866287495824508
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4809630000090692
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.8779164169973228
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:32:35",
+   "rep": 0
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 3.7341245410207193,
+   "cpu_s": 0.592,
+   "peak_rss_mb": 244.171875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:39",
+   "work_wall_s": 3.565782916994067,
+   "phases_s": {
+    "index_fetch": 0.5154897079919465,
+    "transfer": 2.647549582994543,
+    "from_url": 3.3347111250041053,
+    "decode": 0.19685495700105093
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5154897079919465
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 2.6474756249808706
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:32:39",
+   "rep": 0
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 5.064315458002966,
+   "cpu_s": 1.0939459999999999,
+   "peak_rss_mb": 261.390625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:44",
+   "work_wall_s": 4.870019041991327,
+   "phases_s": {
+    "herbie_init": 1.1057192080188543,
+    "index": 0.5419725830142852,
+    "transfer": 2.7622373750200495,
+    "open_load": 0.4130419580033049,
+    "convert": 0.013653041998622939
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.843942916020751
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.48133129201596603
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 2.755609582993202
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:32:44",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 2.957125292014098,
+   "cpu_s": 0.865749,
+   "peak_rss_mb": 276.828125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:47",
+   "work_wall_s": 2.7560663750045933,
+   "phases_s": {
+    "herbie_init": 0.9732252910034731,
+    "index": 0.5559221659786999,
+    "transfer": 0.980350041994825,
+    "decode": 0.19329662498785183
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7365312070178334
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.49714316698373295
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.9734867499792017
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:32:47",
+   "rep": 0
+  },
+  {
+   "tool": "gta",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 1.959217333002016,
+   "cpu_s": 0.548365,
+   "peak_rss_mb": 154.09375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:49",
+   "work_wall_s": 1.7938230830186512,
+   "phases_s": {
+    "index_fetch": 0.5092227499990258,
+    "transfer": 0.9036872080178,
+    "from_url": 1.4178657909797039,
+    "decode": 0.2275264990166761
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5092227499990258
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.9035069579840638
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:32:49",
+   "rep": 0
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 2.230794250004692,
+   "cpu_s": 0.5517529999999999,
+   "peak_rss_mb": 154.0,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:51",
+   "work_wall_s": 2.0711168750131037,
+   "phases_s": {
+    "index_fetch": 0.5183789170114323,
+    "transfer": 1.1693956250092015,
+    "from_url": 1.693506207986502,
+    "decode": 0.22932250003213994
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5183789170114323
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 1.1692429170070682
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:32:51",
+   "rep": 0
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 3.3772188749862835,
+   "cpu_s": 1.202147,
+   "peak_rss_mb": 234.484375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:54",
+   "work_wall_s": 3.177714167017257,
+   "phases_s": {
+    "herbie_init": 1.0833339169912506,
+    "index": 0.5493042079906445,
+    "transfer": 0.9590720830019563,
+    "open_load": 0.415555041981861,
+    "convert": 0.1411728340026457
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.8377366249915212
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4915000410110224
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.9521147499908693
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:32:54",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 3.2168042919947766,
+   "cpu_s": 0.8695379999999999,
+   "peak_rss_mb": 184.6875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:58",
+   "work_wall_s": 3.039084084011847,
+   "phases_s": {
+    "herbie_init": 0.7953759169904515,
+    "index": 0.5756158749863971,
+    "transfer": 1.2690945840149652,
+    "decode": 0.22871145899989642
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.6831266249646433
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5189225829963107
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 1.2616672910226043
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:32:58",
+   "rep": 0
+  },
+  {
+   "tool": "gta",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 6.326640249986667,
+   "cpu_s": 1.5362069999999999,
+   "peak_rss_mb": 1150.84375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:33:04",
+   "work_wall_s": 6.018607416015584,
+   "phases_s": {
+    "index_fetch": 0.5020937500230502,
+    "transfer": 5.0783717079903,
+    "from_url": 5.759444416995393,
+    "decode": 0.22511791699798778
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5020937500230502
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 18.417758042924106
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:33:04",
+   "rep": 0
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 6.31237837500521,
+   "cpu_s": 1.379056,
+   "peak_rss_mb": 1091.53125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:33:10",
+   "work_wall_s": 6.001987416006159,
+   "phases_s": {
+    "index_fetch": 0.4626184579974506,
+    "transfer": 4.853899999987334,
+    "from_url": 5.498700333002489,
+    "decode": 0.4689617500116583
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4626184579974506
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 16.383490457956214
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:33:10",
+   "rep": 0
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 14.925890958984382,
+   "cpu_s": 2.075168,
+   "peak_rss_mb": 898.296875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:33:25",
+   "work_wall_s": 14.705337374994997,
+   "phases_s": {
+    "herbie_init": 1.101857250003377,
+    "index": 0.5453410829941276,
+    "transfer": 12.245736082986696,
+    "open_load": 0.6078972080140375,
+    "convert": 0.17429095902480185
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.8453203329700045
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4859699590015225
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 12.197399416007102
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:33:25",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 17.283344416006003,
+   "cpu_s": 2.045179,
+   "peak_rss_mb": 1167.109375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:33:43",
+   "work_wall_s": 16.946307792008156,
+   "phases_s": {
+    "herbie_init": 1.0197056670149323,
+    "index": 0.644470375002129,
+    "transfer": 15.02269954100484,
+    "decode": 0.2065167910186574
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7844316660193726
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.585184042021865
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 14.97453966701869
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:33:42",
+   "rep": 0
+  },
+  {
+   "tool": "gta",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 8.141057375003584,
+   "cpu_s": 0.769963,
+   "peak_rss_mb": 329.96875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:33:51",
+   "work_wall_s": 7.978427083027782,
+   "phases_s": {
+    "index_fetch": 0.6023954999982379,
+    "transfer": 7.017664250015514,
+    "from_url": 7.628106000018306,
+    "decode": 0.19922254100674763
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.6023954999982379
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 25.690038999950048
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:33:51",
+   "rep": 0
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 5.905732375016669,
+   "cpu_s": 0.695387,
+   "peak_rss_mb": 173.703125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:33:57",
+   "work_wall_s": 5.751519792014733,
+   "phases_s": {
+    "index_fetch": 0.5483434999769088,
+    "transfer": 4.775959624996176,
+    "from_url": 5.331767750001745,
+    "decode": 0.2619092910026666
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5483434999769088
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 20.21702058298979
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:33:57",
+   "rep": 0
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 10.841493040992646,
+   "cpu_s": 1.386329,
+   "peak_rss_mb": 296.1875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:34:07",
+   "work_wall_s": 10.639966540999012,
+   "phases_s": {
+    "herbie_init": 0.9541658340021968,
+    "index": 0.5112928749877028,
+    "transfer": 8.386884124978678,
+    "open_load": 0.5972368340298999,
+    "convert": 0.15896224998869002
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7055053330259398
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.49046570900827646
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 8.375393208960304
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:34:07",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 9.409359916986432,
+   "cpu_s": 0.9540379999999999,
+   "peak_rss_mb": 328.390625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:34:17",
+   "work_wall_s": 9.225785416987492,
+   "phases_s": {
+    "herbie_init": 1.0197515829931945,
+    "index": 0.45042458397801965,
+    "transfer": 7.371554208017187,
+    "decode": 0.20071633299812675
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.9034570409858134
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.431655291991774
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 7.360062791995006
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:34:17",
+   "rep": 0
+  },
+  {
+   "tool": "gta",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 11.124976375023834,
+   "cpu_s": 1.188513,
+   "peak_rss_mb": 730.0625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:34:28",
+   "work_wall_s": 10.88416616601171,
+   "phases_s": {
+    "index_fetch": 2.9494924160535447,
+    "transfer": 7.189226916030748,
+    "from_url": 10.308377000008477,
+    "decode": 0.5380261250538751
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.9494924160535447
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 7.188509792002151
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:34:28",
+   "rep": 0
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 9.594627167010913,
+   "cpu_s": 0.9612169999999999,
+   "peak_rss_mb": 733.484375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:34:38",
+   "work_wall_s": 9.360309458017582,
+   "phases_s": {
+    "index_fetch": 2.8999745409819297,
+    "transfer": 5.889474334020633,
+    "from_url": 8.972886790987104,
+    "decode": 0.3526605840015691
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.8999745409819297
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.889263458026107
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:34:38",
+   "rep": 0
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 14.339229042001534,
+   "cpu_s": 1.595376,
+   "peak_rss_mb": 598.71875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:34:52",
+   "work_wall_s": 14.12318491699989,
+   "phases_s": {
+    "herbie_init": 4.562996749969898,
+    "index": 3.1233827079995535,
+    "transfer": 5.821977417013841,
+    "open_load": 0.4952381240145769,
+    "convert": 0.08758758299518377
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 4.285354419058422
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 3.0120301249844488
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.807588709023548
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:34:52",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_fast",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 12.978288290993078,
+   "cpu_s": 2.299164,
+   "peak_rss_mb": 592.984375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:35:05",
+   "work_wall_s": 12.771363374980865,
+   "phases_s": {
+    "herbie_init": 0.9290014580183197,
+    "download_open_load": 11.45546016699518,
+    "convert": 0.09021991601912305
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 5.066323293984169
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.893060998962028
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 7.932400583027629
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:35:05",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 14.118754416995216,
+   "cpu_s": 1.420594,
+   "peak_rss_mb": 761.078125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:35:19",
+   "work_wall_s": 13.851699958002428,
+   "phases_s": {
+    "herbie_init": 4.714181540970458,
+    "index": 2.893760459002806,
+    "transfer": 5.851635624014307,
+    "decode": 0.3337413739936892
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 4.453578126966022
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.783178957964992
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.836743916006526
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:35:19",
+   "rep": 0
+  },
+  {
+   "tool": "gta",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 9.496699209004873,
+   "cpu_s": 0.9164169999999999,
+   "peak_rss_mb": 163.59375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:35:29",
+   "work_wall_s": 9.344874458009144,
+   "phases_s": {
+    "index_fetch": 2.885243167023873,
+    "transfer": 5.741753583977697,
+    "from_url": 8.636277043027803,
+    "decode": 0.5494879580219276
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.885243167023873
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.74156628997298
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:35:28",
+   "rep": 0
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 9.402298417000566,
+   "cpu_s": 0.899991,
+   "peak_rss_mb": 164.953125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:35:38",
+   "work_wall_s": 9.230988166993484,
+   "phases_s": {
+    "index_fetch": 2.6953498739749193,
+    "transfer": 5.834533624991309,
+    "from_url": 8.538912458985578,
+    "decode": 0.5390953740279656
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.6953498739749193
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.834346042975085
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:35:38",
+   "rep": 0
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 17.052539750002325,
+   "cpu_s": 2.234307,
+   "peak_rss_mb": 279.78125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:35:55",
+   "work_wall_s": 16.84335025001201,
+   "phases_s": {
+    "herbie_init": 4.859354416024871,
+    "index": 3.2737196240050253,
+    "transfer": 7.8859137909603305,
+    "open_load": 0.6280217500461731,
+    "convert": 0.16281512498972006
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 4.5584988360642456
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 3.024022957048146
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 7.85207733506104
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:35:55",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_fast",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 13.080473207985051,
+   "cpu_s": 4.481376,
+   "peak_rss_mb": 322.328125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:08",
+   "work_wall_s": 12.892480749986134,
+   "phases_s": {
+    "herbie_init": 1.3143852080102079,
+    "download_open_load": 11.158104624977568,
+    "convert": 0.15076091600349173
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 7.279749916953733
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 3.036610082956031
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 7.269983458012575
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:36:08",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 14.448525083018467,
+   "cpu_s": 1.4270369999999999,
+   "peak_rss_mb": 194.375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:23",
+   "work_wall_s": 14.262026624986902,
+   "phases_s": {
+    "herbie_init": 4.71968687401386,
+    "index": 3.0815449159999844,
+    "transfer": 5.7431394569866825,
+    "decode": 0.5377394179813564
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 4.595053460041527
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.97217566499603
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.728136791032739
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:36:22",
+   "rep": 0
+  },
+  {
+   "tool": "gta",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 2.0105338339926675,
+   "cpu_s": 0.627215,
+   "peak_rss_mb": 352.703125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:25",
+   "work_wall_s": 1.8158354169863742,
+   "phases_s": {
+    "index_fetch": 0.32947370799956843,
+    "transfer": 1.0685566250176635,
+    "from_url": 1.532208749995334,
+    "decode": 0.24797229198156856
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.32947370799956843
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 1.068527333001839
+     }
+    }
+   },
+   "rows": 1905141,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:36:24",
+   "rep": 0
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 1.8778640410164371,
+   "cpu_s": 0.6274829999999999,
+   "peak_rss_mb": 352.765625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:26",
+   "work_wall_s": 1.6762872920080554,
+   "phases_s": {
+    "index_fetch": 0.34034845800488256,
+    "transfer": 0.9164207499998156,
+    "from_url": 1.3885905839852057,
+    "decode": 0.2496821660315618
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.34034845800488256
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.916390375001356
+     }
+    }
+   },
+   "rows": 1905141,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:36:26",
+   "rep": 0
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 3.140222582995193,
+   "cpu_s": 1.031396,
+   "peak_rss_mb": 349.40625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:30",
+   "work_wall_s": 2.91317645800882,
+   "phases_s": {
+    "herbie_init": 1.1576872910081875,
+    "index": 0.33510991698130965,
+    "transfer": 0.9269602500135079,
+    "open_load": 0.4368656250007916,
+    "convert": 0.024621874996228144
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.8892894170421641
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.32452741701854393
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.9245347090181895
+     }
+    }
+   },
+   "rows": 1905141,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     1140432
+    ]
+   },
+   "finished_at": "08:36:29",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 2.9670161670073867,
+   "cpu_s": 0.9513259999999999,
+   "peak_rss_mb": 385.3125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:33",
+   "work_wall_s": 2.7360488749982323,
+   "phases_s": {
+    "herbie_init": 1.0234358339803293,
+    "index": 0.45295970799634233,
+    "transfer": 0.9267320829967503,
+    "decode": 0.2715015829890035
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7627050000301097
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.41657587498775683
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.9190389170253184
+     }
+    }
+   },
+   "rows": 1905141,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     1140432
+    ]
+   },
+   "finished_at": "08:36:32",
+   "rep": 0
+  },
+  {
+   "tool": "gta",
+   "scenario": "S4",
+   "variant": "points",
+   "wall_s": 2.2050128749979194,
+   "cpu_s": 0.982622,
+   "peak_rss_mb": 280.234375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:35",
+   "work_wall_s": 2.0512195420160424,
+   "phases_s": {
+    "index_fetch": 0.36412845802260563,
+    "transfer": 0.8767277910083067,
+    "from_url": 1.2440159159887116,
+    "decode": 0.6609773749660235
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.36412845802260563
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.8765950830129441
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:36:35",
+   "rep": 0
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S4",
+   "variant": "points",
+   "wall_s": 2.1516075000108685,
+   "cpu_s": 0.960226,
+   "peak_rss_mb": 279.390625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:37",
+   "work_wall_s": 1.9894852500001434,
+   "phases_s": {
+    "index_fetch": 0.37043058400740847,
+    "transfer": 0.8245542919903528,
+    "from_url": 1.195965500024613,
+    "decode": 0.6449283339898102
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.37043058400740847
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.8245259170071222
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:36:37",
+   "rep": 0
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S4",
+   "variant": "points",
+   "wall_s": 3.6529451660171617,
+   "cpu_s": 1.5802269999999998,
+   "peak_rss_mb": 397.890625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:41",
+   "work_wall_s": 3.434847374999663,
+   "phases_s": {
+    "herbie_init": 0.9454134170082398,
+    "index": 0.3660195830161683,
+    "transfer": 1.054907583980821,
+    "open_load": 0.4216207910212688,
+    "convert": 0.6151227920199744
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.6861142089765053
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3547757089836523
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 1.0523503329895902
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     1140432
+    ]
+   },
+   "finished_at": "08:36:40",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S4",
+   "variant": "points",
+   "wall_s": 4.967730334028602,
+   "cpu_s": 1.168255,
+   "peak_rss_mb": 311.234375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:46",
+   "work_wall_s": 4.7883154170122,
+   "phases_s": {
+    "herbie_init": 0.938735750009073,
+    "index": 0.4060784580069594,
+    "transfer": 2.623485708987573,
+    "decode": 0.6391978330211714
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.824289417010732
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3970055840036366
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 2.620418582984712
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     1140432
+    ]
+   },
+   "finished_at": "08:36:45",
+   "rep": 0
+  },
+  {
+   "tool": "gta",
+   "scenario": "S5",
+   "variant": "long",
+   "wall_s": 12.621788166987244,
+   "cpu_s": 2.4836810000000002,
+   "peak_rss_mb": 2004.171875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:36:58",
+   "work_wall_s": 11.988709500001278,
+   "phases_s": {
+    "index_fetch": 0.4862530419777613,
+    "transfer": 10.975243166001746,
+    "from_url": 11.59888183302246,
+    "decode": 0.3560245829867199
+   },
+   "http": {
+    "requests": 9,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.4862530419777613
+     },
+     "range_get": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 33.925175709009636
+     }
+    }
+   },
+   "rows": 22861692,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:36:58",
+   "rep": 0
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S5",
+   "variant": "long",
+   "wall_s": 10.780964375007898,
+   "cpu_s": 2.036371,
+   "peak_rss_mb": 1897.4375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:37:09",
+   "work_wall_s": 10.247932291997131,
+   "phases_s": {
+    "index_fetch": 0.37107941700378433,
+    "transfer": 8.89217274999828,
+    "from_url": 9.458193083002698,
+    "decode": 0.749342124996474
+   },
+   "http": {
+    "requests": 9,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.37107941700378433
+     },
+     "range_get": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 29.293724791001296
+     }
+    }
+   },
+   "rows": 22861692,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:37:09",
+   "rep": 0
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S5",
+   "variant": "long",
+   "wall_s": 10.916227792011341,
+   "cpu_s": 2.312748,
+   "peak_rss_mb": 1310.515625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:37:20",
+   "work_wall_s": 10.6368837080081,
+   "phases_s": {
+    "herbie_init": 1.0729995409783442,
+    "index": 0.3626599170092959,
+    "transfer": 8.084157124976628,
+    "open_load": 0.7661111670313403,
+    "convert": 0.3049712909851223
+   },
+   "http": {
+    "requests": 11,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7322055000113323
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3505688330042176
+     },
+     "get_range": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 8.069956331979483
+     }
+    }
+   },
+   "rows": 22861692,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     10959806
+    ]
+   },
+   "finished_at": "08:37:20",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S5",
+   "variant": "long",
+   "wall_s": 14.742258374986704,
+   "cpu_s": 2.78904,
+   "peak_rss_mb": 2017.40625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:37:35",
+   "work_wall_s": 14.246837708982639,
+   "phases_s": {
+    "herbie_init": 0.9749714999925345,
+    "index": 0.38940466701751575,
+    "transfer": 12.515121584001463,
+    "decode": 0.31399099898408167
+   },
+   "http": {
+    "requests": 11,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7370090420008637
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3513019169913605
+     },
+     "get_range": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 12.461430543015013
+     }
+    }
+   },
+   "rows": 22861692,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     10959806
+    ]
+   },
+   "finished_at": "08:37:34",
+   "rep": 0
+  },
+  {
+   "tool": "gta",
+   "scenario": "S5",
+   "variant": "points",
+   "wall_s": 5.741033291997155,
+   "cpu_s": 1.274878,
+   "peak_rss_mb": 529.78125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:37:40",
+   "work_wall_s": 5.582200458011357,
+   "phases_s": {
+    "index_fetch": 0.40944591598236,
+    "transfer": 4.361335583002074,
+    "from_url": 4.784482459013816,
+    "decode": 0.6446739159873687
+   },
+   "http": {
+    "requests": 9,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.40944591598236
+     },
+     "range_get": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 19.883414374955464
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:37:40",
+   "rep": 0
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S5",
+   "variant": "points",
+   "wall_s": 8.683632959000533,
+   "cpu_s": 1.166131,
+   "peak_rss_mb": 318.34375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:37:49",
+   "work_wall_s": 8.533354583021719,
+   "phases_s": {
+    "index_fetch": 0.33233070801361464,
+    "transfer": 7.311998999997741,
+    "from_url": 7.650666000001365,
+    "decode": 0.7355735409655608
+   },
+   "http": {
+    "requests": 9,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.33233070801361464
+     },
+     "range_get": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 30.144942374987295
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:37:49",
+   "rep": 0
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S5",
+   "variant": "points",
+   "wall_s": 12.804721041000448,
+   "cpu_s": 2.028308,
+   "peak_rss_mb": 557.328125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:02",
+   "work_wall_s": 12.58713804098079,
+   "phases_s": {
+    "herbie_init": 0.9835315840027761,
+    "index": 0.4224287910037674,
+    "transfer": 9.723666250007227,
+    "open_load": 0.7537094999861438,
+    "convert": 0.6729678749979939
+   },
+   "http": {
+    "requests": 11,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7298526240047067
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.4110034579935018
+     },
+     "get_range": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 9.710185914998874
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     10959806
+    ]
+   },
+   "finished_at": "08:38:02",
+   "rep": 0
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S5",
+   "variant": "points",
+   "wall_s": 13.65733962500235,
+   "cpu_s": 1.4565579999999998,
+   "peak_rss_mb": 536.546875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:15",
+   "work_wall_s": 13.481164875003742,
+   "phases_s": {
+    "herbie_init": 0.9186120420054067,
+    "index": 0.41027516598114744,
+    "transfer": 11.32273608300602,
+    "decode": 0.6532934170099907
+   },
+   "http": {
+    "requests": 11,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.8064169169811066
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.4008988749992568
+     },
+     "get_range": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 11.309993042988935
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     10959806
+    ]
+   },
+   "finished_at": "08:38:15",
+   "rep": 0
+  },
+  {
+   "tool": "gta",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 1.936381707986584,
+   "cpu_s": 0.527936,
+   "peak_rss_mb": 243.71875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:17",
+   "work_wall_s": 1.7557801250077318,
+   "phases_s": {
+    "index_fetch": 0.4910846249840688,
+    "transfer": 0.9270707499817945,
+    "from_url": 1.5512435840209946,
+    "decode": 0.1676412920060102
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4910846249840688
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.9270336659974419
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:38:17",
+   "rep": 1
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 1.9033187909808476,
+   "cpu_s": 0.5209809999999999,
+   "peak_rss_mb": 243.828125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:19",
+   "work_wall_s": 1.7040148329979274,
+   "phases_s": {
+    "index_fetch": 0.386307416978525,
+    "transfer": 0.9810626659891568,
+    "from_url": 1.5024292499874718,
+    "decode": 0.16464583401102573
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.386307416978525
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.9810312910121866
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:38:19",
+   "rep": 1
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 3.061634875019081,
+   "cpu_s": 0.9621679999999999,
+   "peak_rss_mb": 261.265625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:22",
+   "work_wall_s": 2.8640355420066044,
+   "phases_s": {
+    "herbie_init": 0.9518704999936745,
+    "index": 0.5705245000135619,
+    "transfer": 0.9003316250164062,
+    "open_load": 0.395491499977652,
+    "convert": 0.013963375007733703
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.6847222920041531
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5500379579898436
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.8978910000005271
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:38:22",
+   "rep": 1
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 4.553963208018104,
+   "cpu_s": 0.72135,
+   "peak_rss_mb": 275.421875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:27",
+   "work_wall_s": 4.356473499996355,
+   "phases_s": {
+    "herbie_init": 1.0229435420187656,
+    "index": 0.4476855829998385,
+    "transfer": 2.6682746250007767,
+    "decode": 0.16306416600127704
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7779451250389684
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.42738766700495034
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 2.6656600409769453
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:38:27",
+   "rep": 1
+  },
+  {
+   "tool": "gta",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 2.14329291699687,
+   "cpu_s": 0.522518,
+   "peak_rss_mb": 155.234375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:29",
+   "work_wall_s": 1.9780080830096267,
+   "phases_s": {
+    "index_fetch": 0.5522101249953266,
+    "transfer": 1.0670177919964772,
+    "from_url": 1.620870124985231,
+    "decode": 0.19777454098220915
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5522101249953266
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 1.0669797910086345
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:38:29",
+   "rep": 1
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 2.1094752500066534,
+   "cpu_s": 0.523429,
+   "peak_rss_mb": 155.203125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:31",
+   "work_wall_s": 1.9303210829966702,
+   "phases_s": {
+    "index_fetch": 0.5145828329841606,
+    "transfer": 1.0588527910003904,
+    "from_url": 1.5751082499918994,
+    "decode": 0.1991392909840215
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5145828329841606
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 1.0588046249758918
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:38:31",
+   "rep": 1
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 3.005949790996965,
+   "cpu_s": 1.088697,
+   "peak_rss_mb": 234.671875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:34",
+   "work_wall_s": 2.7911150839936454,
+   "phases_s": {
+    "herbie_init": 0.9329349170147907,
+    "index": 0.5155732079874724,
+    "transfer": 0.7664523749845102,
+    "open_load": 0.395171834010398,
+    "convert": 0.14943429100094363
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.6764892919745762
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.49473874998511747
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.7638767500175163
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:38:34",
+   "rep": 1
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 2.8881747080013156,
+   "cpu_s": 0.737236,
+   "peak_rss_mb": 187.796875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:37",
+   "work_wall_s": 2.7128375000029337,
+   "phases_s": {
+    "herbie_init": 0.8877893750031944,
+    "index": 0.5447913749958389,
+    "transfer": 0.895949333003955,
+    "decode": 0.2007347500184551
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7725711250095628
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5259795419988222
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.8932877919869497
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:38:37",
+   "rep": 1
+  },
+  {
+   "tool": "gta",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 5.788335791992722,
+   "cpu_s": 1.3947049999999999,
+   "peak_rss_mb": 1141.140625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:43",
+   "work_wall_s": 5.4522804580046795,
+   "phases_s": {
+    "index_fetch": 0.4769736670132261,
+    "transfer": 4.592572709021624,
+    "from_url": 5.203758625022601,
+    "decode": 0.21212858299259096
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4769736670132261
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 18.05491191498004
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:38:43",
+   "rep": 1
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 7.666049416002352,
+   "cpu_s": 1.2880939999999999,
+   "peak_rss_mb": 1088.90625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:38:51",
+   "work_wall_s": 7.329402875009691,
+   "phases_s": {
+    "index_fetch": 0.43544720800127834,
+    "transfer": 6.265887667017523,
+    "from_url": 6.839553833997343,
+    "decode": 0.45327095899847336
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.43544720800127834
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 26.8238927910279
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:38:51",
+   "rep": 1
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 11.019850540993502,
+   "cpu_s": 1.694739,
+   "peak_rss_mb": 900.015625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:39:02",
+   "work_wall_s": 10.796793291985523,
+   "phases_s": {
+    "herbie_init": 1.054532415990252,
+    "index": 0.5342538749973755,
+    "transfer": 8.390296375000617,
+    "open_load": 0.6018383750051726,
+    "convert": 0.18250745799741708
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7910838760144543
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5135142499930225
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 8.378766248963075
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:39:02",
+   "rep": 1
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 11.804800374986371,
+   "cpu_s": 1.646215,
+   "peak_rss_mb": 1161.640625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:39:13",
+   "work_wall_s": 11.450621957978,
+   "phases_s": {
+    "herbie_init": 1.0497207079897635,
+    "index": 0.5074392079841346,
+    "transfer": 9.622013083018828,
+    "decode": 0.21288300000014715
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.8048900839930866
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.48725987499346957
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 9.610511708946433
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:39:13",
+   "rep": 1
+  },
+  {
+   "tool": "gta",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 5.877097583026625,
+   "cpu_s": 0.6892429999999999,
+   "peak_rss_mb": 322.40625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:39:19",
+   "work_wall_s": 5.7064216249855235,
+   "phases_s": {
+    "index_fetch": 0.43265091700595804,
+    "transfer": 4.907824291993165,
+    "from_url": 5.345013000012841,
+    "decode": 0.20230400003492832
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.43265091700595804
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 19.249338374007493
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:39:19",
+   "rep": 1
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 5.942816374998074,
+   "cpu_s": 0.6400269999999999,
+   "peak_rss_mb": 173.046875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:39:25",
+   "work_wall_s": 5.76255004198174,
+   "phases_s": {
+    "index_fetch": 0.5011555830133148,
+    "transfer": 4.825751208001748,
+    "from_url": 5.331733500002883,
+    "decode": 0.27153187501244247
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5011555830133148
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 17.747580459021265
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:39:25",
+   "rep": 1
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 11.311505583988037,
+   "cpu_s": 1.387637,
+   "peak_rss_mb": 293.21875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:39:37",
+   "work_wall_s": 11.095815124979708,
+   "phases_s": {
+    "herbie_init": 0.8957167920016218,
+    "index": 0.5254203749937005,
+    "transfer": 8.896865500020795,
+    "open_load": 0.5934024169982877,
+    "convert": 0.151922791992547
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.6410109580028802
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5052594590233639
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 8.885303456045222
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:39:36",
+   "rep": 1
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 12.872579291986767,
+   "cpu_s": 0.96568,
+   "peak_rss_mb": 343.625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:39:49",
+   "work_wall_s": 12.679125499998918,
+   "phases_s": {
+    "herbie_init": 0.7923198750067968,
+    "index": 0.46595104099833407,
+    "transfer": 11.039066041004844,
+    "decode": 0.19936787500046194
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.6773836670035962
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4474874169973191
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 11.026935542060528
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:39:49",
+   "rep": 1
+  },
+  {
+   "tool": "gta",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 8.901412583014462,
+   "cpu_s": 0.9185,
+   "peak_rss_mb": 731.78125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:39:58",
+   "work_wall_s": 8.642900292004924,
+   "phases_s": {
+    "index_fetch": 2.7868540399940684,
+    "transfer": 5.346457250008825,
+    "from_url": 8.274020790995564,
+    "decode": 0.33233633398776874
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.7868540399940684
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.346255999029381
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:39:58",
+   "rep": 1
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 9.85927554097725,
+   "cpu_s": 0.9020279999999999,
+   "peak_rss_mb": 731.953125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:40:08",
+   "work_wall_s": 9.622298208007123,
+   "phases_s": {
+    "index_fetch": 2.927422207983909,
+    "transfer": 6.177412710036151,
+    "from_url": 9.253485835011816,
+    "decode": 0.33246404098463245
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.927422207983909
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 6.17722570800106
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:40:08",
+   "rep": 1
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 15.160106041992549,
+   "cpu_s": 1.585874,
+   "peak_rss_mb": 597.328125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:40:23",
+   "work_wall_s": 14.936138999997638,
+   "phases_s": {
+    "herbie_init": 4.788223501032917,
+    "index": 3.1581388330087066,
+    "transfer": 6.3818446249642875,
+    "open_load": 0.4890729159815237,
+    "convert": 0.08670337498188019
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 4.512244375044247
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 3.0470887909759767
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 6.367834459029837
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:40:23",
+   "rep": 1
+  },
+  {
+   "tool": "herbie_fast",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 10.98062862502411,
+   "cpu_s": 3.7016809999999998,
+   "peak_rss_mb": 594.515625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:40:34",
+   "work_wall_s": 10.771442917000968,
+   "phases_s": {
+    "herbie_init": 1.219956374989124,
+    "download_open_load": 9.169626082992181,
+    "convert": 0.08652520799660124
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 6.973427500051912
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.9066617069765925
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.635669415962184
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:40:34",
+   "rep": 1
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 14.272870750020957,
+   "cpu_s": 1.471758,
+   "peak_rss_mb": 760.828125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:40:49",
+   "work_wall_s": 13.989869874989381,
+   "phases_s": {
+    "herbie_init": 4.842122084024595,
+    "index": 3.0531069170101546,
+    "transfer": 5.701825331954751,
+    "decode": 0.33407287497539073
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 4.572083874954842
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.9403750429919455
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.686528957972769
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:40:49",
+   "rep": 1
+  },
+  {
+   "tool": "gta",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 9.282788457989227,
+   "cpu_s": 0.920326,
+   "peak_rss_mb": 164.6875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:40:58",
+   "work_wall_s": 9.10729195800377,
+   "phases_s": {
+    "index_fetch": 2.990793667064281,
+    "transfer": 5.397588457912207,
+    "from_url": 8.397531958005857,
+    "decode": 0.5455092499905732
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.990793667064281
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.397382709023077
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:40:58",
+   "rep": 1
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 10.043135958985658,
+   "cpu_s": 1.017163,
+   "peak_rss_mb": 166.5625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:41:08",
+   "work_wall_s": 9.851606625015847,
+   "phases_s": {
+    "index_fetch": 2.915556457010098,
+    "transfer": 6.130518789956113,
+    "from_url": 9.059157541021705,
+    "decode": 0.6161897070123814
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.915556457010098
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 6.130264956998872
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:41:08",
+   "rep": 1
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 38.50200054200832,
+   "cpu_s": 1.160277,
+   "peak_rss_mb": 214.0,
+   "exit_code": 1,
+   "timed_out": false,
+   "started_at": "08:41:46",
+   "error": "opment/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 188, in send\n    r = orig(self, request, **kw)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/sessions.py\", line 827, in send\n    r.content\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/models.py\", line 1042, in content\n    self._content = b\"\".join(self.iter_content(CONTENT_CHUNK_SIZE)) or b\"\"\n                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/models.py\", line 943, in generate\n    raise ConnectionError(e)\nrequests.exceptions.ConnectionError: HTTPSConnectionPool(host='noaa-gfs-bdp-pds.s3.amazonaws.com', port=443): Read timed out.\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 518, in <module>\n    main()\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 514, in main\n    worker(a) if a.worker else driver(a)\n    ^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 375, in worker\n    table, extra = run_herbie(sc, a.date, a.cycle, a.variant, st, lat, lon, extra)\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 317, in run_herbie\n    res = H.xarray(sc[\"regex\"])\n          ^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/herbie/core.py\", line 1293, in xarray\n    self.download(search=search, **download_kwargs)\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 309, in timed_download\n    p = _o(*a, **k)\n        ^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/herbie/core.py\", line 1222, in download\n    subset(search, outFile, verbose=verbose)\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/herbie/core.py\", line 1118, in subset\n    raise RuntimeError(f\"Processing failed: {e}\") from e\nRuntimeError: Processing failed: HTTPSConnectionPool(host='noaa-gfs-bdp-pds.s3.amazonaws.com', port=443): Read timed out.\n",
+   "rep": 1
+  },
+  {
+   "tool": "herbie_fast",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 59.84491849999176,
+   "cpu_s": 2.0159339999999997,
+   "peak_rss_mb": 322.171875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:42:46",
+   "work_wall_s": 59.63444612501189,
+   "phases_s": {
+    "herbie_init": 1.3213713750010356,
+    "download_open_load": 57.86611091601662,
+    "convert": 0.16047879197867587
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 7.109272165020229
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 8.995386417023838
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 48.24573862494435
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:42:46",
+   "rep": 1
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 55.24539533400093,
+   "cpu_s": 1.5153839999999998,
+   "peak_rss_mb": 195.9375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:43:42",
+   "work_wall_s": 55.051728708000155,
+   "phases_s": {
+    "herbie_init": 6.417171542008873,
+    "index": 5.746494999999413,
+    "transfer": 42.15796683396911,
+    "decode": 0.5389801660203375
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 6.284052875969792
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 5.634896167030092
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 42.14263308298541
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:43:42",
+   "rep": 1
+  },
+  {
+   "tool": "gta",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 18.395641875016736,
+   "cpu_s": 0.6559419999999999,
+   "peak_rss_mb": 353.8125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:44:00",
+   "work_wall_s": 18.191514250007458,
+   "phases_s": {
+    "index_fetch": 1.2182203329866752,
+    "transfer": 16.539337750000414,
+    "from_url": 17.90684720801073,
+    "decode": 0.24871308301226236
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 1.2182203329866752
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 16.53930608398514
+     }
+    }
+   },
+   "rows": 1905141,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:44:00",
+   "rep": 1
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 208.2032774160034,
+   "cpu_s": 0.325966,
+   "peak_rss_mb": 108.421875,
+   "exit_code": 1,
+   "timed_out": false,
+   "started_at": "08:47:28",
+   "error": "b_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 514, in main\n    worker(a) if a.worker else driver(a)\n    ^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 373, in worker\n    table, extra = run_gta(sc, a.date, a.cycle, a.variant, st, lat, lon, 1 if a.tool == \"gta_w1\" else None)\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 213, in run_gta\n    reader = GribReader.from_url(url, where=sc[\"regex\"])\n             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/gribtoarrow/_reader.py\", line 807, in from_url\n    return cls.from_ranges(\n           ^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/gribtoarrow/_reader.py\", line 737, in from_ranges\n    data = fetch_ranges(source, ranges, max_workers=max_workers, timeout=timeout, storage_options=storage_options)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 175, in fetch_ranges\n    r = orig_fetch(*a, **k)\n        ^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/gribtoarrow/_remote.py\", line 196, in fetch_ranges\n    blocks = [fetch(offset, length) for offset, length in merged]\n              ^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/gribtoarrow/_remote.py\", line 179, in fetch\n    return _fetch_http(text, offset, length, timeout)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 161, in fetch_http\n    data = orig_http(url, offset, length, timeout)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/gribtoarrow/_remote.py\", line 84, in _fetch_http\n    raise RangeRequestError(f\"{url}: giving up on Range {header} after {_RETRIES} attempts: {error}\") from error\ngribtoarrow._remote.RangeRequestError: https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2: giving up on Range bytes=37166767-38307198 after 3 attempts: <urlopen error [Errno 54] Connection reset by peer>\n",
+   "rep": 1
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 48.288207041012356,
+   "cpu_s": 0.46512299999999995,
+   "peak_rss_mb": 135.390625,
+   "exit_code": 1,
+   "timed_out": false,
+   "started_at": "08:48:16",
+   "error": "^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 301, in run_herbie\n    H = _herbie_obj(sc, date, cycle, fxx)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 276, in _herbie_obj\n    return Herbie(f\"{date} {cycle:02d}:00\", model=sc[\"model\"], fxx=fxx, save_dir=CACHE, verbose=False, **kw)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/herbie/core.py\", line 308, in __init__\n    self.grib, self.grib_source = self.find_grib()\n                                  ^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/herbie/core.py\", line 538, in find_grib\n    elif self._check_grib(grib_url):\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/herbie/core.py\", line 438, in _check_grib\n    head = requests.head(url)\n           ^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/api.py\", line 114, in head\n    return request(\"head\", url, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/api.py\", line 71, in request\n    return session.request(method=method, url=url, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/sessions.py\", line 651, in request\n    resp = self.send(prep, **send_kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 188, in send\n    r = orig(self, request, **kw)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/sessions.py\", line 784, in send\n    r = adapter.send(request, **kwargs)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/adapters.py\", line 711, in send\n    raise ConnectionError(err, request=request)\nrequests.exceptions.ConnectionError: ('Connection aborted.', ConnectionResetError(54, 'Connection reset by peer'))\n",
+   "rep": 1
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 55.904569875012385,
+   "cpu_s": 0.45486,
+   "peak_rss_mb": 136.40625,
+   "exit_code": 1,
+   "timed_out": false,
+   "started_at": "08:49:12",
+   "error": "^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 345, in run_herbie_gta\n    H = _herbie_obj(sc, date, cycle, fxx)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 276, in _herbie_obj\n    return Herbie(f\"{date} {cycle:02d}:00\", model=sc[\"model\"], fxx=fxx, save_dir=CACHE, verbose=False, **kw)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/herbie/core.py\", line 308, in __init__\n    self.grib, self.grib_source = self.find_grib()\n                                  ^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/herbie/core.py\", line 538, in find_grib\n    elif self._check_grib(grib_url):\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/herbie/core.py\", line 438, in _check_grib\n    head = requests.head(url)\n           ^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/api.py\", line 114, in head\n    return request(\"head\", url, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/api.py\", line 71, in request\n    return session.request(method=method, url=url, **kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/sessions.py\", line 651, in request\n    resp = self.send(prep, **send_kwargs)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/remote_bench.py\", line 188, in send\n    r = orig(self, request, **kw)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/sessions.py\", line 784, in send\n    r = adapter.send(request, **kwargs)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a7918014e5e65bb2e/benchmarks/.venv/lib/python3.12/site-packages/requests/adapters.py\", line 711, in send\n    raise ConnectionError(err, request=request)\nrequests.exceptions.ConnectionError: ('Connection aborted.', ConnectionResetError(54, 'Connection reset by peer'))\n",
+   "rep": 1
+  },
+  {
+   "tool": "gta",
+   "scenario": "S4",
+   "variant": "points",
+   "wall_s": 39.11805170800653,
+   "cpu_s": 0.9893329999999999,
+   "peak_rss_mb": 280.640625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:49:52",
+   "work_wall_s": 38.953430749999825,
+   "phases_s": {
+    "index_fetch": 21.276150458026677,
+    "transfer": 16.868898957996862,
+    "from_url": 38.14616204201593,
+    "decode": 0.6554838329611812
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 21.276150458026677
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 16.868851750012254
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:49:51",
+   "rep": 1
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S4",
+   "variant": "points",
+   "wall_s": 16.89939091601991,
+   "cpu_s": 1.04399,
+   "peak_rss_mb": 280.78125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:50:08",
+   "work_wall_s": 16.732089083991013,
+   "phases_s": {
+    "index_fetch": 0.6343961659877095,
+    "transfer": 15.231166000012308,
+    "from_url": 15.866640374995768,
+    "decode": 0.7002721249882597
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.6343961659877095
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 15.231135125010042
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:50:08",
+   "rep": 1
+  }
+ ],
+ "verify_runs": [
+  {
+   "tool": "gta",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 2.1737651670118794,
+   "cpu_s": 0.767381,
+   "peak_rss_mb": 247.625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:12:43",
+   "work_wall_s": 1.7801150000013877,
+   "phases_s": {
+    "index_fetch": 0.4677157910191454,
+    "transfer": 0.8072750419960357,
+    "from_url": 1.524934207991464,
+    "decode": 0.20381016700412147
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4677157910191454
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.8071966249844991
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:12:43"
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 1.8907154169864953,
+   "cpu_s": 0.669711,
+   "peak_rss_mb": 248.046875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:12:45",
+   "work_wall_s": 1.6058529160218313,
+   "phases_s": {
+    "index_fetch": 0.42897195799741894,
+    "transfer": 0.8025204169971403,
+    "from_url": 1.401566833985271,
+    "decode": 0.16826912498800084
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.42897195799741894
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.8024880419834517
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:12:44"
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 3.19752320900443,
+   "cpu_s": 1.222801,
+   "peak_rss_mb": 268.015625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:12:48",
+   "work_wall_s": 2.9076340410101693,
+   "phases_s": {
+    "herbie_init": 1.0313630000164267,
+    "index": 0.5691612920199987,
+    "transfer": 0.828310542012332,
+    "open_load": 0.4237037489947397,
+    "convert": 0.013110708998283371
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7281995830126107
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.5037230830057524
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.8207101249718107
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:12:48"
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S1",
+   "variant": "long",
+   "wall_s": 2.773931875010021,
+   "cpu_s": 0.924257,
+   "peak_rss_mb": 280.09375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:12:51",
+   "work_wall_s": 2.47621741698822,
+   "phases_s": {
+    "herbie_init": 0.9623896249977406,
+    "index": 0.4245419590151869,
+    "transfer": 0.8396475419867784,
+    "decode": 0.19713254098314792
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7276352909975685
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.40214245798415504
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.833196334016975
+     }
+    }
+   },
+   "rows": 1038240,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:12:50"
+  },
+  {
+   "tool": "gta",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 1.8876455829886254,
+   "cpu_s": 0.570586,
+   "peak_rss_mb": 155.734375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:12:52",
+   "work_wall_s": 1.7220589999924414,
+   "phases_s": {
+    "index_fetch": 0.4409133750014007,
+    "transfer": 0.8882258330122568,
+    "from_url": 1.3382429999765009,
+    "decode": 0.2323617919755634
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4409133750014007
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.8880669159989338
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:12:52"
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 1.7919389170128852,
+   "cpu_s": 0.556778,
+   "peak_rss_mb": 156.25,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:12:54",
+   "work_wall_s": 1.6449377500102855,
+   "phases_s": {
+    "index_fetch": 0.4218593330006115,
+    "transfer": 0.8359436669852585,
+    "from_url": 1.2669402910105418,
+    "decode": 0.2318035000062082
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 900038,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4218593330006115
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.8357731670257635
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:12:54"
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 3.1956394590088166,
+   "cpu_s": 1.184016,
+   "peak_rss_mb": 237.0,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:12:57",
+   "work_wall_s": 3.0204623749887105,
+   "phases_s": {
+    "herbie_init": 0.9974029589793645,
+    "index": 0.4883492499939166,
+    "transfer": 0.9102697500202339,
+    "open_load": 0.41016149998176843,
+    "convert": 0.18539879197487608
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7537245840067044
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4402405830041971
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.9033326250209939
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:12:57"
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S1",
+   "variant": "points",
+   "wall_s": 2.780095750000328,
+   "cpu_s": 0.896484,
+   "peak_rss_mb": 188.75,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:13:00",
+   "work_wall_s": 2.596230833005393,
+   "phases_s": {
+    "herbie_init": 0.8061788330087438,
+    "index": 0.46118333298363723,
+    "transfer": 0.9308270000037737,
+    "decode": 0.22944433402153663
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 900038,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.6969996250118129
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4059175000002142
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 868226,
+      "seconds": 0.9233557499828748
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     868226
+    ]
+   },
+   "finished_at": "08:13:00"
+  },
+  {
+   "tool": "gta",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 4.66947304099449,
+   "cpu_s": 2.693728,
+   "peak_rss_mb": 1134.703125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:13:05",
+   "work_wall_s": 3.1033119579951745,
+   "phases_s": {
+    "index_fetch": 0.4318935000046622,
+    "transfer": 2.261237250000704,
+    "from_url": 2.8370756250224076,
+    "decode": 0.22907483304152265
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4318935000046622
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 10.470220083021559
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:13:04"
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 4.210597083991161,
+   "cpu_s": 2.564013,
+   "peak_rss_mb": 1094.171875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:13:09",
+   "work_wall_s": 2.722251832979964,
+   "phases_s": {
+    "index_fetch": 0.419760499993572,
+    "transfer": 1.6277633749996312,
+    "from_url": 2.229530832992168,
+    "decode": 0.45907216699561104
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.419760499993572
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 9.912903247983195
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:13:08"
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 10.382034790993202,
+   "cpu_s": 3.183397,
+   "peak_rss_mb": 916.125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:13:19",
+   "work_wall_s": 9.004899167019175,
+   "phases_s": {
+    "herbie_init": 1.0078524579876103,
+    "index": 0.5246391250111628,
+    "transfer": 6.666895333008142,
+    "open_load": 0.6048439590085763,
+    "convert": 0.1708951249893289
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7571620419912506
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.45897837498341687
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 6.62624279197189
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:13:18"
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S2",
+   "variant": "long",
+   "wall_s": 9.63412691699341,
+   "cpu_s": 3.270313,
+   "peak_rss_mb": 1164.4375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:13:29",
+   "work_wall_s": 8.116065374983009,
+   "phases_s": {
+    "herbie_init": 0.9045158330118284,
+    "index": 0.4554898750211578,
+    "transfer": 6.474516207992565,
+    "decode": 0.22916554202674888
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.6717154159850907
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.41107341699535027
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 6.423368540010415
+     }
+    }
+   },
+   "rows": 12458880,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:13:28"
+  },
+  {
+   "tool": "gta",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 3.0740298330201767,
+   "cpu_s": 0.782169,
+   "peak_rss_mb": 325.734375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:13:32",
+   "work_wall_s": 2.9176694579946343,
+   "phases_s": {
+    "index_fetch": 0.4238806249923073,
+    "transfer": 2.1265142080083024,
+    "from_url": 2.5642409170104656,
+    "decode": 0.20768666701042093
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4238806249923073
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 10.103176083037397
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:13:32"
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 3.1856252910220064,
+   "cpu_s": 0.774049,
+   "peak_rss_mb": 181.625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:13:35",
+   "work_wall_s": 3.023841166985221,
+   "phases_s": {
+    "index_fetch": 0.47351370798423886,
+    "transfer": 2.092084458010504,
+    "from_url": 2.5789012080058455,
+    "decode": 0.28242208299343474
+   },
+   "http": {
+    "requests": 8,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.47351370798423886
+     },
+     "range_get": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 10.407479541987414
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:13:35"
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 9.029139165999368,
+   "cpu_s": 1.790622,
+   "peak_rss_mb": 298.875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:13:44",
+   "work_wall_s": 8.83808995797881,
+   "phases_s": {
+    "herbie_init": 0.9456449999997858,
+    "index": 0.4718549160170369,
+    "transfer": 6.640067833010107,
+    "open_load": 0.6031086669827346,
+    "convert": 0.14864375002798624
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7020386670192238
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4141020000097342
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 6.589179875998525
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:13:44"
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S2",
+   "variant": "points",
+   "wall_s": 8.553811749996385,
+   "cpu_s": 1.448869,
+   "peak_rss_mb": 348.9375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:13:53",
+   "work_wall_s": 8.379838875000132,
+   "phases_s": {
+    "herbie_init": 0.9954122499912046,
+    "index": 0.5167318329913542,
+    "transfer": 6.473532000003615,
+    "decode": 0.22582208301173523
+   },
+   "http": {
+    "requests": 10,
+    "body_bytes": 9196678,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.8751887920079753
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 31812,
+      "seconds": 0.4602860829909332
+     },
+     "get_range": {
+      "n": 7,
+      "bytes": 9164866,
+      "seconds": 6.414777539961506
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "gh",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "gh",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     1000.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+    ],
+    "subset_file_bytes": [
+     9164866
+    ]
+   },
+   "finished_at": "08:13:53"
+  },
+  {
+   "tool": "gta",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 9.351537916983943,
+   "cpu_s": 1.83724,
+   "peak_rss_mb": 732.734375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:14:02",
+   "work_wall_s": 8.509851375012659,
+   "phases_s": {
+    "index_fetch": 2.595458247989882,
+    "transfer": 5.158698751009069,
+    "from_url": 7.938167123997118,
+    "decode": 0.5372057909553405
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.595458247989882
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.157911123998929
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:14:02"
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 9.514227208012016,
+   "cpu_s": 1.87387,
+   "peak_rss_mb": 733.296875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:14:12",
+   "work_wall_s": 8.66084833300556,
+   "phases_s": {
+    "index_fetch": 2.7755385829950683,
+    "transfer": 5.093742749944795,
+    "from_url": 8.077637707960093,
+    "decode": 0.5492160840076394
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.7755385829950683
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.092944249976426
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:14:11"
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 14.80576662500971,
+   "cpu_s": 3.321592,
+   "peak_rss_mb": 606.921875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:14:27",
+   "work_wall_s": 14.014750457979972,
+   "phases_s": {
+    "herbie_init": 4.840185334003763,
+    "index": 3.209867001947714,
+    "transfer": 5.176059539953712,
+    "open_load": 0.6710674180940259,
+    "convert": 0.08719824999570847
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 4.546934789948864
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.8749149600043893
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.133417582983384
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:14:26"
+  },
+  {
+   "tool": "herbie_fast",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 11.329870207991917,
+   "cpu_s": 4.394281,
+   "peak_rss_mb": 604.15625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:14:38",
+   "work_wall_s": 10.544289417011896,
+   "phases_s": {
+    "herbie_init": 0.9699431670014746,
+    "download_open_load": 9.218363166000927,
+    "convert": 0.08234287501545623
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 5.357099707034649
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.747938292042818
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.396020125015639
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:14:37"
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S3",
+   "variant": "long",
+   "wall_s": 14.41966595800477,
+   "cpu_s": 3.161244,
+   "peak_rss_mb": 764.78125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:14:52",
+   "work_wall_s": 13.546069625008386,
+   "phases_s": {
+    "herbie_init": 4.633255207998445,
+    "index": 3.1635564169555437,
+    "transfer": 5.161555206985213,
+    "decode": 0.5318558730068617
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 4.35902212606743
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.824076624994632
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.116673251002794
+     }
+    }
+   },
+   "rows": 6229440,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:14:52"
+  },
+  {
+   "tool": "gta",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 8.842016542010242,
+   "cpu_s": 1.24868,
+   "peak_rss_mb": 164.796875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:15:01",
+   "work_wall_s": 8.695789582998259,
+   "phases_s": {
+    "index_fetch": 2.628893831046298,
+    "transfer": 5.112782376003452,
+    "from_url": 7.791807331988821,
+    "decode": 0.7539278729818761
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.628893831046298
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.111872874957044
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:15:01"
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 8.552299833012512,
+   "cpu_s": 1.2296049999999998,
+   "peak_rss_mb": 164.546875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:15:10",
+   "work_wall_s": 8.405359791999217,
+   "phases_s": {
+    "index_fetch": 2.5953408750647213,
+    "transfer": 4.863726125011453,
+    "from_url": 7.505774542019935,
+    "decode": 0.7475993749685585
+   },
+   "http": {
+    "requests": 12,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.5953408750647213
+     },
+     "range_get": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 4.862869126023725
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:15:10"
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 14.17679633400985,
+   "cpu_s": 2.582674,
+   "peak_rss_mb": 280.90625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:15:24",
+   "work_wall_s": 13.983935583004495,
+   "phases_s": {
+    "herbie_init": 4.583771626028465,
+    "index": 3.163626541965641,
+    "transfer": 5.376592625019839,
+    "open_load": 0.6787704160087742,
+    "convert": 0.15147312500630505
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 4.309162416990148
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.82070612401003
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.333588913985295
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:15:24"
+  },
+  {
+   "tool": "herbie_fast",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 10.77873345799162,
+   "cpu_s": 4.792898,
+   "peak_rss_mb": 325.40625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:15:35",
+   "work_wall_s": 10.604305832996033,
+   "phases_s": {
+    "herbie_init": 1.1264511249901261,
+    "download_open_load": 9.069647833006456,
+    "convert": 0.1467311250162311
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 6.541885541984811
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.7223175839462783
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.273440915974788
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:15:35"
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S3",
+   "variant": "points",
+   "wall_s": 13.980836167000234,
+   "cpu_s": 2.4963819999999997,
+   "peak_rss_mb": 196.609375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:15:49",
+   "work_wall_s": 13.817463582992787,
+   "phases_s": {
+    "herbie_init": 4.392285750975134,
+    "index": 3.1305107080261223,
+    "transfer": 5.378757417958695,
+    "decode": 0.7406857919704635
+   },
+   "http": {
+    "requests": 24,
+    "body_bytes": 5450941,
+    "by_kind": {
+     "head": {
+      "n": 12,
+      "bytes": 0,
+      "seconds": 4.2404292490682565
+     },
+     "index_get": {
+      "n": 6,
+      "bytes": 235670,
+      "seconds": 2.816804082976887
+     },
+     "get_range": {
+      "n": 6,
+      "bytes": 5215271,
+      "seconds": 5.334057083004154
+     }
+    }
+   },
+   "rows": 6000,
+   "messages": 6,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     3
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     6
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     9
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     12
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     15
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f000",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f003",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f006",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f009",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f012",
+     "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261206/00/atmos/gfs.t00z.pgrb2.0p25.f015"
+    ],
+    "subset_file_bytes": [
+     868226,
+     866197,
+     866797,
+     867657,
+     871563,
+     874831
+    ]
+   },
+   "finished_at": "08:15:49"
+  },
+  {
+   "tool": "gta",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 2.03807087498717,
+   "cpu_s": 0.914523,
+   "peak_rss_mb": 386.421875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:15:51",
+   "work_wall_s": 1.654525082994951,
+   "phases_s": {
+    "index_fetch": 0.3328686250024475,
+    "transfer": 0.8341975420189556,
+    "from_url": 1.3371840410109144,
+    "decode": 0.28325816700817086
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3328686250024475
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.8341158750117756
+     }
+    }
+   },
+   "rows": 1905141,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:15:50"
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 2.0034618329955265,
+   "cpu_s": 0.8700479999999999,
+   "peak_rss_mb": 387.328125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:15:53",
+   "work_wall_s": 1.607105291011976,
+   "phases_s": {
+    "index_fetch": 0.32858000000123866,
+    "transfer": 0.8338123749999795,
+    "from_url": 1.296802208002191,
+    "decode": 0.2767596659832634
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.32858000000123866
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.8337271249911282
+     }
+    }
+   },
+   "rows": 1905141,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:15:52"
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 3.2894416250055656,
+   "cpu_s": 1.387648,
+   "peak_rss_mb": 392.828125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:15:56",
+   "work_wall_s": 2.8571106669842266,
+   "phases_s": {
+    "herbie_init": 0.9567915000079665,
+    "index": 0.43653087501297705,
+    "transfer": 0.9598727919801604,
+    "open_load": 0.44737524903030135,
+    "convert": 0.026170333003392443
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7048172919894569
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3942968340124935
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.9515172080136836
+     }
+    }
+   },
+   "rows": 1905141,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     1140432
+    ]
+   },
+   "finished_at": "08:15:56"
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S4",
+   "variant": "long",
+   "wall_s": 3.011769375007134,
+   "cpu_s": 1.174013,
+   "peak_rss_mb": 419.5625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:15:59",
+   "work_wall_s": 2.5903129579965025,
+   "phases_s": {
+    "herbie_init": 0.9078331249766052,
+    "index": 0.4045137920184061,
+    "transfer": 0.951103040977614,
+    "decode": 0.27430291700875387
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.6729169999889564
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3629081670078449
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.9419922080123797
+     }
+    }
+   },
+   "rows": 1905141,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     1140432
+    ]
+   },
+   "finished_at": "08:15:59"
+  },
+  {
+   "tool": "gta",
+   "scenario": "S4",
+   "variant": "points",
+   "wall_s": 2.249424542009365,
+   "cpu_s": 0.991022,
+   "peak_rss_mb": 282.203125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:16:01",
+   "work_wall_s": 2.088857958005974,
+   "phases_s": {
+    "index_fetch": 0.36598391699953936,
+    "transfer": 0.9115362080046907,
+    "from_url": 1.2826047919807024,
+    "decode": 0.6589700840122532
+   },
+   "http": {
+    "requests": 2,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.36598391699953936
+     },
+     "range_get": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.9113702499889769
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:16:01"
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S4",
+   "variant": "points",
+   "wall_s": 1.3281457079865504,
+   "cpu_s": 0.276869,
+   "peak_rss_mb": 107.046875,
+   "exit_code": -9,
+   "timed_out": true,
+   "started_at": "08:27:12",
+   "error": ""
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S4",
+   "variant": "points",
+   "wall_s": 3.5638020419864915,
+   "cpu_s": 1.743165,
+   "peak_rss_mb": 403.3125,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:27:15",
+   "work_wall_s": 3.313140292011667,
+   "phases_s": {
+    "herbie_init": 1.0320932079921477,
+    "index": 0.42153000002144836,
+    "transfer": 0.7917783750162926,
+    "open_load": 0.4473025419865735,
+    "convert": 0.5842872500070371
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7833558330312371
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3819277499860618
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.7832648750045337
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     1140432
+    ]
+   },
+   "finished_at": "08:27:15"
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S4",
+   "variant": "points",
+   "wall_s": 3.2958721249888185,
+   "cpu_s": 1.282775,
+   "peak_rss_mb": 312.59375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:27:19",
+   "work_wall_s": 3.1155470419907942,
+   "phases_s": {
+    "herbie_init": 0.8684881250082981,
+    "index": 0.4777578749926761,
+    "transfer": 0.953000208013691,
+    "decode": 0.6493834590073675
+   },
+   "http": {
+    "requests": 4,
+    "body_bytes": 1149433,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7562588330183644
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.44329416600521654
+     },
+     "get_range": {
+      "n": 1,
+      "bytes": 1140432,
+      "seconds": 0.944242249999661
+     }
+    }
+   },
+   "rows": 1000,
+   "messages": 1,
+   "keys": [
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     1140432
+    ]
+   },
+   "finished_at": "08:27:18"
+  },
+  {
+   "tool": "gta",
+   "scenario": "S5",
+   "variant": "long",
+   "wall_s": 7.0132507079979405,
+   "cpu_s": 4.814342,
+   "peak_rss_mb": 2012.1875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:28:16",
+   "work_wall_s": 4.071985959017184,
+   "phases_s": {
+    "index_fetch": 0.3013521670072805,
+    "transfer": 3.233177042013267,
+    "from_url": 3.719188999995822,
+    "decode": 0.31943462500930764
+   },
+   "http": {
+    "requests": 9,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3013521670072805
+     },
+     "range_get": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 16.406640792964026
+     }
+    }
+   },
+   "rows": 22861692,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:28:13"
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S5",
+   "variant": "long",
+   "wall_s": 41.259005833009724,
+   "cpu_s": 4.750692,
+   "peak_rss_mb": 1906.046875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:31:14",
+   "work_wall_s": 38.25049529201351,
+   "phases_s": {
+    "index_fetch": 0.3415432919864543,
+    "transfer": 36.94635854099761,
+    "from_url": 37.465956917003496,
+    "decode": 0.7511431669990998
+   },
+   "http": {
+    "requests": 9,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3415432919864543
+     },
+     "range_get": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 233.33360195800196
+     }
+    }
+   },
+   "rows": 22861692,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:31:12"
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S5",
+   "variant": "long",
+   "wall_s": 14.172013833012898,
+   "cpu_s": 5.219869999999999,
+   "peak_rss_mb": 1365.6875,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:31:29",
+   "work_wall_s": 11.457645250018686,
+   "phases_s": {
+    "herbie_init": 1.0510670419898815,
+    "index": 0.3691811250173487,
+    "transfer": 8.948156375001417,
+    "open_load": 0.7586551250133198,
+    "convert": 0.29108762499527074
+   },
+   "http": {
+    "requests": 11,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7468306259834208
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.32441329199355096
+     },
+     "get_range": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 8.881968415982556
+     }
+    }
+   },
+   "rows": 22861692,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     10959806
+    ]
+   },
+   "finished_at": "08:31:26"
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S5",
+   "variant": "long",
+   "wall_s": 15.253371250000782,
+   "cpu_s": 5.623996999999999,
+   "peak_rss_mb": 2019.484375,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:31:44",
+   "work_wall_s": 12.138552082993556,
+   "phases_s": {
+    "herbie_init": 1.016896875022212,
+    "index": 0.3944256659888197,
+    "transfer": 10.339643125014845,
+    "decode": 0.33478079200722277
+   },
+   "http": {
+    "requests": 11,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.7824624999775551
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.34898766700644046
+     },
+     "get_range": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 10.27707179094432
+     }
+    }
+   },
+   "rows": 22861692,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     10959806
+    ]
+   },
+   "finished_at": "08:31:41"
+  },
+  {
+   "tool": "gta",
+   "scenario": "S5",
+   "variant": "points",
+   "wall_s": 9.185037874995032,
+   "cpu_s": 1.417976,
+   "peak_rss_mb": 533.515625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:31:53",
+   "work_wall_s": 9.008661375002703,
+   "phases_s": {
+    "index_fetch": 0.31485141601297073,
+    "transfer": 7.865412249986548,
+    "from_url": 8.19504862499889,
+    "decode": 0.6496946670231409
+   },
+   "http": {
+    "requests": 9,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.31485141601297073
+     },
+     "range_get": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 27.45179304300109
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:31:53"
+  },
+  {
+   "tool": "gta_w1",
+   "scenario": "S5",
+   "variant": "points",
+   "wall_s": 7.008840709022479,
+   "cpu_s": 1.257671,
+   "peak_rss_mb": 318.65625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:00",
+   "work_wall_s": 6.853086999995867,
+   "phases_s": {
+    "index_fetch": 0.39378583399229683,
+    "transfer": 5.559509625018109,
+    "from_url": 5.96585325000342,
+    "decode": 0.7417027079791296
+   },
+   "http": {
+    "requests": 9,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.39378583399229683
+     },
+     "range_get": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 21.003338417998748
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {},
+   "finished_at": "08:32:00"
+  },
+  {
+   "tool": "herbie",
+   "scenario": "S5",
+   "variant": "points",
+   "wall_s": 16.333611207985086,
+   "cpu_s": 2.356786,
+   "peak_rss_mb": 556.265625,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:16",
+   "work_wall_s": 16.12233129100059,
+   "phases_s": {
+    "herbie_init": 0.9406484169885516,
+    "index": 0.45154375000856817,
+    "transfer": 13.282898291014135,
+    "open_load": 0.7649940429837443,
+    "convert": 0.6521343330095988
+   },
+   "http": {
+    "requests": 11,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.693319000012707
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.4349245420016814
+     },
+     "get_range": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 13.233288123010425
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     10959806
+    ]
+   },
+   "finished_at": "08:32:16"
+  },
+  {
+   "tool": "herbie_gta",
+   "scenario": "S5",
+   "variant": "points",
+   "wall_s": 16.83655537501909,
+   "cpu_s": 1.842667,
+   "peak_rss_mb": 541.75,
+   "exit_code": 0,
+   "timed_out": false,
+   "started_at": "08:32:33",
+   "work_wall_s": 16.661223750008503,
+   "phases_s": {
+    "herbie_init": 0.9423517090035602,
+    "index": 0.43089737501577474,
+    "transfer": 14.462143665994518,
+    "decode": 0.656494708993705
+   },
+   "http": {
+    "requests": 11,
+    "body_bytes": 10968807,
+    "by_kind": {
+     "head": {
+      "n": 2,
+      "bytes": 0,
+      "seconds": 0.8289102069975343
+     },
+     "index_get": {
+      "n": 1,
+      "bytes": 9001,
+      "seconds": 0.3975009999994654
+     },
+     "get_range": {
+      "n": 8,
+      "bytes": 10959806,
+      "seconds": 14.410345497977687
+     }
+    }
+   },
+   "rows": 12000,
+   "messages": 12,
+   "keys": [
+    [
+     "10u",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "10v",
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    [
+     "2t",
+     "heightAboveGround",
+     2.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "t",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "u",
+     "isobaricInhPa",
+     850.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     500.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     700.0,
+     0
+    ],
+    [
+     "v",
+     "isobaricInhPa",
+     850.0,
+     0
+    ]
+   ],
+   "extra": {
+    "herbie_grib": [
+     "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261206/conus/hrrr.t00z.wrfsfcf00.grib2"
+    ],
+    "subset_file_bytes": [
+     10959806
+    ]
+   },
+   "finished_at": "08:32:33"
+  }
+ ],
+ "bandwidth": [
+  {
+   "at": "08:12:40",
+   "mb": 32.0,
+   "seconds": 4.440204290993279,
+   "mbit_s": 60.45565438160294,
+   "MB_s": 7.206875608158462,
+   "ttfb_range_get_s": 0.3310529579757713,
+   "head_idx_median_s": 0.32270466702175327
+  }
+ ]
+}
