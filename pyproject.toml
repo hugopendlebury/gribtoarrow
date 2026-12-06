@@ -43,7 +43,7 @@ wheel.packages = ["gribtoarrow"]
 wheel.py-api = "cp312"
 cmake.version = ">=3.26"
 build-dir = "build/{wheel_tag}"
-sdist.include = ["tests/*.py"]
+sdist.include = ["tests/*.py", "tests/data/zarr/*"]
 sdist.exclude = ["tests/*.grib", "tests/10times*", "temp_*", "*.ipynb", "dist", "build"]
 
 # eccodes + libaec are built by scripts/build_eccodes.sh. No Arrow libraries are linked (data is exchanged
