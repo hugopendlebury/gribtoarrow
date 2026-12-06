@@ -9,9 +9,9 @@ locations = (
 
 reader = GribReader(
     "/Users/hugo/Development/cpp/grib_to_arrow/biggest.grib"
-).withLocations(locations)
+).with_locations(locations)
 
-data = [pl.from_arrow(b.getDataWithLocations()) for b in reader]
+data = [pl.from_arrow(b.get_data_with_locations()) for b in reader]
 df = pl.concat(data)
 
 print(f"done {len(df)} rows read")

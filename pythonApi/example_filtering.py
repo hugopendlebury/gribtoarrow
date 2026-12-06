@@ -9,13 +9,13 @@ locations = (
 
 reader = GribReader(
     "/Users/hugo/Development/cpp/grib_to_arrow/biggest.grib"
-).withLocations(locations)
+).with_locations(locations)
 
 required_shortNames = set(["tcc"])
 payloads = []
 for message in reader:
-    if message.getShortName() in required_shortNames:
-        payloads.append(message.getDataWithLocations())
+    if message.get_short_name() in required_shortNames:
+        payloads.append(message.get_data_with_locations())
 
 
 df = pl.concat(payloads)

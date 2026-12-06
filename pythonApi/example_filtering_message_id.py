@@ -11,15 +11,15 @@ locations = (
 
 reader = ( 
 	GribReader("/Users/hugo/Development/cpp/grib_to_arrow/gespr.t00z.pgrb2a.0p50.f840")
-	     .withLocations(locations)
+	     .with_locations(locations)
 )
 
 payloads = []
 for message in reader:
-    if message.getGribMessageId() == 0:
-    	payloads.append(pl.from_arrow(message.getDataWithLocations()))
+    if message.get_grib_message_id() == 0:
+    	payloads.append(pl.from_arrow(message.get_data_with_locations()))
 
-#payloads = [pl.from_arrow(message.getDataWithLocations()) for message in reader if message.getGribMessageId() == 0]
+#payloads = [pl.from_arrow(message.get_data_with_locations()) for message in reader if message.get_grib_message_id() == 0]
 
 df = pl.concat(payloads)
 

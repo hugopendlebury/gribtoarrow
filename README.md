@@ -12,8 +12,11 @@ linked and any pyarrow >= 14 works.
 from gribtoarrow import GribReader
 
 for message in GribReader("forecast.grib2"):
-    print(message.getShortName(), message.getStep(), message.getData().num_rows)
+    print(message.get_short_name(), message.get_step(), message.get_data().num_rows)
 ```
+
+The API is snake_case and fully type hinted (the package ships `py.typed`). The older camelCase names (`getData`,
+`withLocations`, `tryGetKey`, ...) are kept as aliases and keep working.
 
 ## Why
 
@@ -49,26 +52,26 @@ The wheels bundle eccodes 2.41 (with its definitions embedded) and libaec, so ec
 from gribtoarrow import GribReader
 
 for message in GribReader("gfs.t00z.pgrb2.0p25.f000"):
-    table = message.getData()   # pyarrow Table: Latitudes, Longitudes, Values (float64)
+    table = message.get_data()   # pyarrow Table: Latitudes, Longitudes, Values (float64)
     print(
-        message.getGribMessageId(), message.getEditionNumber(), message.getShortName(),
-        message.getParameterId(), message.getStep(), message.getChronoDate(), table.num_rows,
+        message.get_grib_message_id(), message.get_edition_number(), message.get_short_name(),
+        message.get_parameter_id(), message.get_step(), message.get_chrono_date(), table.num_rows,
     )
 ```
 
 A message has getters for its common keys, plus generic access to any eccodes key:
 
 ```python
-message.tryGetKey("typeOfLevel")                    # 'surface'  (None if the key doesn't exist)
-message.tryGetKey("level")                          # 0          (int, float or str: the key's native type)
-message.getNumericParameterOrDefault("bitmapPresent", 0)
-message.getStringParameterOrDefault("gridType", "unknown")
+message.try_get_key("typeOfLevel")                    # 'surface'  (None if the key doesn't exist)
+message.try_get_key("level")                          # 0          (int, float or str: the key's native type)
+message.get_numeric_parameter_or_default("bitmapPresent", 0)
+message.get_string_parameter_or_default("gridType", "unknown")
 ```
 
 ### Hand a message to polars, duckdb or pyarrow (zero copy)
 
 A `GribMessage` implements the [Arrow PyCapsule protocol](https://arrow.apache.org/docs/format/CDataInterfacePyCapsules.html)
-(`__arrow_c_stream__`), so the data of a message (the same as `getData()`) can be given directly to any Arrow consumer:
+(`__arrow_c_stream__`), so the data of a message (the same as `get_data()`) can be given directly to any Arrow consumer:
 
 ```python
 import duckdb
@@ -82,12 +85,12 @@ duckdb.sql("select avg(Values) from message")
 
 ### Filter by key before decoding
 
-Only `getData()` / `getDataWithLocations()` decode the values. Reading keys is cheap, so filter on keys first:
+Only `get_data()` / `get_data_with_locations()` decode the values. Reading keys is cheap, so filter on keys first:
 
 ```python
 two_metre_temperature = [
-    m.getData() for m in GribReader("gfs.grib2")
-    if m.getShortName() == "2t" and m.getStep() <= 24
+    m.get_data() for m in GribReader("gfs.grib2")
+    if m.get_short_name() == "2t" and m.get_step() <= 24
 ]
 ```
 
@@ -106,8 +109,8 @@ locations = pl.DataFrame({
     "lon": [-0.13, -95.37, 255.01],   # -180..180 or 0..360, both work
 })
 
-reader = GribReader("hrrr.t00z.wrfsfcf00.grib2").withLocations(locations)
-df = pl.concat(pl.from_arrow(m.getDataWithLocations()) for m in reader)
+reader = GribReader("hrrr.t00z.wrfsfcf00.grib2").with_locations(locations)
+df = pl.concat(pl.from_arrow(m.get_data_with_locations()) for m in reader)
 ```
 
 Each row has the location's own columns (plus a `surrogate_key`), then `parameterId`, `modelNo`, `forecast_date`, `datetime`,
@@ -127,7 +130,7 @@ conversions = pa.table({
     "division_value":       [None,   None],
     "ceiling_value":        [None,   None],
 })
-reader = GribReader("era5.grib").withConversions(conversions)
+reader = GribReader("era5.grib").with_conversions(conversions)
 ```
 
 The first non-null operation in a row is applied to every message with that `parameterId`.
@@ -149,16 +152,16 @@ schema = pa.schema([
 
 with pq.ParquetWriter("hrrr.parquet", schema, compression="zstd") as writer:
     for m in GribReader("hrrr.t00z.wrfsfcf00.grib2"):
-        data = m.getData()
+        data = m.get_data()
         n = data.num_rows
         writer.write_table(pa.table({
-            "shortName": pa.repeat(m.getShortName(), n),   # or pa.DictionaryArray to save space
-            "step": pa.repeat(m.getStep(), n),
+            "shortName": pa.repeat(m.get_short_name(), n),   # or pa.DictionaryArray to save space
+            "step": pa.repeat(m.get_step(), n),
             **{name: data[name] for name in data.column_names},
         }, schema=schema))
 ```
 
-The same pattern works with `getDataWithLocations()`. In the benchmarks below, extracting 100,000 locations from all 170
+The same pattern works with `get_data_with_locations()`. In the benchmarks below, extracting 100,000 locations from all 170
 messages of a 1.9 million point HRRR file and writing 17 million rows to Parquet peaks at **388 MB**. xarray + cfgrib needs
 **1.7 GB** for the same job. On a file that mixes a regular lat/lon grid and a Lambert grid, the figures are **333 MB vs 5.3 GB**.
 
@@ -235,7 +238,7 @@ each message in the file.
 The main entry point is `GribReader(path)`. It is iterable and yields one `GribMessage` per message, and a message keeps its
 eccodes handle alive for as long as you hold it. Fluent methods configure the reader:
 
-- **`withLocations(table_or_csv)`** returns, for each location, the value at the nearest grid point.
+- **`with_locations(table_or_csv)`** returns, for each location, the value at the nearest grid point.
   - The nearest point lookups are cached per grid, identified by `md5GridSection` where eccodes provides it. So messages that
     share a grid only pay for the lookup once, even in a file that mixes grids and GRIB editions.
   - **Regular grids** (`regular_ll` / `regular_gg`): a location must be inside the grid's lat/lon bounding box. The nearest point
@@ -250,13 +253,13 @@ eccodes handle alive for as long as you hold it. Fluent methods configure the re
       `DyInMetres`, or `Dx` / `Dy` in GRIB1) that means within 0.75 · √(Dx² + Dy²); for other grids, within 1.5 times the median
       grid spacing.
     - Rotated grids still use eccodes' search.
-  - Locations outside a message's grid are dropped. `withEnabledStationFiltering(False)` turns this off, and a location outside
+  - Locations outside a message's grid are dropped. `with_enabled_station_filtering(False)` turns this off, and a location outside
     the grid then raises a `GribException` instead of returning the value of a far away grid point.
   - Longitudes may be given as -180..180 or 0..360; the `lon` you passed is returned unchanged. `nearestlongitude` is the
     longitude eccodes reports for the grid point (0..360 for most GRIB2 grids, -180..180 for GRIB1 and some grids).
   - A value equal to the message's `missingValue` is returned as null only when the message has a bitmap.
-- **`withConversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
-- **`withRepeatableIterator()`** allows the reader to be iterated more than once.
+- **`with_conversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
+- **`with_repeatable_iterator()`** allows the reader to be iterated more than once.
 
 Release wheels and `pip install` builds release the GIL while decoding, so a thread pool reading several files in parallel scales.
 A single reader is not thread safe: use one reader per thread.
@@ -299,15 +302,20 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel. Pushing a `v*` tag
 
 ## What changed in 0.3
 
-0.3 is a rewrite of the internals; the Python API (camelCase methods) is unchanged.
+0.3 is a rewrite of the internals; existing code keeps working unchanged.
 
+- **Pythonic API and type hints:** every public method of `GribReader` and `GribMessage` now has a snake_case name
+  (`get_data`, `with_locations`, `try_get_key`, ...) with full type hints and docstrings, and the package ships `py.typed`.
+  The old camelCase names (`getData`, `withLocations`, ...) are kept as aliases of the same functions. One difference: the
+  keyword argument names are snake_case too (`default_value=`, `enable_filtering=`), so only keyword calls with the old
+  camelCase argument names need updating.
 - **Build and packaging:**
   - Poetry, `setup.py` and `build.py` are replaced by uv + scikit-build-core.
   - pybind11 is replaced by nanobind with the stable ABI.
   - Arrow C++ is replaced by nanoarrow and the PyCapsule protocol.
   - The result is wheels for Linux and macOS on both CPU architectures, one wheel for every Python >= 3.12, and support for any
     pyarrow >= 14. Before, a wheel only worked with one CPU, one Python version, one libc and one pyarrow build.
-- **Memory and lifetime:** all manual `malloc` / `new` are now RAII. This fixes leaks in `getData()`, `getDataWithLocations()`,
+- **Memory and lifetime:** all manual `malloc` / `new` are now RAII. This fixes leaks in `get_data()`, `get_data_with_locations()`,
   the string getters and the reader's file handle. Messages stay valid after iteration, and `break` mid-loop is safe.
 - **Correctness:**
   - eccodes errors raise Python exceptions instead of exiting the process.
@@ -321,7 +329,7 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel. Pushing a `v*` tag
   - Results are cached per grid, so files mixing grids and GRIB editions are handled correctly.
   - Nearest-point extraction is up to 95x faster on large location sets.
   - 0..360 longitudes are accepted.
-  - `tryGetKey` returns the key's native type.
+  - `try_get_key` returns the key's native type.
 - **CI:** GitHub Actions runs the tests on Linux and macOS, builds every wheel and publishes on tags.
 
 ## Documentation

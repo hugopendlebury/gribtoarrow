@@ -15,11 +15,11 @@ reader = GribReader("/Users/hugo/Development/cpp/grib_to_arrow/biggest.grib")
 
 data = []
 for message in reader:
-    df = pl.from_arrow(message.getData()).with_columns(
+    df = pl.from_arrow(message.get_data()).with_columns(
         [
-            pl.lit(message.getStep()).alias("step"),
-            pl.lit(message.getParameterId()).alias("parameterID"),
-            pl.lit(message.getModelNumber()).alias("perturbationNumber"),
+            pl.lit(message.get_step()).alias("step"),
+            pl.lit(message.get_parameter_id()).alias("parameterID"),
+            pl.lit(message.get_model_number()).alias("perturbationNumber"),
         ]
     )
     data.append(df)

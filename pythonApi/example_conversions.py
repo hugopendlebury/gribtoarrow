@@ -24,17 +24,17 @@ conversions = (
 
 reader = ( 
 	GribReader("/Users/hugo/Development/cpp/grib_to_arrow/gespr.t00z.pgrb2a.0p50.f840")
-	     .withLocations(locations)
-	     .withConversions(conversions)
+	     .with_locations(locations)
+	     .with_conversions(conversions)
 )
 
 #paramter 167 is 2t (temperature at 2 metres above ground level) its units are in K we cant to convert to DegreesCelcius
 payloads = []
 for message in reader:
     df = (
-		pl.from_arrow(message.getDataWithLocations())
+		pl.from_arrow(message.get_data_with_locations())
 			.with_columns([
-                     		pl.lit(message.getParameterId()).alias("paramId")
+                     		pl.lit(message.get_parameter_id()).alias("paramId")
 			])
 	)
     payloads.append(df)
