@@ -85,6 +85,21 @@ nearest location based on the provided co-ordinates. e.g. You might have a grib 
 of those locations will be at sea, so you could use this facility and specify a list of latitutdes and longitudes to restricte the amount of results
 returned.
 
+  Locations outside a message's grid are dropped (the default "station filtering"; `withEnabledStationFiltering(False)` turns this off).
+  How "outside the grid" is decided depends on the grid type:
+  - `regular_ll` / `regular_gg`: the location must be inside the grid's lat / lon bounding box.
+  - Every other grid type (lambert, polar_stereographic, mercator, rotated_ll, reduced_gg, space_view, ...) has no lat / lon box, so
+    a location is inside the grid if the nearest grid point found by eccodes is close enough. For grids with a spacing in metres
+    (`DxInMetres` / `DyInMetres`, or `Dx` / `Dy` in GRIB1) the nearest point must be within 0.75 * sqrt(Dx^2 + Dy^2). For other grids
+    it must be within 1.5 times the median nearest neighbour spacing, estimated from about 64 grid points. Locations which
+    eccodes itself reports as "out of the grid area" are also outside.
+  - With filtering disabled, a location outside the grid raises a `GribException` (for every grid type), rather than returning the
+    value of a far away grid point.
+
+  The nearest point lookups are cached per grid (identified by `md5GridSection` where eccodes provides it), so messages which
+  share a grid, even in a file which mixes grids, only pay for the lookup once. `nearestlongitude` is the longitude eccodes reports
+  for the grid point (0..360 for most GRIB2 grids, -180..180 for GRIB1 and some grids).
+
 - withConversions -> Pass an arrow table with columns "parameterId", "addition_value", "subtraction_value", "multiplication_value", "division_value".
 The values will be used to perform computations on the data. e.g. The underlying grib might contain a parameter where the data is in Kelvin but 
 you want the values to be in Celcius. Passing a config table with these values will enable the conversions to be performed early in the data 

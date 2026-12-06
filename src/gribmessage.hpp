@@ -108,6 +108,9 @@ class GribMessage
         GribLocationData* getLocationData(const GridArea& gridArea);
         // A simple packed copy of the message (cheap to search), or nullptr to use the message itself
         std::unique_ptr<codes_handle, CodesHandleDeleter> makeNearestSearchHandle();
+        GribLocationData* getNonBoundingBoxLocationData(const GridArea& gridArea);
+        std::string getGridIdentity();
+        double getDomainToleranceKm();
         GribReader* _reader;
         std::unique_ptr<codes_handle, CodesHandleDeleter> h;
         long _message_id;

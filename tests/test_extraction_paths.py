@@ -1,6 +1,8 @@
 """The value extraction paths (element access / full decode) and the nearest search shortcut must agree exactly."""
-import numpy as np
+import random
+
 import pyarrow as pa
+import pyarrow.compute as pc
 import pytest
 
 from gribtoarrow import GribReader, _core
@@ -26,10 +28,13 @@ def restore_modes():
 
 def _random_locations(path, n=5000, seed=7):
     first = next(iter(GribReader(str(path)))).getData()
-    lats = np.asarray(first["Latitudes"].to_numpy(zero_copy_only=False))
-    lons = np.asarray(first["Longitudes"].to_numpy(zero_copy_only=False))
-    rng = np.random.default_rng(seed)
-    return pa.table({"lat": rng.uniform(lats.min(), lats.max(), n), "lon": rng.uniform(lons.min(), lons.max(), n)})
+    lat = pc.min_max(first["Latitudes"]).as_py()
+    lon = pc.min_max(first["Longitudes"]).as_py()
+    rng = random.Random(seed)
+    return pa.table({
+        "lat": [rng.uniform(lat["min"], lat["max"]) for _ in range(n)],
+        "lon": [rng.uniform(lon["min"], lon["max"]) for _ in range(n)],
+    })
 
 
 def _run(path, locations, mode, repack=True):
@@ -49,9 +54,10 @@ def _assert_identical(a, b):
             assert ca.null_count == cb.null_count, name
             assert ca.is_null().equals(cb.is_null()), name
             if pa.types.is_floating(ca.type):
-                na = ca.fill_null(0).to_numpy(zero_copy_only=False)
-                nb = cb.fill_null(0).to_numpy(zero_copy_only=False)
-                assert na.view(np.int64).tolist() == nb.view(np.int64).tolist(), name  # bit identical
+                bits = pa.int64() if ca.type.bit_width == 64 else pa.int32()
+                na = ca.fill_null(0).view(bits)
+                nb = cb.fill_null(0).view(bits)
+                assert na.equals(nb), name  # bit identical
             else:
                 assert ca.equals(cb), name
 
