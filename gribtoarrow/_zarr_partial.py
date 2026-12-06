@@ -51,6 +51,10 @@ _HEADER_CACHE_ENTRIES = 65_536
 _INDEX_CACHE_ENTRIES = 1 << 20  # inner chunk entries, over all shards
 
 
+#: cells fetched and decoded per round of `_Planner.gather` (bounds the compressed bytes held at once)
+_BATCH_CELLS = 32
+
+
 class _Lru:
     """A small thread safe LRU keyed by anything hashable, bounded by a cost (default 1 per entry)."""
 
@@ -408,20 +412,22 @@ class _Planner:
                 rest.append(cell)
             else:
                 cell.decoded = found
-        self.locate(rest)
-
-        partial_ok = self.threshold > 0
-        whole: list[_Cell] = []
-        probing: list[_Cell] = []
-        for cell in rest:
-            if cell.location == "empty" or not (partial_ok and cell.array.partial):
-                whole.append(cell)
-            else:
-                probing.append(cell)
-        partial: list[_Cell] = []
-        if probing:
-            self._probe(probing, partial, whole)
-        self._read(partial, whole)
+        # in batches, so that the compressed bytes of thousands of chunks are not all in memory at once
+        for lo in range(0, len(rest), _BATCH_CELLS):
+            batch = rest[lo : lo + _BATCH_CELLS]
+            self.locate(batch)
+            partial_ok = self.threshold > 0
+            whole: list[_Cell] = []
+            probing: list[_Cell] = []
+            for cell in batch:
+                if cell.location == "empty" or not (partial_ok and cell.array.partial):
+                    whole.append(cell)
+                else:
+                    probing.append(cell)
+            partial: list[_Cell] = []
+            if probing:
+                self._probe(probing, partial, whole)
+            self._read(partial, whole)
 
         # hand the values back to the requests
         slots: list[list[pa.Array | None]] = [[None] * n for _, n in meta]
@@ -553,7 +559,9 @@ class _Planner:
                 cell.pieces = pieces
             for cell in fetching:
                 cell.data = datas[position]
+                datas[position] = None  # the cell owns the compressed bytes now: freed as soon as it is decoded
                 position += 1
+            del datas
 
             def decode(cell: _Cell) -> None:
                 array = cell.array
@@ -562,6 +570,12 @@ class _Planner:
                         array, cell.data if cell.location == "stored" else None, True
                     )
                     cell.data = None
+                    if cell.items is not None and len(cell.items):
+                        # keep only the requested values; the decoded chunk goes to the cache (bounded) right away,
+                        # so that the decoded chunks of a big gather are not all alive at once
+                        cell.values = cell.decoded.take(cell.items)
+                        cache.put(cell.cache_key, cell.decoded)
+                        cell.decoded = None
                 else:
                     mask = bool(array.mask_fill)
                     out = array.core.blosc_decode_items(
@@ -576,8 +590,8 @@ class _Planner:
                 cache.fail(cell.cache_key, error)
             raise
         for cell in owned:
-            assert cell.decoded is not None
-            cache.put(cell.cache_key, cell.decoded)
+            if cell.decoded is not None:
+                cache.put(cell.cache_key, cell.decoded)
         for cell, future in waiting:
             cell.decoded = future.result()
 

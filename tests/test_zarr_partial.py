@@ -433,3 +433,15 @@ def test_arco_era5_partial_equals_whole_chunk_and_downloads_far_less():
     assert got.equals(want)
     assert stats.bytes < 0.05 * 2 * 85e6
     assert whole.bytes > 2 * 60e6
+
+
+@pytest.mark.parametrize("stem", [*PARTIAL, *OTHERS])
+@pytest.mark.parametrize("batch", [1, 3])
+def test_extract_points_in_small_batches_gives_the_same_table(stem, batch, monkeypatch):
+    """The cells of a gather are fetched and decoded in rounds (bounded memory): the batch size changes nothing."""
+    from gribtoarrow import _zarr_partial
+
+    locations = locations_for(open_store(stem), 60, seed=11)
+    want = open_store(stem).extract_points(locations)
+    monkeypatch.setattr(_zarr_partial, "_BATCH_CELLS", batch)
+    assert open_store(stem).extract_points(locations).equals(want)
