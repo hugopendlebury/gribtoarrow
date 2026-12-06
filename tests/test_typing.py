@@ -1,6 +1,7 @@
 """Type information: the committed _core.pyi matches the module, and the public API type checks."""
 
 import ast
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -71,16 +72,11 @@ def test_every_core_attribute_is_in_stub():
 
 
 def test_package_and_example_type_check():
-    pytest.importorskip("mypy")
+    ty = shutil.which("ty", path=str(Path(sys.executable).parent)) or shutil.which("ty")
+    if ty is None:
+        pytest.skip("ty is not installed")
     result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "mypy",
-            "--config-file",
-            str(ROOT / "pyproject.toml"),
-            str(ROOT / "tests" / "typing_example.py"),
-        ],
+        [ty, "check", "--error-on-warning", "--python", sys.prefix],
         capture_output=True,
         text=True,
         cwd=ROOT,

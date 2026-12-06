@@ -1,4 +1,4 @@
-"""Type checked in CI (mypy --strict, see pyproject.toml); not collected by pytest. Mixes snake_case and camelCase."""
+"""Type checked in CI (`ty check`, see pyproject.toml); not collected by pytest. Mixes snake_case and camelCase."""
 
 import datetime
 

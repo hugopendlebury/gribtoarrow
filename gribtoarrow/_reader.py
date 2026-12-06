@@ -42,12 +42,23 @@ _CONVERSION_FIELDS: dict[str, pa.DataType] = {
     "ceiling_value": pa.float64(),
 }
 
+
+def _compute(name: str) -> Callable[..., Any]:
+    """A pyarrow.compute function by name (pc.add etc. are generated at import time, invisible to type checkers)."""
+
+    def operation(values: Any, operand: Any) -> Any:
+        return pc.call_function(name, [values, operand])
+
+    operation.__name__ = name
+    return operation
+
+
 # In priority order: the first operation with a value wins. ceiling_value is not applied yet.
 _OPERATIONS: tuple[tuple[str, Callable[..., Any]], ...] = (
-    ("addition_value", pc.add),
-    ("subtraction_value", pc.subtract),
-    ("multiplication_value", pc.multiply),
-    ("division_value", pc.divide),
+    ("addition_value", _compute("add")),
+    ("subtraction_value", _compute("subtract")),
+    ("multiplication_value", _compute("multiply")),
+    ("division_value", _compute("divide")),
 )
 
 _UINT32_MAX = 2**32 - 1

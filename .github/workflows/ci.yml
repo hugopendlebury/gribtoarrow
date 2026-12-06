@@ -28,5 +28,5 @@ jobs:
       - run: echo "CMAKE_PREFIX_PATH=$HOME/eccodes-prefix" >> "$GITHUB_ENV"
       - run: uv sync
       - run: uv run pytest -q
-      - run: uv run mypy
-      - run: uv run mypy tests/typing_example.py
+      - run: uv run ty check --error-on-warning
+      - run: uv run ruff check gribtoarrow
