@@ -183,7 +183,9 @@ NB_MODULE(_core, m)
                 // Python owns the message, keep_alive keeps the reader (which the message points back to) alive
                 return message;
             }, nb::keep_alive<0, 1>())
-        .def("getFilePath", &GribReader::getFilePath);
+        .def("getFilePath", &GribReader::getFilePath)
+        // Number of grids in the nearest point cache
+        .def("locationCacheSize", &GribReader::locationCacheSize);
 
     nb::class_<GribMessage>(m, "GribMessage")
         .def("getCodesHandleAddress", &GribMessage::getCodesHandleAddress)

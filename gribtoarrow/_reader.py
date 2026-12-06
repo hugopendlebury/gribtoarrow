@@ -10,8 +10,10 @@ from __future__ import annotations
 import datetime
 import math
 import os
-from collections.abc import Callable, Iterable
-from typing import Any, Union
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from typing import Any, TypeVar, Union
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -62,6 +64,11 @@ _OPERATIONS: tuple[tuple[str, Callable[..., Any]], ...] = (
 )
 
 _UINT32_MAX = 2**32 - 1
+
+_T = TypeVar("_T")
+
+#: Upper bound of the default number of worker threads of `GribReader.map` / `GribReader.to_table`
+_MAX_DEFAULT_WORKERS = 32
 
 
 def _view_to_plain(table: pa.Table) -> pa.Table:
@@ -142,6 +149,50 @@ def _repeat(value: Any, data_type: pa.DataType, n: int) -> pa.Array:
     return pa.repeat(pa.scalar(value, data_type), n)
 
 
+def _repeat_string(value: str, n: int) -> pa.Array:
+    # dictionary encoded: a constant string column costs 1 byte per row instead of 4 + len(value)
+    return pa.DictionaryArray.from_arrays(pa.repeat(pa.scalar(0, pa.int8()), n), pa.array([value], pa.string()))
+
+
+def _default_workers() -> int:
+    count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    return max(1, min(count, _MAX_DEFAULT_WORKERS))
+
+
+_ID_FIELDS: dict[str, pa.DataType] = {
+    "message_id": pa.int64(),
+    "shortName": pa.dictionary(pa.int8(), pa.string()),
+    "parameterId": pa.int32(),
+    "step": pa.int64(),
+    "level": pa.int64(),
+    "typeOfLevel": pa.dictionary(pa.int8(), pa.string()),
+    "datetime": pa.timestamp("us"),
+}
+
+
+def _message_table(message: GribMessage, with_locations: bool) -> pa.Table:
+    """The data of a message with columns identifying it in front (used by `GribReader.to_table`)."""
+    data = message.get_data_with_locations() if with_locations else message.get_data()
+    n = data.num_rows
+    core = message._core
+    level = message.try_get_key("level")
+    identity: dict[str, pa.Array] = {
+        "message_id": _repeat(core.getGribMessageId(), pa.int64(), n),
+        "shortName": _repeat_string(core.getShortName(), n),
+        "parameterId": _repeat(core.getParameterId(), pa.int32(), n),
+        "step": _repeat(core.getStep(), pa.int64(), n),
+        "level": _repeat(level if isinstance(level, int) else None, pa.int64(), n),
+        "typeOfLevel": _repeat_string(message.get_string_parameter_or_default("typeOfLevel", ""), n),
+        "datetime": _repeat(core.getObsDateMicros(), pa.timestamp("us"), n),
+    }
+    for name in data.column_names:  # the location columns already hold parameterId and datetime
+        identity.pop(name, None)
+    table = data
+    for position, (name, column) in enumerate(identity.items()):
+        table = table.add_column(position, name, column)
+    return table
+
+
 class GribMessage:
     """
     A single message of a GRIB file, as returned by iterating a `GribReader`.
@@ -155,6 +206,8 @@ class GribMessage:
 
     A message also implements the Arrow PyCapsule protocol (``__arrow_c_stream__``) for the same data as
     `get_data()`, so ``pyarrow.table(message)`` or ``polars.from_arrow(message)`` work directly.
+
+    Messages of one reader can be used from several threads at the same time (see `GribReader.map`).
 
     The old camelCase names (``getData``, ``getParameterId`` ...) are kept as aliases of the snake_case methods.
     """
@@ -234,7 +287,8 @@ class GribMessage:
                 raise ArrowGenericException("No locations have been set on the reader")
             rows = nearest.column("row_index").combine_chunks()
             passthrough = reader._locations.take(rows)
-            reader._passthrough[key] = passthrough
+            # several threads may get here for the same grid: they build identical tables, the first one wins
+            passthrough = reader._passthrough.setdefault(key, passthrough)
 
         values = nearest.column("value")
         conversion = reader._conversions.get(self._core.getParameterId())
@@ -581,6 +635,11 @@ class GribReader:
     The main entry point is a class called GribReader. Iterate over it to get `GribMessage` objects.
     The ``with_*`` methods configure the reader and return it, so they can be chained.
 
+    Thread safety: iterating the reader (``next()``) reads the file sequentially and is not parallel, but the
+    messages it returns are independent: several threads may call `GribMessage.get_data` /
+    `GribMessage.get_data_with_locations` on messages of the same reader at once, sharing one nearest point cache.
+    `map` and `to_table` do this for you. Configure the reader (``with_*``) before starting to decode.
+
     The old camelCase names (``withLocations`` ...) are kept as aliases of the snake_case methods.
     """
 
@@ -727,6 +786,114 @@ class GribReader:
         if message is None:
             raise StopIteration
         return GribMessage(message, self)
+
+    def map(
+        self,
+        func: Callable[[GribMessage], _T],
+        *,
+        max_workers: int | None = None,
+        ordered: bool = True,
+        prefetch: int | None = None,
+    ) -> Iterator[_T]:
+        """
+        Applies ``func`` to every message in a pool of threads and yields the results.
+
+        The messages are read sequentially in the calling thread (as by iterating the reader) while ``func(message)``
+        runs in a `concurrent.futures.ThreadPoolExecutor`. Decoding releases the GIL, so
+        ``reader.map(lambda m: m.get_data())`` scales with the number of cores.
+
+        Parameters
+        ----------
+        func : callable
+            Called with each `GribMessage`, in a worker thread. It must not iterate this reader.
+        max_workers : int, optional
+            Number of threads. Defaults to the number of CPUs, at most 32.
+        ordered : bool, default True
+            Yield the results in file order. If False they are yielded as they complete.
+        prefetch : int, optional
+            Maximum number of messages being processed (or waiting to be consumed) at any time, which bounds the
+            memory used. Defaults to 2 * ``max_workers``.
+
+        Returns
+        -------
+        Iterator
+            The results of ``func``. If ``func`` (or reading the file) raises, the exception is raised from the
+            iterator after the work not started yet is cancelled. Closing or dropping the iterator early cancels
+            the remaining work and waits for the messages in progress.
+
+        Notes
+        -----
+        Arguments are validated immediately, the file is read when the iterator is first advanced.
+        Only one `map` / iteration of a reader may run at a time.
+        """
+        workers = _default_workers() if max_workers is None else max_workers
+        if workers < 1:
+            raise ValueError("max_workers must be at least 1")
+        window = 2 * workers if prefetch is None else prefetch
+        if window < 1:
+            raise ValueError("prefetch must be at least 1")
+        return self._map(func, workers, ordered, window)
+
+    def _map(self, func: Callable[[GribMessage], _T], workers: int, ordered: bool, window: int) -> Iterator[_T]:
+        executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gribtoarrow")
+        pending: deque[Future[_T]] = deque()
+        try:
+            messages = iter(self)
+            exhausted = False
+            while True:
+                while not exhausted and len(pending) < window:
+                    try:
+                        message = next(messages)
+                    except StopIteration:
+                        exhausted = True
+                        break
+                    pending.append(executor.submit(func, message))
+                if not pending:
+                    return
+                if ordered:
+                    future = pending.popleft()
+                else:
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    future = next(iter(done))
+                    pending.remove(future)
+                yield future.result()
+        finally:
+            # runs on an exception, on close() and when the generator is garbage collected
+            for future in pending:
+                future.cancel()
+            executor.shutdown(wait=True, cancel_futures=True)
+
+    def to_table(self, max_workers: int | None = None, *, with_locations: bool | None = None) -> pa.Table:
+        """
+        Reads every message (in parallel) into one table, in file order.
+
+        Parameters
+        ----------
+        max_workers : int, optional
+            Number of decoding threads, see `map`. Defaults to the number of CPUs, at most 32.
+        with_locations : bool, optional
+            Use `GribMessage.get_data_with_locations` instead of `GribMessage.get_data`. Defaults to True if
+            locations were set on the reader.
+
+        Returns
+        -------
+        pyarrow.Table
+            The rows of `GribMessage.get_data` (value, latitude, longitude) or `GribMessage.get_data_with_locations`
+            of every message, preceded by the columns that identify the message: ``message_id``, ``shortName``,
+            ``parameterId``, ``step``, ``level``, ``typeOfLevel`` and ``datetime`` (the valid time). With locations,
+            ``parameterId`` and ``datetime`` come from the location columns and ``message_id`` etc. are added first.
+            ``shortName`` and ``typeOfLevel`` are dictionary encoded.
+
+        Notes
+        -----
+        The whole result is held in memory: a file with many large messages needs a lot of it.
+        Use `map` to process the messages one at a time instead.
+        """
+        use_locations = self._locations is not None if with_locations is None else with_locations
+        tables = list(self.map(lambda m: _message_table(m, use_locations), max_workers=max_workers))
+        if not tables:
+            return pa.table({name: pa.array([], type) for name, type in _ID_FIELDS.items()})
+        return pa.concat_tables(tables)
 
     # camelCase aliases (the pre-snake_case API); the same function objects as the snake_case methods
     def withEnabledStationFiltering(self, enableFiltering: bool) -> GribReader:  # noqa: N802, N803
