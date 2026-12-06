@@ -305,6 +305,45 @@ The locations runs scale less because the first message of each grid has to buil
 for GFS) before the others can reuse it. That part is sequential, the rest scales. `get_data` also got faster even without threads
 (HRRR 11.4 s to 1.6 s): the coordinates of a grid are computed once and shared by every message with that grid.
 
+### Write Parquet in parallel
+
+One `pq.ParquetWriter` is serial, so once decoding is parallel the Parquet write becomes the bottleneck (on HRRR, 7.8 s of a
+10.3 s sequential run). `GribReader.to_parquet` decodes **and** writes in the worker threads: every thread appends row groups
+(one per message) to its own file, and pyarrow encodes and compresses with the GIL released.
+
+```python
+from gribtoarrow import GribReader
+
+result = GribReader("hrrr.t00z.wrfsfcf00.grib2").to_parquet("hrrr_parquet/", max_workers=8)
+print(result.rows, result.messages, result.files)
+
+# hive partitions (one file per message), e.g. to prune by variable when reading
+GribReader("gfs.grib2").to_parquet("gfs/", partition_by=["shortName", "typeOfLevel"])
+
+# one file instead of a directory: decoding is parallel, the write is not
+GribReader("gfs.grib2").to_parquet("gfs.parquet", single_file=True)
+
+# read it back, in file order
+import pyarrow.parquet as pq
+table = pq.read_table("hrrr_parquet/", partitioning=None).sort_by("message_id")
+```
+
+- The columns and types are those of `to_table()`, so `pq.read_table(dir)`, `pl.scan_parquet(dir + "/**/*.parquet")` and duckdb
+  read the same rows. With more than one worker the row order is not deterministic: sort by `message_id`.
+  With `partition_by` the key columns are also kept inside the files, so read with `partitioning=None` /
+  `hive_partitioning=False` (or let hive partitioning add them again under another type).
+- `with_locations`, conversions, `from_bytes` and `from_url` readers all work, as in `to_table`.
+- `layout="normalized"` writes the coordinates once per grid (`grid/`: `grid_id`, `point`, `Latitudes`, `Longitudes`) and
+  a `values/` table with `grid_id`, `point` (uint32) and `Values`; join on `grid_id` and `point` to get the long table.
+- Options: `compression` / `compression_level`, `byte_stream_split` (float encoding), `float32` (lossy, halves `Values`),
+  `row_group_size`, `max_rows_per_file`, `prefetch`. Memory stays bounded: about `2 x max_workers` messages are in flight.
+- If `path` exists it raises `FileExistsError` unless `existing="overwrite"`. The output is written to a hidden temporary sibling
+  and renamed to `path` only when everything succeeded, so a failure never leaves a half written dataset that looks complete
+  (a hard kill can leave the `.name.tmp-*` directory behind).
+
+TODO(phase 2): measured wall time / size at 1 / 2 / 4 / 8 workers on HRRR, GFS subset and the multi-grid file, long vs normalized,
+codecs and `byte_stream_split`.
+
 ## Benchmarks
 
 gribtoarrow was compared with eccodes-python (the official ECMWF bindings) and xarray + cfgrib on high resolution NOAA data:
@@ -485,6 +524,8 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel. Pushing a `v*` tag
   pool (up to 5x faster on 8 cores), and messages of one reader can now be used from several threads. The reader's old "one reader per
   thread" rule is gone. The bundled eccodes is built with `ENABLE_ECCODES_THREADS`, and the coordinates of a grid are computed once
   and shared by all messages with that grid, which also speeds up `get_data()` in a plain loop.
+- **Parquet export:** `GribReader.to_parquet` decodes and writes in parallel (a Parquet file per worker thread, optional hive
+  partitions, an optional normalized layout, atomic output), see "Write Parquet in parallel".
 - **Memory and remote reads:** `GribReader.from_bytes` reads GRIB from memory, and `GribReader.from_url` / `from_ranges` download only
   the messages you select through a wgrib2 `.idx` or ECMWF `.index` file (`gribtoarrow.read_index`).
 - **CI:** GitHub Actions runs the tests on Linux and macOS, builds every wheel and publishes on tags.
