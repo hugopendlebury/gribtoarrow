@@ -716,15 +716,15 @@ namespace {
         return copy;
     }
 
-    GribLocationData* GribMessage::getLocationData(const GridArea& gridArea) {
+    std::shared_ptr<GribLocationData> GribMessage::getLocationData(const GridArea& gridArea) {
+        // Built once per grid (see GribReader::getOrBuildLocationData); the build only reads this message's handle
+        return _reader->getOrBuildLocationData(gridArea, [&]() {
+            return gridArea.m_isBoundingBox ? buildBoundingBoxLocationData(gridArea)
+                                            : buildNonBoundingBoxLocationData(gridArea);
+        });
+    }
 
-        if (auto cached = _reader->getLocationDataFromCache(gridArea)) {
-            return cached;
-        }
-
-        if (!gridArea.m_isBoundingBox) {
-            return getNonBoundingBoxLocationData(gridArea);
-        }
+    std::unique_ptr<GribLocationData> GribMessage::buildBoundingBoxLocationData(const GridArea& gridArea) {
 
         auto rows = std::make_shared<std::vector<int64_t>>(_reader->getLocationsInArea(gridArea));
         const long numberOfPoints = static_cast<long>(rows->size());
@@ -770,7 +770,7 @@ namespace {
         cache_data->nearestLatitude = std::move(outlats);
         cache_data->nearestLongitude = std::move(outlons);
 
-        return _reader->addLocationDataToCache(gridArea, std::move(cache_data));
+        return cache_data;
     }
 
     // Lookup for grids without a lat / lon bounding box (lambert, polar stereographic, mercator, rotated,
@@ -778,7 +778,7 @@ namespace {
     // the domain, so the location is inside the grid only if that point is within getDomainToleranceKm().
     // With station filtering enabled the other locations are dropped. With it disabled they raise a
     // GribException (as eccodes does for locations outside a regular_ll grid).
-    GribLocationData* GribMessage::getNonBoundingBoxLocationData(const GridArea& gridArea) {
+    std::unique_ptr<GribLocationData> GribMessage::buildNonBoundingBoxLocationData(const GridArea& gridArea) {
 
         const auto& allLats = _reader->locationLatitudes();
         const auto& allLons = _reader->locationLongitudes();
@@ -951,7 +951,7 @@ namespace {
         cache_data->distance = std::move(keptDistances);
         cache_data->nearestLatitude = std::move(keptLats);
         cache_data->nearestLongitude = std::move(keptLons);
-        return _reader->addLocationDataToCache(gridArea, std::move(cache_data));
+        return cache_data;
     }
 
     std::pair<long, std::shared_ptr<ArrowData>> GribMessage::getLocationValues() {
@@ -982,7 +982,11 @@ namespace {
                 size_t size = 0;
                 ret_code = codes_get_size(h.get(), "values", &size);
                 if (ret_code == 0) {
-                    auto& scratch = _reader->scratchValues(size);
+                    // One buffer per thread (a message is 1.9M doubles for HRRR): reused by the calls of that thread
+                    thread_local std::vector<double> scratch;
+                    if (scratch.size() < size) {
+                        scratch.resize(size);
+                    }
                     ret_code = codes_get_double_array(h.get(), "values", scratch.data(), &size);
                     if (ret_code == 0) {
                         const int* indexes = location_data->indexes.data();

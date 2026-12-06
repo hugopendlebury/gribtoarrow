@@ -1,8 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
 #include <cstdio>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -11,6 +14,11 @@
 
 class GribMessage;
 
+// Thread safety: once configured (setLocations, withEnabledStationFiltering, withRepeatableIterator), any number
+// of threads may use the messages of one reader at the same time (decode, nearest point search ...). The
+// location cache is shared and synchronised. Iteration (startIteration / next) advances a single FILE* so it is
+// serialised by a mutex: it is safe but there is no parallelism in it. Configuration must not change while
+// messages are being decoded.
 class GribReader
 {
 
@@ -46,14 +54,19 @@ public:
     // Rows of the locations which are within the grid area (all of them if filtering is disabled)
     std::vector<int64_t> getLocationsInArea(const GridArea& area) const;
 
-    // Non-owning pointer to cached data (owned by the reader) or nullptr if there is none
-    GribLocationData* getLocationDataFromCache(const GridArea& area);
-    GribLocationData* addLocationDataToCache(const GridArea& area, std::unique_ptr<GribLocationData> locationData);
+    // The cached nearest point lookups of a grid, built with `build` on a miss. The build runs without the cache
+    // lock held, and at most once per grid even if several threads miss at the same time (the others wait for
+    // it, other grids are built concurrently). If `build` throws nothing is cached and the next caller retries.
+    // The data is shared so it stays valid if the cache is cleared meanwhile.
+    std::shared_ptr<GribLocationData> getOrBuildLocationData(
+        const GridArea& area, const std::function<std::unique_ptr<GribLocationData>()>& build);
+
+    void clearCache();
+
+    // Number of grids in the cache (for tests)
+    size_t locationCacheSize() const;
 
     std::string getFilePath();
-
-    // Reusable buffer for decoding the values of a whole message, at least `size` doubles
-    std::vector<double>& scratchValues(size_t size);
 
     private:
         std::unique_ptr<GribMessage> readMessage(bool failIfNoMessage);
@@ -65,10 +78,19 @@ public:
         bool locationsSet = false;
         long nextMessageId = 0;
         // Ids of cache entries are never re-used, even after the cache is cleared
-        long nextCacheId = 0;
+        std::atomic<long> nextCacheId{0};
+        // Serialises startIteration / next (they move the FILE*)
+        std::mutex iterationMutex;
         std::unique_ptr<GribMessage> pendingMessage;
         std::vector<double> locationLats;
         std::vector<double> locationLons;
-        std::unordered_map<GridArea, std::unique_ptr<GribLocationData>> location_cache;
-        std::vector<double> scratch;
+        // One slot per grid: `built` is filled in under the slot's own mutex, so the cache mutex is never held
+        // while a lookup is being computed.
+        struct CacheSlot
+        {
+            std::mutex mutex;
+            std::shared_ptr<GribLocationData> data;
+        };
+        mutable std::mutex cacheMutex;
+        std::unordered_map<GridArea, std::shared_ptr<CacheSlot>> location_cache;
 };

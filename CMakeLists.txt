@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(GRIBTOARROW_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(GRIBTOARROW_TSAN "Build with ThreadSanitizer (exclusive with GRIBTOARROW_SANITIZE)" OFF)
 
 # SKBUILD_SABI_COMPONENT is "Development.SABIModule" when scikit-build-core builds an abi3 wheel
 # (wheel.py-api = "cp312" and running on CPython >= 3.12), and empty otherwise.
@@ -69,6 +70,11 @@ target_link_libraries(_core PRIVATE ${GTA_ECCODES_TARGET})
 if(GRIBTOARROW_SANITIZE)
   target_compile_options(_core PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)
   target_link_options(_core PRIVATE -fsanitize=address,undefined)
+endif()
+
+if(GRIBTOARROW_TSAN)
+  target_compile_options(_core PRIVATE -fsanitize=thread -fno-omit-frame-pointer -g)
+  target_link_options(_core PRIVATE -fsanitize=thread)
 endif()
 
 # Installed layout: site-packages/gribtoarrow/_core*.so. Do not embed build-tree paths;

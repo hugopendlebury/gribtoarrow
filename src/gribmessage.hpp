@@ -107,14 +107,15 @@ class GribMessage
         long getNumericParameter(std::string parameterName);
         double getDoubleParameter(std::string parameterName);
         std::unique_ptr<GridArea> getGridArea();
-        GribLocationData* getLocationData(const GridArea& gridArea);
+        std::shared_ptr<GribLocationData> getLocationData(const GridArea& gridArea);
         // A simple packed copy of the message (cheap to search), or nullptr to use the message itself
         std::unique_ptr<codes_handle, CodesHandleDeleter> makeNearestSearchHandle();
         std::vector<int> iteratorToValuesPermutation();
         bool findNearestWithKdTree(const std::vector<double>& inlats, const std::vector<double>& inlons,
                                    std::vector<double>& outlats, std::vector<double>& outlons,
                                    std::vector<double>& distances, std::vector<int>& indexes);
-        GribLocationData* getNonBoundingBoxLocationData(const GridArea& gridArea);
+        std::unique_ptr<GribLocationData> buildBoundingBoxLocationData(const GridArea& gridArea);
+        std::unique_ptr<GribLocationData> buildNonBoundingBoxLocationData(const GridArea& gridArea);
         std::string getGridIdentity();
         double getDomainToleranceKm();
         GribReader* _reader;

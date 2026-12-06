@@ -32,12 +32,12 @@ void GribReader::setLocations(std::vector<double> lats, std::vector<double> lons
     locationLats = std::move(lats);
     locationLons = std::move(lons);
     locationsSet = true;
-    location_cache.clear();
+    clearCache();
 }
 
 void GribReader::withEnabledStationFiltering(bool enableFiltering) {
     if (filteringEnabled != enableFiltering) {
-        location_cache.clear();
+        clearCache();
     }
     this->filteringEnabled = enableFiltering;
 }
@@ -63,6 +63,7 @@ std::unique_ptr<GribMessage> GribReader::readMessage(bool failIfNoMessage) {
 }
 
 void GribReader::startIteration() {
+    std::lock_guard<std::mutex> lock(iterationMutex);
     if (isRepeatable) {
         pendingMessage.reset();
         fseek(fin, 0, SEEK_SET);
@@ -78,6 +79,7 @@ void GribReader::startIteration() {
 }
 
 std::unique_ptr<GribMessage> GribReader::next() {
+    std::lock_guard<std::mutex> lock(iterationMutex);
     if (pendingMessage) {
         return std::move(pendingMessage);
     }
@@ -91,15 +93,42 @@ std::unique_ptr<GribMessage> GribReader::next() {
     return message;
 }
 
-GribLocationData* GribReader::getLocationDataFromCache(const GridArea& area) {
-    auto cache_result = location_cache.find(area);
-    return cache_result != location_cache.end() ? cache_result->second.get() : nullptr;
+void GribReader::clearCache() {
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    location_cache.clear();
 }
 
-GribLocationData* GribReader::addLocationDataToCache(const GridArea& area, std::unique_ptr<GribLocationData> locationData) {
-    locationData->id = nextCacheId++;
-    auto result = location_cache.emplace(area, std::move(locationData));
-    return result.first->second.get();
+size_t GribReader::locationCacheSize() const {
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    size_t n = 0;
+    for (const auto& entry : location_cache) {
+        std::lock_guard<std::mutex> slotLock(entry.second->mutex);
+        if (entry.second->data) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+std::shared_ptr<GribLocationData> GribReader::getOrBuildLocationData(
+        const GridArea& area, const std::function<std::unique_ptr<GribLocationData>()>& build) {
+    std::shared_ptr<CacheSlot> slot;
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto& entry = location_cache[area];
+        if (!entry) {
+            entry = std::make_shared<CacheSlot>();
+        }
+        slot = entry;
+    }
+    // The slot mutex is held during the build: threads needing the same grid wait, the others carry on.
+    std::lock_guard<std::mutex> slotLock(slot->mutex);
+    if (!slot->data) {
+        std::unique_ptr<GribLocationData> built = build();
+        built->id = nextCacheId++;
+        slot->data = std::move(built);
+    }
+    return slot->data;
 }
 
 std::vector<int64_t> GribReader::getLocationsInArea(const GridArea& ga) const {
@@ -171,11 +200,4 @@ const std::vector<double>& GribReader::locationLongitudes() const {
 
 std::string GribReader::getFilePath() {
     return filepath;
-}
-
-std::vector<double>& GribReader::scratchValues(size_t size) {
-    if (scratch.size() < size) {
-        scratch.resize(size);
-    }
-    return scratch;
 }
