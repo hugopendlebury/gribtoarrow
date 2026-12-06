@@ -233,7 +233,7 @@ concurrently. The values are bit-identical after casting to float32 (cfgrib's de
 (2–5 Mbit/s), where the download dominates and runs of the same configuration varied 2–4x; for 12 HRRR messages the ranges of the two
 tools overlapped, and in one repetition on a faster link Herbie was ahead (10.9 s vs 12.6 s). Most of the gap on small requests is
 Herbie's fixed per-file overhead (about 1 s), so read it as a direction and not as a constant: see
-[Remote subsetting: from_url vs Herbie](benchmarks/RESULTS.md#remote-subsetting-from_url-vs-herbie).
+[Remote subsetting: from_url vs Herbie](https://github.com/hugopendlebury/gribtoarrow/blob/main/benchmarks/RESULTS.md#remote-subsetting-from_url-vs-herbie).
 
 ### Export a whole file to Parquet with low memory use
 
@@ -308,8 +308,8 @@ for GFS) before the others can reuse it. That part is sequential, the rest scale
 #### Compared with eccodes-python and xarray in parallel
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/results/readme_scaling_dark.png">
-  <img alt="HRRR full decode to Parquet by number of workers: gribtoarrow writing a file per worker falls from 10.6 s to 2.7 s, a single Parquet file stays at about 9 s, xarray + cfgrib + Dask stays between 26 and 35 s" src="benchmarks/results/readme_scaling.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_scaling_dark.png">
+  <img alt="HRRR full decode to Parquet by number of workers: gribtoarrow writing a file per worker falls from 10.6 s to 2.7 s, a single Parquet file stays at about 9 s, xarray + cfgrib + Dask stays between 26 and 35 s" src="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_scaling.png">
 </picture>
 
 Every tool was run at 1, 2, 4 and 8 workers, writing to Parquet: a full decode of each file, and 100,000 nearest-point
@@ -344,7 +344,7 @@ What limits each tool:
   and isn't reduced by it.
 
 All 184 parallel outputs were bit-identical to the same tool's sequential output. The details, including the per-worker tables, are in
-[benchmarks/RESULTS.md](benchmarks/RESULTS.md#parallel-decoding-1-8-workers).
+[benchmarks/RESULTS.md](https://github.com/hugopendlebury/gribtoarrow/blob/main/benchmarks/RESULTS.md#parallel-decoding-1-8-workers).
 
 ### Write Parquet in parallel
 
@@ -418,16 +418,16 @@ Setup:
 - Times are for the whole process, including writing Parquet.
 
 The full report, with methodology, equivalence checks and the issues found, is in
-[benchmarks/RESULTS.md](benchmarks/RESULTS.md).
+[benchmarks/RESULTS.md](https://github.com/hugopendlebury/gribtoarrow/blob/main/benchmarks/RESULTS.md).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/results/readme_speedup_dark.png">
-  <img alt="How many times faster gribtoarrow is than xarray + cfgrib: opening and reading metadata 3.2x to 227x, full decode to Parquet 1.8x to 53x, 100,000 locations to Parquet 4x to 87x, on GFS, HRRR, a multi-grid file and a mixed regular + Lambert file" src="benchmarks/results/readme_speedup.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_speedup_dark.png">
+  <img alt="How many times faster gribtoarrow is than xarray + cfgrib: opening and reading metadata 3.2x to 227x, full decode to Parquet 1.8x to 53x, 100,000 locations to Parquet 4x to 87x, on GFS, HRRR, a multi-grid file and a mixed regular + Lambert file" src="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_speedup.png">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/results/readme_memory_dark.png">
-  <img alt="Peak memory in one process: gribtoarrow 178 to 633 MB against 238 MB to 5.3 GB for xarray + cfgrib" src="benchmarks/results/readme_memory.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_memory_dark.png">
+  <img alt="Peak memory in one process: gribtoarrow 178 to 633 MB against 238 MB to 5.3 GB for xarray + cfgrib" src="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_memory.png">
 </picture>
 
 
