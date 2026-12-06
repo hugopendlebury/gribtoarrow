@@ -307,6 +307,11 @@ for GFS) before the others can reuse it. That part is sequential, the rest scale
 
 #### Compared with eccodes-python and xarray in parallel
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/results/readme_scaling_dark.png">
+  <img alt="HRRR full decode to Parquet by number of workers: gribtoarrow writing a file per worker falls from 10.6 s to 2.7 s, a single Parquet file stays at about 9 s, xarray + cfgrib + Dask stays between 26 and 35 s" src="benchmarks/results/readme_scaling.png">
+</picture>
+
 Every tool was run at 1, 2, 4 and 8 workers, writing to Parquet: a full decode of each file, and 100,000 nearest-point
 locations. The best time each tool reached is shown (wall seconds / peak memory summed over all processes).
 gribtoarrow's best is `map` with each worker writing its own Parquet file, which is what `to_parquet` does.
@@ -414,6 +419,17 @@ Setup:
 
 The full report, with methodology, equivalence checks and the issues found, is in
 [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/results/readme_speedup_dark.png">
+  <img alt="How many times faster gribtoarrow is than xarray + cfgrib: opening and reading metadata 3.2x to 227x, full decode to Parquet 1.8x to 53x, 100,000 locations to Parquet 4x to 87x, on GFS, HRRR, a multi-grid file and a mixed regular + Lambert file" src="benchmarks/results/readme_speedup.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/results/readme_memory_dark.png">
+  <img alt="Peak memory in one process: gribtoarrow 178 to 633 MB against 238 MB to 5.3 GB for xarray + cfgrib" src="benchmarks/results/readme_memory.png">
+</picture>
+
 
 ### Nearest grid point for N locations, all messages, to Parquet (seconds / peak memory)
 
