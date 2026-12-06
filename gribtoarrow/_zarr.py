@@ -34,7 +34,8 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _core
+from . import _core, _zarr_locations
+from ._core import ArrowGenericException
 from ._reader import (
     _EPOCH,
     _ID_FIELDS,
@@ -50,8 +51,6 @@ __all__ = ["ZarrField", "ZarrReader"]
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
-
-_NOT_YET_LOCATIONS = "locations on Zarr: coming in T2.6"
 
 _NUMERIC_DTYPES = frozenset(
     {"float16", "float32", "float64", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"}
@@ -574,7 +573,17 @@ class _Grid:
         self.lon = lon
         self.shape = shape
         self.size = len(lat)
+        #: the 1-D axes of a regular (lat, lon) / (lon, lat) grid, which locations search by index arithmetic
+        self.axes: _zarr_locations.GridAxes | None = None
         self.grid_id = hashlib.md5(identity).hexdigest()  # noqa: S324 (an identifier, not security)
+
+
+class _Located:
+    """The locations inside one grid: their nearest grid points and the pass through columns of those locations."""
+
+    def __init__(self, hits: _zarr_locations.Hits, passthrough: pa.Table) -> None:
+        self.hits = hits
+        self.passthrough = passthrough
 
 
 class _Coord:
@@ -763,6 +772,11 @@ class ZarrField:
             Three float64 columns, like `GribMessage.get_data`: ``Latitudes``, ``Longitudes`` and ``Values``, one row
             per grid point in the C order of the spatial dimensions of the variable. Missing values are null.
         """
+        grid = self._var.grid
+        return pa.table({"Latitudes": grid.lat, "Longitudes": grid.lon, "Values": self._values()})
+
+    def _values(self) -> pa.Array:
+        """The decoded values of the whole grid (float64, nulls for missing), flat in the order of the grid."""
         var = self._var
         array = var.array
         fixed = dict(zip(var.others, self._index))
@@ -774,14 +788,60 @@ class ZarrField:
                 f"The grid of {array.path!r} has {grid.size} points but its data {len(values)}: "
                 "the coordinates do not match the variable"
             )
-        return pa.table({"Latitudes": grid.lat, "Longitudes": grid.lon, "Values": values})
+        return values
+
+    def _gather(self, indexes: pa.Array) -> pa.Array:
+        """The values at the flat grid positions ``indexes`` (int64), null where missing.
+
+        This is the one place where the values of locations are read, so a partial read (only the blocks or chunks
+        that hold the points) can replace the decode of the whole field here.
+        """
+        if len(indexes) == 0:
+            return pa.array([], pa.float64())
+        return self._values().take(indexes)
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         """Arrow PyCapsule protocol: the same data as `get_data`."""
         return self.get_data().__arrow_c_stream__(requested_schema)
 
     def get_data_with_locations(self) -> pa.Table:
-        raise NotImplementedError(_NOT_YET_LOCATIONS)
+        """
+        The values at the locations given to `ZarrReader.with_locations` which are inside the grid.
+
+        Returns
+        -------
+        pyarrow.Table
+            The same columns as `GribMessage.get_data_with_locations`: the pass through columns of the locations
+            (``surrogate_key``, ``lat``, ``lon`` and any others), then ``parameterId`` (int32, null: Zarr has none),
+            ``modelNo`` (uint8, null), ``forecast_date`` (the reference time, else the valid time), ``datetime`` (the
+            valid time), ``distance`` (km to the nearest grid point), ``nearestlatitude``, ``nearestlongitude``
+            and ``value`` (null where missing). One row per location inside the grid, in the order of the locations,
+            including locations that share a grid point.
+        """
+        reader = self._reader
+        located = reader._located(self._var)
+        n = len(located.hits.rows)
+        values = self._gather(located.hits.index)
+        valid = self.valid_time
+        reference = self.reference_time or valid
+        timestamp = pa.timestamp("us")
+        names = list(located.passthrough.column_names)
+        columns: list[Any] = list(located.passthrough.columns)
+        for name, column in (
+            ("parameterId", _repeat(None, pa.int32(), n)),
+            ("modelNo", _repeat(None, pa.uint8(), n)),
+            ("forecast_date", _repeat(reference, timestamp, n)),
+            ("datetime", _repeat(valid, timestamp, n)),
+            ("distance", located.hits.distance),
+            ("nearestlatitude", located.hits.nearest_latitude),
+            ("nearestlongitude", located.hits.nearest_longitude),
+            ("value", values),
+        ):
+            names.append(name)
+            columns.append(column)
+        return pa.Table.from_arrays(
+            [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns], names=names
+        )
 
     def __repr__(self) -> str:
         return f"<ZarrField {self._var.path} {self.dims}>"
@@ -916,6 +976,11 @@ class ZarrReader(_BaseReader[ZarrField]):
         self._coord_cache: dict[str, pa.Array] = {}
         self._coord_lock = threading.RLock()
         self._grids: dict[Any, _Grid] = {}
+        self._location_lock = threading.RLock()
+        self._location_lat: pa.Array | None = None
+        self._location_lon: pa.Array | None = None
+        self._located_cache: dict[tuple[str, float], _Located] = {}
+        self.location_builds = 0
 
         zarr_format, entries = _load_metadata(self.store)
         self.zarr_format = zarr_format
@@ -1069,6 +1134,8 @@ class ZarrReader(_BaseReader[ZarrField]):
                 lon_flat, lat_flat = lon1.take(outer), lat1.take(inner)
             identity = b"regular|" + str(lat_pos < lon_pos).encode() + _buffer_bytes(lat1) + b"|" + _buffer_bytes(lon1)
             grid = self._build_grid(key, lat_flat.cast(pa.float64()), lon_flat.cast(pa.float64()), (n0, n1), identity)
+            if grid.axes is None:
+                grid.axes = _zarr_locations.GridAxes(lat1.cast(pa.float64()), lon1.cast(pa.float64()), lat_pos < lon_pos)
             return tuple(order), grid
 
         # 2-D latitude / longitude (curvilinear)
@@ -1265,9 +1332,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         return field.field_id
 
     def _field_table(self, field: ZarrField, with_locations: bool) -> pa.Table:
-        if with_locations:
-            raise NotImplementedError(_NOT_YET_LOCATIONS)
-        data = field.get_data()
+        data = field.get_data_with_locations() if with_locations else field.get_data()
         n = data.num_rows
         level = field.level
         valid = field.valid_time
@@ -1281,6 +1346,8 @@ class ZarrReader(_BaseReader[ZarrField]):
             "typeOfLevel": _repeat_string(field.level_type or "", n),
             "datetime": _repeat(valid, pa.timestamp("us"), n),
         }
+        for name in data.column_names:  # the location columns already hold parameterId and datetime
+            identity.pop(name, None)
         table = data
         for position, (name, column) in enumerate(identity.items()):
             table = table.add_column(position, name, column)
@@ -1298,7 +1365,47 @@ class ZarrReader(_BaseReader[ZarrField]):
         return pa.table(columns)
 
     def _apply_locations(self, lat: pa.Array, lon: pa.Array) -> None:
-        raise NotImplementedError(_NOT_YET_LOCATIONS)
+        with self._location_lock:
+            self._location_lat, self._location_lon = lat, lon
+            self._located_cache.clear()
+
+    def _radius_km(self, var: _Var) -> float:
+        """The earth radius (km) of the distances: ``earth_radius`` of the ``grid_mapping`` variable (metres), the mean
+        of its ``semi_major_axis`` and ``semi_minor_axis`` (as GRIB does), else GRIB's default 6371.229 km."""
+        name = var.array.attrs.get("grid_mapping")
+        mapping = None
+        if isinstance(name, str):
+            first = [n for n in re.split(r"[\s:]+", name) if n]
+            mapping = self._lookup(var.array.group, first[0]) if first else None
+        attrs = mapping.attrs if mapping is not None else {}
+        radius, major, minor = attrs.get("earth_radius"), attrs.get("semi_major_axis"), attrs.get("semi_minor_axis")
+        if isinstance(radius, (int, float)) and radius > 0:
+            return float(radius) / 1000.0
+        if isinstance(major, (int, float)) and isinstance(minor, (int, float)) and major > 0 and minor > 0:
+            return (float(major) + float(minor)) / 2000.0
+        return _zarr_locations.DEFAULT_RADIUS_KM
+
+    def _located(self, var: _Var) -> _Located:
+        """The locations inside the grid of ``var`` with their nearest grid points, computed once per grid (and
+        radius) and shared by every field (time, level, member) on it."""
+        if self._location_lat is None or self._locations is None:
+            raise ArrowGenericException("No locations have been set on the reader")
+        radius = self._radius_km(var)
+        key = (var.grid.grid_id, radius)
+        with self._location_lock:
+            found = self._located_cache.get(key)
+            if found is None:
+                grid = var.grid
+                hits = _zarr_locations.find_nearest(
+                    grid.lat, grid.lon, grid.shape, grid.axes, radius, self._location_lat, self._location_lon
+                )
+                self.location_builds += 1
+                found = self._located_cache[key] = _Located(hits, self._locations.take(hits.rows))
+            return found
+
+    def location_cache_info(self) -> dict[str, int]:
+        """The nearest point lookups of `with_locations`: ``grids`` held and ``builds`` done (one per grid)."""
+        return {"grids": len(self._located_cache), "builds": self.location_builds}
 
     def _raw_key(self, field: ZarrField, name: str) -> Any:
         """Attributes of the array, then the coordinate of a dimension of that name, then ``path`` / ``group``."""

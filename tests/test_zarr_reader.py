@@ -433,14 +433,6 @@ def test_to_parquet_partitioned_and_single_file(tmp_path):
     assert pq.read_table(empty.path).num_rows == 0
 
 
-def test_locations_are_not_implemented_yet():
-    reader = open_store("era5_like_v2")
-    with pytest.raises(NotImplementedError, match="T2.6"):
-        reader.with_locations(pa.table({"lat": [1.0], "lon": [2.0]}))
-    with pytest.raises(NotImplementedError, match="T2.6"):
-        next(iter(reader)).get_data_with_locations()
-
-
 def test_arrow_c_stream():
     field = next(iter(open_store("era5_like_v2")))
     assert pa.table(field).equals(field.get_data())
