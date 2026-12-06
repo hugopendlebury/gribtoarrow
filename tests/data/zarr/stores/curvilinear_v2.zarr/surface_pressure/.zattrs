@@ -1,0 +1,11 @@
+{
+  "units": "Pa",
+  "long_name": "surface pressure",
+  "grid_mapping": "lambert_conformal_conic",
+  "coordinates": "latitude longitude",
+  "_ARRAY_DIMENSIONS": [
+    "time",
+    "y",
+    "x"
+  ]
+}

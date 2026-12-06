@@ -1,0 +1,17 @@
+{
+  "shape": [
+    20,
+    30
+  ],
+  "chunks": [
+    20,
+    30
+  ],
+  "dtype": "<f4",
+  "fill_value": -9999.0,
+  "order": "C",
+  "filters": null,
+  "dimension_separator": ".",
+  "compressor": null,
+  "zarr_format": 2
+}

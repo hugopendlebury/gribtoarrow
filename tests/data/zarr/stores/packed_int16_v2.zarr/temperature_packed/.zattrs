@@ -1,0 +1,12 @@
+{
+  "long_name": "Temperature (packed)",
+  "units": "K",
+  "add_offset": 260.0,
+  "scale_factor": 0.01,
+  "_ARRAY_DIMENSIONS": [
+    "number",
+    "level",
+    "latitude",
+    "longitude"
+  ]
+}

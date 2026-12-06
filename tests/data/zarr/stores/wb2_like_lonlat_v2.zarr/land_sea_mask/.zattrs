@@ -1,0 +1,8 @@
+{
+  "units": "1",
+  "long_name": "land-sea mask",
+  "_ARRAY_DIMENSIONS": [
+    "longitude",
+    "latitude"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "units": "hPa",
+  "long_name": "pressure level",
+  "_ARRAY_DIMENSIONS": [
+    "level"
+  ]
+}

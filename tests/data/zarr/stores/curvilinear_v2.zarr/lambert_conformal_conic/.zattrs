@@ -1,0 +1,11 @@
+{
+  "grid_mapping_name": "lambert_conformal_conic",
+  "standard_parallel": [
+    38.5,
+    38.5
+  ],
+  "latitude_of_projection_origin": 38.5,
+  "longitude_of_central_meridian": -97.5,
+  "earth_radius": 6371229.0,
+  "_ARRAY_DIMENSIONS": []
+}
