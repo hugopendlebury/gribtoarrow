@@ -18,6 +18,7 @@ dependencies = [
     "matplotlib",
     "herbie-data",
     "numpy",
+    "dask[distributed]",
 ]
 
 [tool.uv]

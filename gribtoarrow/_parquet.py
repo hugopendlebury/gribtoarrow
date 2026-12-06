@@ -1,0 +1,406 @@
+"""Parallel Parquet export (`GribReader.to_parquet`).
+
+pyarrow's Parquet writer encodes and compresses with the GIL released, but one ``ParquetWriter`` is serial and
+pyarrow does not expose Arrow C++'s multi-threaded column encoding for writing. So the parallelism here comes from
+writing several files at once: every worker thread of `GribReader.map` decodes a message *and* writes it, either to
+its own file (one row group per message) or, when partitioning, to one file per message in its partition directory.
+"""
+
+from __future__ import annotations
+
+import array
+import hashlib
+import os
+import shutil
+import threading
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import quote
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+if TYPE_CHECKING:
+    from ._reader import GribMessage, GribReader
+
+_FLOAT_COLUMNS = ("Latitudes", "Longitudes", "Values", "nearestlatitude", "nearestlongitude", "distance", "value")
+_VALUE_COLUMNS = ("Values", "value")
+_MAX_REMEMBERED_GRIDS = 16
+
+
+@dataclass(frozen=True)
+class ParquetResult:
+    """What `GribReader.to_parquet` wrote.
+
+    Attributes
+    ----------
+    path : str
+        The file (``single_file=True``) or the dataset directory.
+    files : list of str
+        Every Parquet file written, sorted, as paths below ``path`` (the dataset directory) or ``[path]``.
+    rows : int
+        Rows written to the values / long table (the ``grid`` table of the normalized layout is not counted).
+    messages : int
+        Number of messages written.
+    """
+
+    path: str
+    files: list[str]
+    rows: int
+    messages: int
+
+
+@dataclass
+class _Slot:
+    """The file a worker thread is appending row groups to."""
+
+    index: int
+    writer: pq.ParquetWriter | None = None
+    rows: int = 0
+    roll: int = 0
+
+
+@dataclass
+class _Options:
+    compression: str
+    compression_level: int | None
+    byte_stream_split: bool
+    float32: bool
+    row_group_size: int | None
+    max_rows_per_file: int | None
+    extra: dict[str, object] = field(default_factory=dict)
+
+    def writer_kwargs(self, schema: pa.Schema) -> dict[str, object]:
+        floats = [n for n in schema.names if pa.types.is_floating(schema.field(n).type)]
+        counters = [n for n in schema.names if n == "point"]  # 0, 1, 2, ...: deltas of 1 cost almost nothing
+        # BYTE_STREAM_SPLIT needs the dictionary off for those columns (pyarrow falls back from a dictionary by
+        # itself when it does not pay, but only after trying)
+        plain = counters + (floats if self.byte_stream_split else [])
+        kwargs: dict[str, object] = {
+            "compression": self.compression,
+            "compression_level": self.compression_level,
+            "use_dictionary": [n for n in schema.names if n not in plain],
+        }
+        encodings = {n: "DELTA_BINARY_PACKED" for n in counters}
+        if self.byte_stream_split:
+            encodings.update({n: "BYTE_STREAM_SPLIT" for n in floats})
+        if encodings:
+            kwargs["column_encoding"] = encodings
+        return kwargs
+
+
+class _DatasetWriter:
+    """Writes the tables of messages from many threads into a staging directory (or file)."""
+
+    def __init__(self, staging: str, options: _Options, single_file: bool, partition_by: Sequence[str]) -> None:
+        self.staging = staging
+        self.options = options
+        self.single_file = single_file
+        self.partition_by = tuple(partition_by)
+        self._lock = threading.Lock()
+        self._local = threading.local()
+        self._slots: list[_Slot] = []
+        self._rows = 0
+        self._messages = 0
+        # single file mode: one writer, fed in file order by the consuming thread
+        self._file_writer: pq.ParquetWriter | None = None
+
+    # -- bookkeeping ------------------------------------------------------------------------------------------
+    def count(self, rows: int) -> None:
+        with self._lock:
+            self._rows += rows
+            self._messages += 1
+
+    @property
+    def rows(self) -> int:
+        return self._rows
+
+    @property
+    def messages(self) -> int:
+        return self._messages
+
+    # -- writing ----------------------------------------------------------------------------------------------
+    def _cast(self, table: pa.Table) -> pa.Table:
+        if not self.options.float32:
+            return table
+        for name in _VALUE_COLUMNS:
+            if name in table.column_names:
+                i = table.schema.get_field_index(name)
+                table = table.set_column(i, name, table.column(name).cast(pa.float32()))
+        return table
+
+    def write(self, table: pa.Table, subdir: str, partition_dir: str | None, message_id: int) -> None:
+        """Write one message's table (called from worker threads)."""
+        table = self._cast(table)
+        kwargs = self.options.writer_kwargs(table.schema)
+        if partition_dir is not None:
+            directory = os.path.join(self.staging, subdir, partition_dir)
+            os.makedirs(directory, exist_ok=True)
+            pq.write_table(
+                table,
+                os.path.join(directory, f"part-{message_id:08d}.parquet"),
+                row_group_size=self.options.row_group_size or max(table.num_rows, 1),
+                **kwargs,  # type: ignore[arg-type]
+            )
+            return
+        slot: _Slot | None = getattr(self._local, "slot", None)
+        if slot is None:
+            with self._lock:
+                slot = _Slot(index=len(self._slots))
+                self._slots.append(slot)
+            self._local.slot = slot
+        limit = self.options.max_rows_per_file
+        if slot.writer is not None and limit is not None and slot.rows >= limit:
+            slot.writer.close()
+            slot.writer = None
+            slot.rows = 0
+            slot.roll += 1
+        if slot.writer is None:
+            directory = os.path.join(self.staging, subdir)
+            os.makedirs(directory, exist_ok=True)
+            name = f"part-{slot.index:03d}-{slot.roll:04d}.parquet"
+            slot.writer = pq.ParquetWriter(os.path.join(directory, name), table.schema, **kwargs)  # type: ignore[arg-type]
+        slot.writer.write_table(table, row_group_size=self.options.row_group_size or max(table.num_rows, 1))
+        slot.rows += table.num_rows
+
+    def write_single(self, table: pa.Table) -> None:
+        table = self._cast(table)
+        if self._file_writer is None:
+            self._file_writer = pq.ParquetWriter(
+                self.staging,
+                table.schema,
+                **self.options.writer_kwargs(table.schema),  # type: ignore[arg-type]
+            )
+        self._file_writer.write_table(table, row_group_size=self.options.row_group_size or max(table.num_rows, 1))
+
+    def close(self) -> None:
+        errors: list[BaseException] = []
+        for slot in self._slots:
+            if slot.writer is not None:
+                try:
+                    slot.writer.close()
+                except BaseException as e:  # noqa: BLE001 - close every writer, then raise the first problem
+                    errors.append(e)
+                slot.writer = None
+        if self._file_writer is not None:
+            try:
+                self._file_writer.close()
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+            self._file_writer = None
+        if errors:
+            raise errors[0]
+
+
+class _Grids:
+    """Assigns a stable id to every distinct grid and writes each grid's coordinates once (normalized layout)."""
+
+    def __init__(self, writer: _DatasetWriter) -> None:
+        self._writer = writer
+        self._lock = threading.Lock()
+        self._by_buffer: dict[tuple[int, int, int], tuple[int, pa.Array, pa.Array]] = {}
+        self._written: set[int] = set()
+        self._points: dict[int, pa.Array] = {}
+
+    @staticmethod
+    def _content_id(lat: pa.Array, lon: pa.Array) -> int:
+        digest = hashlib.blake2b(digest_size=8)
+        digest.update(len(lat).to_bytes(8, "little"))
+        for column in (lat, lon):
+            digest.update(memoryview(column.buffers()[1]))
+        return int.from_bytes(digest.digest(), "little") >> 1
+
+    @staticmethod
+    def _flat(column: pa.ChunkedArray) -> pa.Array:
+        # combine_chunks copies even a single chunk, which would also defeat the buffer address lookup
+        return column.chunk(0) if column.num_chunks == 1 else column.combine_chunks()
+
+    def points(self, n: int) -> pa.Array:
+        with self._lock:
+            points = self._points.get(n)
+            if points is None:
+                if array.array("I").itemsize != 4:  # pragma: no cover
+                    raise RuntimeError("unsupported platform: unsigned int is not 32 bits")
+                points = pa.Array.from_buffers(pa.uint32(), n, [None, pa.py_buffer(array.array("I", range(n)))])
+                self._points[n] = points
+            return points
+
+    def grid_id(self, table: pa.Table) -> int:
+        """The id of the grid of ``table`` (its Latitudes / Longitudes); writes the grid the first time it is seen."""
+        lat = self._flat(table.column("Latitudes"))
+        lon = self._flat(table.column("Longitudes"))
+        n = len(lat)
+        # the geometry of a grid is computed once per reader and shared by its messages, so the buffer address
+        # identifies it for free; a content hash (computed once per distinct buffer) gives the stable id
+        key = (lat.buffers()[1].address, lon.buffers()[1].address, n)
+        with self._lock:
+            known = self._by_buffer.get(key)
+            if known is not None:
+                return known[0]
+            gid = self._content_id(lat, lon)
+            # keep the arrays alive so that the address cannot be reused by another grid
+            self._by_buffer[key] = (gid, lat, lon)
+            while len(self._by_buffer) > _MAX_REMEMBERED_GRIDS:  # bounded even if a reader never shares geometry
+                del self._by_buffer[next(iter(self._by_buffer))]
+            first = gid not in self._written
+            self._written.add(gid)
+        if first:
+            grid = pa.table(
+                {
+                    "grid_id": pa.repeat(pa.scalar(gid, pa.int64()), n),
+                    "point": self.points(n),
+                    "Latitudes": lat,
+                    "Longitudes": lon,
+                }
+            )
+            directory = os.path.join(self._writer.staging, "grid")
+            os.makedirs(directory, exist_ok=True)
+            pq.write_table(
+                grid,
+                os.path.join(directory, f"grid-{gid:016x}.parquet"),
+                row_group_size=max(n, 1),
+                **self._writer.options.writer_kwargs(grid.schema),  # type: ignore[arg-type]
+            )
+        return gid
+
+
+def _partition_dir(message: GribMessage, keys: Sequence[str]) -> str:
+    parts = []
+    for key in keys:
+        value = message.try_get_key(key)
+        if value is None:
+            raise ValueError(f"partition_by key {key!r} was not found in message {message.get_grib_message_id()}")
+        parts.append(f"{quote(key, safe='')}={quote(str(value), safe='')}")
+    return os.path.join(*parts)
+
+
+def _remove(path: str) -> None:
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path, ignore_errors=True)
+    elif os.path.lexists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def to_parquet(
+    reader: GribReader,
+    path: str | os.PathLike[str],
+    *,
+    max_workers: int | None,
+    partition_by: Sequence[str] | None,
+    layout: Literal["long", "normalized"],
+    with_locations: bool | None,
+    single_file: bool,
+    existing: Literal["error", "overwrite"],
+    compression: str,
+    compression_level: int | None,
+    byte_stream_split: bool,
+    float32: bool,
+    row_group_size: int | None,
+    max_rows_per_file: int | None,
+    prefetch: int | None,
+) -> ParquetResult:
+    from ._reader import _ID_FIELDS, _message_table
+
+    if layout not in ("long", "normalized"):
+        raise ValueError(f"layout must be 'long' or 'normalized', not {layout!r}")
+    if existing not in ("error", "overwrite"):
+        raise ValueError(f"existing must be 'error' or 'overwrite', not {existing!r}")
+    keys = list(partition_by or ())
+    if isinstance(partition_by, str):
+        raise TypeError("partition_by must be a sequence of key names, not a single string")
+    if any(not isinstance(k, str) or not k for k in keys):
+        raise ValueError("partition_by must contain non-empty key names")
+    if single_file and (keys or layout == "normalized"):
+        raise ValueError("single_file=True cannot be combined with partition_by or layout='normalized'")
+    if max_rows_per_file is not None and max_rows_per_file < 1:
+        raise ValueError("max_rows_per_file must be at least 1")
+    if row_group_size is not None and row_group_size < 1:
+        raise ValueError("row_group_size must be at least 1")
+    use_locations = reader._locations is not None if with_locations is None else with_locations
+    if layout == "normalized" and use_locations:
+        raise ValueError("layout='normalized' needs the whole grid, so it cannot be combined with locations")
+
+    target = os.path.abspath(os.fspath(path))
+    if os.path.lexists(target) and existing == "error":
+        raise FileExistsError(f"{target} already exists (pass existing='overwrite' to replace it)")
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    staging = os.path.join(parent, f".{os.path.basename(target)}.tmp-{uuid.uuid4().hex[:8]}")
+
+    options = _Options(compression, compression_level, byte_stream_split, float32, row_group_size, max_rows_per_file)
+    writer = _DatasetWriter(staging, options, single_file, keys)
+    grids = _Grids(writer) if layout == "normalized" else None
+    subdir = "values" if layout == "normalized" else ""
+
+    def work(message: GribMessage) -> pa.Table | None:
+        table = _message_table(message, use_locations)
+        partition = _partition_dir(message, keys) if keys else None
+        if single_file:
+            return table  # written by the consumer in file order
+        if grids is not None:
+            gid = grids.grid_id(table)
+            n = table.num_rows
+            i = table.schema.get_field_index("Latitudes")
+            table = table.remove_column(i).remove_column(i)  # Latitudes, Longitudes (adjacent)
+            i = table.schema.get_field_index("Values")
+            table = table.add_column(i, "grid_id", pa.repeat(pa.scalar(gid, pa.int64()), n))
+            table = table.add_column(i + 1, "point", grids.points(n))
+        writer.write(table, subdir, partition, message.get_grib_message_id())
+        writer.count(table.num_rows)
+        return None
+
+    try:
+        for table in reader.map(work, max_workers=max_workers, prefetch=prefetch):
+            if table is not None:
+                writer.write_single(table)
+                writer.count(table.num_rows)
+        writer.close()
+        if single_file and writer.messages == 0:
+            # an empty file with the to_table schema, so that readers still get the columns
+
+            empty = pa.table({name: pa.array([], t) for name, t in _ID_FIELDS.items()})
+            writer.write_single(empty)
+            writer.close()
+        if not single_file and not os.path.isdir(staging):
+            os.makedirs(staging)
+        if layout == "normalized":
+            for sub in ("grid", "values"):
+                os.makedirs(os.path.join(staging, sub), exist_ok=True)
+        _publish(staging, target, existing)
+    except BaseException:
+        try:
+            writer.close()
+        except BaseException:  # noqa: BLE001 - the original exception matters
+            pass
+        _remove(staging)
+        raise
+
+    if single_file:
+        files = [target]
+    else:
+        files = sorted(
+            os.path.join(root, f) for root, _, names in os.walk(target) for f in names if f.endswith(".parquet")
+        )
+    return ParquetResult(path=target, files=files, rows=writer.rows, messages=writer.messages)
+
+
+def _publish(staging: str, target: str, existing: str) -> None:
+    """Move the finished staging output to ``target`` (a rename: all or nothing)."""
+    if not os.path.lexists(target):
+        os.rename(staging, target)
+        return
+    if existing == "error":
+        raise FileExistsError(f"{target} was created while writing (pass existing='overwrite' to replace it)")
+    backup = f"{staging}.old"
+    os.rename(target, backup)
+    try:
+        os.rename(staging, target)
+    except BaseException:
+        os.rename(backup, target)  # put the old data back
+        raise
+    _remove(backup)

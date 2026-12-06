@@ -13,7 +13,7 @@ import os
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from typing import Any, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, Union
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -28,6 +28,9 @@ from ._core import (
 )
 from ._remote import ByteRange, RangeSource, fetch_ranges
 from .index import Where, read_index, select_rows
+
+if TYPE_CHECKING:
+    from ._parquet import ParquetResult
 
 #: Anything that can be read as a table of locations / conversions: a path to a csv, or an Arrow-like object
 #: (pyarrow Table / RecordBatch, polars DataFrame, anything exposing ``__arrow_c_stream__``).
@@ -1047,6 +1050,122 @@ class GribReader:
         if not tables:
             return pa.table({name: pa.array([], type) for name, type in _ID_FIELDS.items()})
         return pa.concat_tables(tables)
+
+    def to_parquet(
+        self: GribReader,
+        path: str | os.PathLike[str],
+        *,
+        max_workers: int | None = None,
+        partition_by: Sequence[str] | None = None,
+        layout: Literal["long", "normalized"] = "long",
+        with_locations: bool | None = None,
+        single_file: bool = False,
+        existing: Literal["error", "overwrite"] = "error",
+        compression: str = "zstd",
+        compression_level: int | None = None,
+        byte_stream_split: bool = False,
+        float32: bool = False,
+        row_group_size: int | None = None,
+        max_rows_per_file: int | None = None,
+        prefetch: int | None = None,
+    ) -> ParquetResult:
+        """
+        Writes every message to a Parquet dataset, decoding *and* writing in parallel.
+
+        A single ``pyarrow.parquet.ParquetWriter`` is serial, so after `map` made decoding fast the Parquet write
+        becomes the bottleneck. Here every worker thread writes its own file(s) (one row group per message), and
+        pyarrow encodes and compresses with the GIL released, so the whole export scales with ``max_workers``.
+        Only about ``prefetch`` messages are in memory at a time.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            The dataset directory (the default) or, with ``single_file=True``, the file to write.
+        max_workers : int, optional
+            Number of threads, see `map`. Defaults to the number of CPUs, at most 32.
+        partition_by : sequence of str, optional
+            GRIB keys (as read by `GribMessage.try_get_key`, e.g. ``["shortName", "typeOfLevel"]``) to partition
+            by, hive style: ``shortName=t/typeOfLevel=surface/part-00000003.parquet``. One file per message.
+            The key columns are also kept inside the files, so that reading the files alone (without hive
+            partitioning) gives the same table as `to_table`. A message without the key raises ``ValueError``.
+        layout : {"long", "normalized"}, default "long"
+            ``"long"`` writes the columns of `to_table`. ``"normalized"`` writes two tables under ``path``:
+            ``grid/`` (``grid_id`` int64, ``point`` uint32, ``Latitudes``, ``Longitudes``), written once per
+            distinct grid, and ``values/`` (the identifying columns of `to_table`, then ``grid_id``, ``point`` and
+            ``Values``). Join them on ``grid_id`` and ``point`` to get the long table. It cannot be combined with
+            locations.
+        with_locations : bool, optional
+            As in `to_table`: write `GribMessage.get_data_with_locations`. Defaults to True if locations were set.
+        single_file : bool, default False
+            Write one Parquet file at ``path``, in file order, instead of a directory. Decoding is still parallel,
+            but there is one writer so the write is not. Not with ``partition_by`` or ``layout="normalized"``.
+        existing : {"error", "overwrite"}, default "error"
+            What to do if ``path`` exists: raise `FileExistsError` or replace it.
+        compression : str, default "zstd"
+            Any Parquet codec of pyarrow: "zstd", "snappy", "lz4", "gzip", "brotli" or "none".
+        compression_level : int, optional
+            The codec's level (pyarrow's default if None).
+        byte_stream_split : bool, default False
+            Encode the floating point columns with BYTE_STREAM_SPLIT instead of the dictionary / plain encoding.
+            This can make noisy float data smaller and faster to compress, but on smooth or repetitive data
+            (regular grids) the dictionary wins: measure on your data.
+        float32 : bool, default False
+            Lossy: write ``Values`` (``value`` with locations) as float32, which halves that column.
+        row_group_size : int, optional
+            Maximum rows per row group. By default every message is one row group.
+        max_rows_per_file : int, optional
+            Start a new file in a thread once it holds this many rows (checked between messages, so a file can
+            exceed it by up to one message). Not used for ``partition_by`` or ``single_file``.
+        prefetch : int, optional
+            Passed to `map`: messages in flight at a time. Defaults to 2 * ``max_workers``.
+
+        Returns
+        -------
+        ParquetResult
+            ``path``, the ``files`` written, the number of ``rows`` and ``messages``.
+
+        Raises
+        ------
+        FileExistsError
+            ``path`` exists and ``existing="error"``.
+        ValueError
+            Invalid options, or a ``partition_by`` key that a message does not have.
+
+        Notes
+        -----
+        The output is written to a temporary sibling of ``path`` (``.<name>.tmp-<id>``) which is renamed to
+        ``path`` only after everything was written, and removed if anything fails. A crashed process (kill, power
+        loss) can leave the temporary directory behind but never a half written ``path``. With
+        ``existing="overwrite"`` the old data is moved aside during the swap and put back if the swap fails.
+
+        The order of rows in a dataset is not deterministic with more than one worker. To get the order of
+        `to_table` sort by ``message_id`` (and, in the normalized layout, ``point``)::
+
+            pq.read_table(path).sort_by("message_id")
+
+        The files of a dataset are readable by ``pyarrow.parquet.read_table`` / ``pyarrow.dataset``, polars
+        (``pl.scan_parquet(path + "/**/*.parquet", hive_partitioning=False)``), duckdb and so on.
+        An empty file produces an empty directory (or, with ``single_file``, an empty table).
+        """
+        from ._parquet import to_parquet
+
+        return to_parquet(
+            self,
+            path,
+            max_workers=max_workers,
+            partition_by=partition_by,
+            layout=layout,
+            with_locations=with_locations,
+            single_file=single_file,
+            existing=existing,
+            compression=compression,
+            compression_level=compression_level,
+            byte_stream_split=byte_stream_split,
+            float32=float32,
+            row_group_size=row_group_size,
+            max_rows_per_file=max_rows_per_file,
+            prefetch=prefetch,
+        )
 
     # camelCase aliases (the pre-snake_case API); the same function objects as the snake_case methods
     def withEnabledStationFiltering(self, enableFiltering: bool) -> GribReader:  # noqa: N802, N803

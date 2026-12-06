@@ -1,0 +1,25 @@
+{
+ "libeccodes": [
+  "/private/tmp/claude-501/s/675931602094/scratchpad/eccodes-prefix-threads/lib/libeccodes.dylib",
+  "/private/tmp/claude-501/s/675931602094/scratchpad/eccodes-prefix-threads/lib/libeccodes_memfs.dylib"
+ ],
+ "api_version": "2.41.0",
+ "message_bytes": 863038,
+ "heartbeat_iterations_per_s": {
+  "idle": 35636287.01908617,
+  "during_codes_get_values": 36425243.63677195
+ },
+ "heartbeat_ratio": 1.0221391363601722,
+ "decode_64x_wall_s_by_threads": {
+  "1": 0.4018725419882685,
+  "2": 0.20546429097885266,
+  "4": 0.10838074999628589,
+  "8": 0.06806454199249856
+ },
+ "speedup": {
+  "1": 1.0,
+  "2": 1.9559240200509151,
+  "4": 3.7079697455686578,
+  "8": 5.904286288043474
+ }
+}

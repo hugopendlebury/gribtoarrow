@@ -233,7 +233,7 @@ concurrently. The values are bit-identical after casting to float32 (cfgrib's de
 (2–5 Mbit/s), where the download dominates and runs of the same configuration varied 2–4x; for 12 HRRR messages the ranges of the two
 tools overlapped, and in one repetition on a faster link Herbie was ahead (10.9 s vs 12.6 s). Most of the gap on small requests is
 Herbie's fixed per-file overhead (about 1 s), so read it as a direction and not as a constant: see
-[Remote subsetting: from_url vs Herbie](benchmarks/RESULTS.md#remote-subsetting-from_url-vs-herbie).
+[Remote subsetting: from_url vs Herbie](https://github.com/hugopendlebury/gribtoarrow/blob/main/benchmarks/RESULTS.md#remote-subsetting-from_url-vs-herbie).
 
 ### Export a whole file to Parquet with low memory use
 
@@ -305,6 +305,100 @@ The locations runs scale less because the first message of each grid has to buil
 for GFS) before the others can reuse it. That part is sequential, the rest scales. `get_data` also got faster even without threads
 (HRRR 11.4 s to 1.6 s): the coordinates of a grid are computed once and shared by every message with that grid.
 
+#### Compared with eccodes-python and xarray in parallel
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_scaling_dark.png">
+  <img alt="HRRR full decode to Parquet by number of workers: gribtoarrow writing a file per worker falls from 10.6 s to 2.7 s, a single Parquet file stays at about 9 s, xarray + cfgrib + Dask stays between 26 and 35 s" src="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_scaling.png">
+</picture>
+
+Every tool was run at 1, 2, 4 and 8 workers, writing to Parquet: a full decode of each file, and 100,000 nearest-point
+locations. The best time each tool reached is shown (wall seconds / peak memory summed over all processes).
+gribtoarrow's best is `map` with each worker writing its own Parquet file, which is what `to_parquet` does.
+
+| file | scenario | gribtoarrow, 8 threads | eccodes-python, best | xarray + cfgrib (+ Dask), best | gribtoarrow vs xarray |
+|---|---|---|---|---|---|
+| GFS 0.25° | full decode (52 M rows) | **2.3 s** / 1.0 GB | 2.9 s ¹ / 2.9 GB | 4.1 s / 1.3 GB (Dask threads) | 1.8x faster |
+| HRRR | full decode (50 M rows) | **2.7 s** / 1.7 GB | 4.0 s ¹ / 4.1 GB | 25.7 s / 3.4 GB (Dask threads) | 9.5x faster |
+| multi-grid | full decode (28 M rows) | **1.5 s** / 0.3 GB | 2.3 s ¹ / 1.3 GB | 25.2 s / 0.4 GB (Dask threads) | 17x faster |
+| regular + Lambert mixed | full decode (51 M rows) | **2.3 s** / 1.7 GB | 3.7 s ¹ / 3.2 GB | 120 s / 7.0 GB (no Dask gain) | 52x faster |
+| GFS 0.25° | 100,000 locations | **2.5 s** / 0.6 GB | ² | 10.1 s / 0.4 GB (Dask threads) | 4.0x faster |
+| HRRR | 100,000 locations | **2.5 s** / 0.8 GB | ² | 44.8 s / 1.7 GB (sequential) | 18x faster |
+| multi-grid | 100,000 locations | **2.5 s** / 0.6 GB | ² | 35.9 s / 0.4 GB (Dask threads) | 14x faster |
+| regular + Lambert mixed | 100,000 locations | **1.3 s** / 0.7 GB | ² | 112 s / 7.8 GB (sequential) | 87x faster |
+
+¹ An 8-process pool where each process writes its own file, not counting the time to merge them. Merging into one file costs
+another 4–8.5 s, so end to end it is about as fast as a plain loop.
+² eccodes' own nearest search is too slow at 100,000 locations (hours) to parallelise usefully; see the full report.
+
+What limits each tool:
+- **One Parquet writer is serial.** It caps every tool near the time of writing the file sequentially (about 5–9 s here),
+  however many workers decode: about 1.0–1.5x.
+  The gain comes from each worker writing its own file (`to_parquet`, see [Write Parquet in parallel](#write-parquet-in-parallel)).
+- **eccodes-python** releases the GIL and has no lock of its own. Raw decoding scales on threads (5.9x at 8 threads with a
+  thread-enabled libeccodes), and a process pool reaches 3.2–3.8x. Every process holds its own copy of the data, though, and one
+  output file needs a merge afterwards.
+- **xarray + cfgrib** serialises all eccodes access through one global lock (`ECCODES_LOCK` in `cfgrib/xarray_plugin.py`), so
+  Dask threads gain little (1.0–2.9x at 8). Dask processes avoid the lock but need 2–7 GB and were not faster here. The cfgrib
+  open (1.7 s on GFS, 19–24 s on HRRR, 21 s on the multi-grid file, 110 s on the mixed file) happens before any parallel work
+  and isn't reduced by it.
+
+All 184 parallel outputs were bit-identical to the same tool's sequential output. The details, including the per-worker tables, are in
+[benchmarks/RESULTS.md](https://github.com/hugopendlebury/gribtoarrow/blob/main/benchmarks/RESULTS.md#parallel-decoding-1-8-workers).
+
+### Write Parquet in parallel
+
+One `pq.ParquetWriter` is serial, so once decoding is parallel the Parquet write becomes the bottleneck (on a 26-message HRRR subset, 7.8 s of a
+10.3 s sequential run). `GribReader.to_parquet` decodes **and** writes in the worker threads: every thread appends row groups
+(one per message) to its own file, and pyarrow encodes and compresses with the GIL released.
+
+```python
+from gribtoarrow import GribReader
+
+result = GribReader("hrrr.t00z.wrfsfcf00.grib2").to_parquet("hrrr_parquet/", max_workers=8)
+print(result.rows, result.messages, result.files)
+
+# hive partitions (one file per message), e.g. to prune by variable when reading
+GribReader("gfs.grib2").to_parquet("gfs/", partition_by=["shortName", "typeOfLevel"])
+
+# one file instead of a directory: decoding is parallel, the write is not
+GribReader("gfs.grib2").to_parquet("gfs.parquet", single_file=True)
+
+# read it back, in file order
+import pyarrow.parquet as pq
+table = pq.read_table("hrrr_parquet/", partitioning=None).sort_by("message_id")
+```
+
+- The columns and types are those of `to_table()`, so `pq.read_table(dir)`, `pl.scan_parquet(dir + "/**/*.parquet")` and duckdb
+  read the same rows. With more than one worker the row order is not deterministic: sort by `message_id`.
+  With `partition_by` the key columns are also kept inside the files, so read with `partitioning=None` /
+  `hive_partitioning=False` (or let hive partitioning add them again under another type).
+- `with_locations`, conversions, `from_bytes` and `from_url` readers all work, as in `to_table`.
+- `layout="normalized"` writes the coordinates once per grid (`grid/`: `grid_id`, `point`, `Latitudes`, `Longitudes`) and
+  a `values/` table with `grid_id`, `point` (uint32) and `Values`; join on `grid_id` and `point` to get the long table.
+- Options: `compression` / `compression_level`, `byte_stream_split` (float encoding), `float32` (lossy, halves `Values`),
+  `row_group_size`, `max_rows_per_file`, `prefetch`. Memory stays bounded: about `2 x max_workers` messages are in flight.
+- If `path` exists it raises `FileExistsError` unless `existing="overwrite"`. The output is written to a hidden temporary sibling
+  and renamed to `path` only when everything succeeded, so a failure never leaves a half written dataset that looks complete
+  (a hard kill can leave the `.name.tmp-*` directory behind).
+
+Measured on a 10 core M2 Pro, whole files, wall time (median of 3), the output being the `to_table` columns. "Before" is the loop
+above: one `ParquetWriter`, zstd 3, decode in the same thread.
+
+| File | Before | `single_file=True` at 8 | `to_parquet` 1 | 2 | 4 | 8 | Speedup at 8 | Normalized at 8 |
+|---|---|---|---|---|---|---|---|---|
+| HRRR, 170 messages, 324 M rows (5.0 GB) | 33.5 s | 26.3 s | 32.9 s | 16.7 s | 8.9 s | 5.5 s | 6.1x | 4.6 s (233 MB) |
+| GFS subset (251 MB) | 15.7 s | 11.7 s | 15.0 s | 8.0 s | 4.1 s | 2.6 s | 6.1x | 2.5 s (250 MB) |
+| Multi-grid, 714 messages, 27.8 M rows (56 MB) | 3.4 s | 2.7 s | 3.3 s | 1.8 s | 1.0 s | 0.7 s | 4.7x | 0.75 s (54 MB) |
+| Mixed types, 52 messages, 50.6 M rows (785 MB) | 5.6 s | 4.4 s | 5.4 s | 2.9 s | 1.7 s | 1.2 s | 4.8x | 1.1 s (79 MB) |
+
+- One file cannot be written in parallel: `single_file=True` plateaus at the time of the write (HRRR 26 s at 1 to 8 workers).
+  A file per worker does scale. Peak memory grows with the workers (HRRR: 0.4 GB before, 1.6 GB at 8 workers); `prefetch` limits it.
+- The normalized layout writes the coordinates once: HRRR shrinks from 5.0 GB to 233 MB and mixed types from 785 to 79 MB.
+  On files whose coordinates already compress well (GFS, multi-grid) it is no smaller.
+- `byte_stream_split` is off by default: it made HRRR 29 % smaller but GFS 2.5x and multi-grid 2x larger. lz4 / snappy were about
+  10 % faster and 6-20 % larger than zstd; `float32` saved nothing on these files. See `benchmarks/RESULTS.md`.
+
 ## Benchmarks
 
 gribtoarrow was compared with eccodes-python (the official ECMWF bindings) and xarray + cfgrib on high resolution NOAA data:
@@ -324,7 +418,18 @@ Setup:
 - Times are for the whole process, including writing Parquet.
 
 The full report, with methodology, equivalence checks and the issues found, is in
-[benchmarks/RESULTS.md](benchmarks/RESULTS.md).
+[benchmarks/RESULTS.md](https://github.com/hugopendlebury/gribtoarrow/blob/main/benchmarks/RESULTS.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_speedup_dark.png">
+  <img alt="How many times faster gribtoarrow is than xarray + cfgrib: opening and reading metadata 3.2x to 227x, full decode to Parquet 1.8x to 53x, 100,000 locations to Parquet 4x to 87x, on GFS, HRRR, a multi-grid file and a mixed regular + Lambert file" src="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_speedup.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_memory_dark.png">
+  <img alt="Peak memory in one process: gribtoarrow 178 to 633 MB against 238 MB to 5.3 GB for xarray + cfgrib" src="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/benchmarks/results/readme_memory.png">
+</picture>
+
 
 ### Nearest grid point for N locations, all messages, to Parquet (seconds / peak memory)
 
@@ -372,6 +477,53 @@ The benchmarks also found that cfgrib silently drops messages that share the sam
 
 `sel(method="nearest")` also picks the wrong point near longitude 0 on 0..360 grids. gribtoarrow returns exactly one result for
 each message in the file.
+
+### xarray `chunks=`: what it does and doesn't do
+
+xarray + cfgrib opens GRIB lazily, and `chunks=` turns the arrays into Dask arrays. It's often used to keep memory down. What
+it does, measured on the same files (single runs; all outputs bit-identical to xarray without chunks):
+
+| `chunks=` | What a chunk is | Effect |
+|---|---|---|
+| none (default) | no Dask; arrays load lazily, one `.load()` at a time | A loop over messages already streams: GFS full decode peaks at 510 MB. A `.sel(...).load()` over a whole variable loads all of it: 1.2 GB for 100,000 points on GFS. |
+| one message per chunk, e.g. `{"step": 1, "isobaricInhPa": 1}` (non-spatial dims 1, lat/lon whole) | one GRIB message | **The useful form.** About 2 ms of overhead per chunk. Points on GFS drop from 1.2 GB to **416 MB** (multi-grid: 764 → 354 MB) at the same or slightly better speed. No change for a streaming decode loop (523 MB). |
+| `{}` | cfgrib has no preferred chunks, so **one chunk per whole variable** | Each message read decodes the whole variable again: GFS full decode **25.1 s instead of 11.5 s**, +300 MB. It failed on the mixed file. |
+| `1` | size 1 in **every** dimension, lat/lon included: one chunk per grid point per message | 155 million chunks for GFS and 301 million for HRRR. Building and running that graph extrapolates to about 20 days. Never use this form. |
+
+The trade-offs:
+- **Memory only drops if the computation streams.** That means a loop over messages, `delayed` per message, `map_blocks`, or
+  writing per partition. `ds.to_dataframe()` on a chunked dataset still materialises everything: 4.6 GB on GFS, 4.4 GB on HRRR.
+- **Chunks are what let Dask run in parallel, but cfgrib's global eccodes lock means reads still happen one at a time.**
+  Threads gave 3–9 % on points and nothing on the decode loop. Dask processes avoid the lock, but they pickle chunks between
+  processes and each holds its own copy. With 4 processes, GFS decode was slower (17.4 s vs 11.6 s) and bigger (1.2 vs 0.5 GB).
+- **Nothing reduces the cost of opening.** The cfgrib index and hypercube building takes 1.7 s on GFS, 19–24 s on HRRR and
+  110–124 s with 6.6–8.5 GB on the mixed file, whatever the chunks. On HRRR it builds 121 datasets with 242 two-dimensional
+  coordinate arrays and then merges them.
+
+gribtoarrow doesn't need any of this:
+- A reader opens in about 0.1 s and builds no index.
+- A loop holds one message at a time; `map` holds at most `prefetch` messages (2 × workers by default).
+- Decoding runs in parallel without a global lock.
+
+## Why gribtoarrow
+
+- **Fast to open and fast on locations.** There is no index or hypercube build, nearest-point lookups are cached per grid, and
+  there is an exact k-d tree for Lambert and other projected grids. That makes it 1.6–87x faster than xarray + cfgrib on the
+  benchmarks, and up to 95–270x faster than an eccodes-python loop at many locations.
+- **Parallel without a lock.** `map`, `to_table` and `to_parquet` decode and write on threads in one process. On 8 cores, `to_parquet` writes whole files 4.7–6.1x faster than a
+  sequential loop with one writer, and locations run 1.7–4.5x faster, with the per-grid caches shared between threads and no data copied between processes.
+- **Low, bounded memory.** Messages stream; peak memory is the decoded field times the messages in flight. It used 3–16x less
+  memory than xarray at 100,000 locations. At 8 workers it used 0.3–1.7 GB, against 2–7 GB for xarray with Dask processes
+  and 7–8.5 GB for xarray on the mixed file.
+- **One row per grid point (or location), per message.** Nothing is merged, dropped or invented. cfgrib silently dropped 5–15
+  messages per file and invented 15 all-NaN ones on the mixed file.
+- **Correct nearest points.** No 0/360 seam errors. Results match eccodes and a brute-force search, and values are bit-identical
+  to eccodes.
+- **Arrow native.** It hands data zero-copy to polars, duckdb and pyarrow, and writes Parquet directly.
+- **Remote subsets.** `from_url` downloads only the messages you select, using the `.idx` / `.index` files.
+
+Use xarray instead when you want labelled n-dimensional arrays: arithmetic across dimensions, resampling, aligning datasets,
+writing Zarr or NetCDF, or a whole archive opened as one lazy dataset (with Kerchunk/VirtualiZarr).
 
 ## How it works
 
@@ -485,6 +637,8 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel. Pushing a `v*` tag
   pool (up to 5x faster on 8 cores), and messages of one reader can now be used from several threads. The reader's old "one reader per
   thread" rule is gone. The bundled eccodes is built with `ENABLE_ECCODES_THREADS`, and the coordinates of a grid are computed once
   and shared by all messages with that grid, which also speeds up `get_data()` in a plain loop.
+- **Parquet export:** `GribReader.to_parquet` decodes and writes in parallel (a Parquet file per worker thread, optional hive
+  partitions, an optional normalized layout, atomic output), see "Write Parquet in parallel".
 - **Memory and remote reads:** `GribReader.from_bytes` reads GRIB from memory, and `GribReader.from_url` / `from_ranges` download only
   the messages you select through a wgrib2 `.idx` or ECMWF `.index` file (`gribtoarrow.read_index`).
 - **CI:** GitHub Actions runs the tests on Linux and macOS, builds every wheel and publishes on tags.

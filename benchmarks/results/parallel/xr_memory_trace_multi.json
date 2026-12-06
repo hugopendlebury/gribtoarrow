@@ -1,0 +1,118 @@
+{
+ "dataset": "multi",
+ "rss_start_mb": 111.1875,
+ "fileindex": {
+  "wall_s": 1.2009360000083689,
+  "rss_mb": 127.375,
+  "paramIds": 9,
+  "messages": null
+ },
+ "variable_datasets": {
+  "wall_s": 68.73454637499526,
+  "rss_mb": 169.5,
+  "n": 37
+ },
+ "open_datasets_total_second_pass": {
+  "wall_s": 69.08676204198855,
+  "rss_mb": 173.578125,
+  "n": 19
+ },
+ "hypercubes": {
+  "datasets": 19,
+  "variables": 37,
+  "slices": 699,
+  "coords_2d_latlon_arrays": 0,
+  "coords_2d_latlon_MB": 0.0,
+  "nan_only_or_invented_slices_estimate": null,
+  "slices_minus_file_messages": -15
+ },
+ "file_messages": 714,
+ "loaded_nbytes_in_dataset_vars_MB": 0.0,
+ "rss_after_all_mb": 175.140625,
+ "tracemalloc": {
+  "current_mb": 3.7886762619018555,
+  "peak_mb": 3.8006343841552734
+ },
+ "top_sites": [
+  {
+   "mb": 0.36529541015625,
+   "count": 3780,
+   "where": [
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:88",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:88",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:80",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:39"
+   ]
+  },
+  {
+   "mb": 0.2026519775390625,
+   "count": 2097,
+   "where": [
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/probe_xarray_memory.py:92",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/probe_xarray_memory.py:49",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/dataset.py:807",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/messages.py:533"
+   ]
+  },
+  {
+   "mb": 0.18970489501953125,
+   "count": 494,
+   "where": [
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/xarray/backends/api.py:698",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_plugin.py:144",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/xarray/core/dataset.py:437",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/xarray/structure/merge.py:1252"
+   ]
+  },
+  {
+   "mb": 0.17682647705078125,
+   "count": 1555,
+   "where": [
+    "<frozen importlib._bootstrap>:1360",
+    "<frozen importlib._bootstrap>:1331",
+    "<frozen importlib._bootstrap>:935",
+    "<frozen importlib._bootstrap_external>:995"
+   ]
+  },
+  {
+   "mb": 0.176239013671875,
+   "count": 3404,
+   "where": [
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:39",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/xarray/backends/api.py:698",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_plugin.py:113",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_plugin.py:41"
+   ]
+  },
+  {
+   "mb": 0.12176513671875,
+   "count": 1310,
+   "where": [
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:107",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:88",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:88",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:80"
+   ]
+  },
+  {
+   "mb": 0.08355140686035156,
+   "count": 697,
+   "where": [
+    "<frozen importlib._bootstrap>:1360",
+    "<frozen importlib._bootstrap>:1331",
+    "<frozen importlib._bootstrap>:935",
+    "<frozen importlib._bootstrap_external>:995"
+   ]
+  },
+  {
+   "mb": 0.07718658447265625,
+   "count": 1301,
+   "where": [
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:107",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:88",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:88",
+    "/Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-aeb02a94d4b492490/benchmarks/.venv/lib/python3.12/site-packages/cfgrib/xarray_store.py:80"
+   ]
+  }
+ ]
+}
