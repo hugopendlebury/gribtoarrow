@@ -417,8 +417,8 @@ def test_arco_era5_partial_equals_whole_chunk_and_downloads_far_less():
     when = [datetime.datetime(2020, 1, 1, 0), datetime.datetime(2020, 1, 1, 1)]
 
     def run(threshold):
-        # sel() narrows the 1.3 million hours x 37 levels by coordinate before any field is enumerated
-        reader = ZarrReader(ARCO, variables="temperature", partial_threshold=threshold).sel(time=when, level=[500, 850])
+        # where() is pushed down to the coordinates: the 1.3 million hours x 37 levels are not enumerated
+        reader = ZarrReader(ARCO, variables="temperature", partial_threshold=threshold).where(valid_time=when, level=[500, 850])
         reader.store.stats.reset()
         started = time.perf_counter()
         table = reader.extract_points(points)

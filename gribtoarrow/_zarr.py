@@ -42,6 +42,7 @@ from ._reader import (
     _ID_FIELDS,
     TableLike,
     _BaseReader,
+    _predicate,
     _repeat,
     _repeat_string,
     _to_table,
@@ -53,6 +54,7 @@ from ._zarr_partial import (
     _Planner,
     cell_geometry,
 )
+from ._zarr_where import PUSHABLE, Constraint, SortedViews, push
 
 __all__ = ["ZarrField", "ZarrReader"]
 
@@ -1037,6 +1039,9 @@ class ZarrReader(_BaseReader[ZarrField]):
         self._dim_filters: dict[str, Any] = {}
         self._iterator: Iterator[ZarrField] | None = None
         self._coord_cache: dict[str, pa.Array] = {}
+        self._decoded: dict[str, _Coord] = {}
+        self._pushed: list[dict[_Var, bool | list[Constraint] | None]] = []
+        self._views = SortedViews()
         self._coord_lock = threading.RLock()
         self._grids: dict[Any, _Grid] = {}
         self._location_lock = threading.RLock()
@@ -1150,6 +1155,14 @@ class ZarrReader(_BaseReader[ZarrField]):
             return found
 
     def _decode_coord(self, array: _Array, dim: str, size: int) -> _Coord:
+        """The decoded coordinate (CF times vectorised with pyarrow), computed once per array."""
+        with self._coord_lock:
+            found = self._decoded.get(array.path)
+            if found is None or found.size != size:
+                found = self._decoded[array.path] = self._decode_coord_uncached(array, size)
+            return found
+
+    def _decode_coord_uncached(self, array: _Array, size: int) -> _Coord:
         values = self._read(array)
         since = _since_units(array.attrs)
         if since is not None:
@@ -1366,19 +1379,130 @@ class ZarrReader(_BaseReader[ZarrField]):
         self._dim_filters.update(selection)
         return self
 
-    def _allowed(self, var: _Var, pos: int) -> list[int]:
-        dim = var.array.dims[pos]
-        wanted = self._dim_filters.get(dim, _ALL)
-        if wanted is _ALL:
-            return list(range(var.array.shape[pos]))
-        mask = _wanted_mask(var.coords[pos], wanted)
-        return pc.indices_nonzero(mask).to_pylist()
+    #: set to False to filter every field with its Python predicate instead of pushing `where` to the coordinates
+    _pushdown = True
+
+    def where(self, **selection: Any) -> ZarrReader:
+        """
+        Restricts the reader to the fields matching every given condition, **before their values are decoded**.
+
+        The conditions are those of `GribReader.where`. Those on ``variable``, ``valid_time``, ``reference_time``,
+        ``step``, ``level``, ``level_type`` and ``member`` are applied to the coordinates (binary search of a sorted
+        coordinate, else a vectorised mask), so only the indexes which pass are enumerated, whatever the size of the
+        store: ``where(valid_time=slice(a, b), level=500)`` on 1.3 million hours x 37 levels walks a few fields. Other
+        keys are tested per field. ``sel`` and ``where`` can be combined; all the conditions must hold.
+        """
+        for name, wanted in selection.items():
+            predicate = _predicate(self, name, wanted)
+            if not self._pushdown or name not in PUSHABLE:
+                self._predicates.append(predicate)
+                continue
+            plan = {var: push(var, name, wanted, self._views) for var in self._vars}
+            self._pushed.append(plan)
+            unhandled = {var for var, found in plan.items() if found is None}
+            if unhandled:  # the variables for which the condition cannot be pushed down keep the per field test
+                self._predicates.append(lambda field, p=predicate, u=unhandled: field._var not in u or p(field))
+        return self
+
+    def _constraints(self, var: _Var) -> list[Constraint] | None:
+        """The constraints of ``where`` and ``sel`` on a variable, or None if no field of it can pass."""
+        found: list[Constraint] = []
+        for plan in self._pushed:
+            verdict = plan.get(var)
+            if verdict is False:
+                return None
+            if isinstance(verdict, list):
+                found.extend(verdict)
+        for p in var.others:
+            wanted = self._dim_filters.get(var.array.dims[p], _ALL)
+            if wanted is not _ALL:
+                found.append(Constraint((p,), 0, var.array.shape[p], _wanted_mask(var.coords[p], wanted)))
+        return found
+
+    def _groups(self, var: _Var) -> list[tuple[list[int], Sequence[int]]] | None:
+        """``[(sizes of the dimensions of a group, allowed flat indexes)]`` of a variable; None if no field passes."""
+        constraints = self._constraints(var)
+        if constraints is None:
+            return None
+        others = var.others
+        shape = [var.array.shape[p] for p in others]
+        # dimensions tied together by a constraint over several of them form one group
+        spans = sorted(
+            (others.index(c.positions[0]), others.index(c.positions[-1])) for c in constraints if len(c.positions) > 1
+        )
+        runs: list[list[int]] = []
+        i = 0
+        while i < len(others):
+            end = i
+            for first, last in spans:
+                if first <= end:
+                    end = max(end, last)
+            runs.append(list(range(i, end + 1)))
+            i = end + 1
+        out: list[tuple[list[int], Sequence[int]]] = []
+        for run in runs:
+            sizes = [shape[i] for i in run]
+            total = math.prod(sizes)
+            lo, hi = 0, total
+            masks: list[pa.Array] = []
+            for c in constraints:
+                inside = [others.index(p) for p in c.positions]
+                if inside[0] not in run:
+                    continue
+                if len(inside) == len(run):
+                    lo, hi = max(lo, c.lo), min(hi, c.hi)
+                    if c.mask is not None:
+                        masks.append(c.mask)
+                    continue
+                size = math.prod(shape[i] for i in inside)  # a part of the group: spread over the whole of it
+                base = c.mask if c.mask is not None else pa.repeat(pa.scalar(True), size)
+                axis = _arange(size)
+                base = pc.and_(base, pc.and_(pc.greater_equal(axis, c.lo), pc.less(axis, c.hi)))
+                inner = math.prod(shape[i] for i in run if i > inside[-1])
+                q = pc.divide(_arange(total), inner)
+                masks.append(pc.take(base, pc.subtract(q, pc.multiply(pc.divide(q, size), size))))
+            if hi <= lo:
+                return None
+            allowed: Sequence[int] = range(lo, hi)
+            if masks:
+                mask = masks[0]
+                for other in masks[1:]:
+                    mask = pc.and_(mask, other)
+                found = pc.indices_nonzero(mask.slice(lo, hi - lo)).cast(pa.int64())
+                allowed = pc.add(found, lo).to_pylist()
+                if not allowed:
+                    return None
+            out.append((sizes, allowed))
+        return out
 
     def _enumerate(self) -> Iterator[ZarrField]:
         for var in self._vars:
-            allowed = [self._allowed(var, p) for p in var.others]
-            for index in itertools.product(*allowed):
-                yield ZarrField(self, var, index)
+            groups = self._groups(var)
+            if groups is None:
+                continue
+            if not groups:
+                yield ZarrField(self, var, ())
+                continue
+            yield from self._walk(var, groups, 0, ())
+
+    def _walk(
+        self, var: _Var, groups: list[tuple[list[int], Sequence[int]]], k: int, prefix: tuple[int, ...]
+    ) -> Iterator[ZarrField]:
+        sizes, allowed = groups[k]
+        last = k == len(groups) - 1
+        for flat in allowed:
+            if len(sizes) == 1:
+                part: tuple[int, ...] = (flat,)
+            else:
+                digits = []
+                for size in reversed(sizes):
+                    flat, digit = divmod(flat, size)
+                    digits.append(digit)
+                part = tuple(reversed(digits))
+            if last:
+                yield ZarrField(self, var, prefix + part)
+            else:
+                yield from self._walk(var, groups, k + 1, prefix + part)
 
     # ---- hooks of _BaseReader --------------------------------------------------------------------------------------
 
@@ -1495,6 +1619,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         clone._located_cache = {}
         clone._iterator = None
         clone._dim_filters = dict(self._dim_filters)
+        clone._pushed = list(self._pushed)
         if variables is not None:
             names = [variables] if isinstance(variables, str) else list(variables)
             missing = [n for n in names if not any(n in v.aliases for v in self._vars)]
