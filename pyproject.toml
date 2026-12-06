@@ -57,7 +57,9 @@ before-all = "bash scripts/build_eccodes.sh $HOME/eccodes-prefix"
 environment = { MACOSX_DEPLOYMENT_TARGET = "12.0", CMAKE_PREFIX_PATH = "$HOME/eccodes-prefix", ECCODES_ROOT = "$HOME/eccodes-prefix" }
 # pyarrow is installed in the build venv only so delocate can resolve (and then exclude) the libarrow* dependencies.
 before-build = "pip install pyarrow==20.0.0"
-repair-wheel-command = "DYLD_LIBRARY_PATH=$HOME/eccodes-prefix/lib:$(python -c 'import pyarrow; print(pyarrow.get_library_dirs()[0])') delocate-wheel --require-archs {delocate_archs} --exclude libarrow -w {dest_dir} -v {wheel}"
+# pyarrow's dir goes on DYLD_FALLBACK_LIBRARY_PATH, not DYLD_LIBRARY_PATH: it contains
+# _csv.cpython-*.so etc., which would shadow the stdlib modules of the same leaf name.
+repair-wheel-command = "DYLD_LIBRARY_PATH=$HOME/eccodes-prefix/lib DYLD_FALLBACK_LIBRARY_PATH=$(python -c 'import pyarrow; print(pyarrow.get_library_dirs()[0])') delocate-wheel --require-archs {delocate_archs} --exclude libarrow -w {dest_dir} -v {wheel}"
 
 [tool.ruff]
 # Ruff's built-in excludes (.venv, build, dist, .git, ...) still apply;
