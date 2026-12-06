@@ -162,3 +162,10 @@ const std::vector<double>& GribReader::locationLongitudes() const {
 std::string GribReader::getFilePath() {
     return filepath;
 }
+
+std::vector<double>& GribReader::scratchValues(size_t size) {
+    if (scratch.size() < size) {
+        scratch.resize(size);
+    }
+    return scratch;
+}

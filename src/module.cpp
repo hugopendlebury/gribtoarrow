@@ -146,6 +146,13 @@ NB_MODULE(_core, m)
                 return streamCapsule(d);
             }, "requested_schema"_a = nb::none());
 
+    // Test hooks: 0 = auto, 1 = codes_get_double_elements, 2 = full decode and gather
+    m.def("_setValueExtractionMode", [](int mode) {
+            setValueExtractionMode(mode == 1 ? ValueExtractionMode::Elements
+                                   : mode == 2 ? ValueExtractionMode::FullDecode : ValueExtractionMode::Auto);
+        }, "mode"_a);
+    m.def("_setNearestRepack", &setNearestRepackEnabled, "enabled"_a);
+
     nb::class_<GribReader>(m, "GribReader")
         .def("__init__", [](GribReader* self, const std::string& path) {
                 new (self) GribReader(path);

@@ -52,6 +52,9 @@ public:
 
     std::string getFilePath();
 
+    // Reusable buffer for decoding the values of a whole message, at least `size` doubles
+    std::vector<double>& scratchValues(size_t size);
+
     private:
         std::unique_ptr<GribMessage> readMessage(bool failIfNoMessage);
 
@@ -67,4 +70,5 @@ public:
         std::vector<double> locationLats;
         std::vector<double> locationLons;
         std::unordered_map<GridArea, std::unique_ptr<GribLocationData>> location_cache;
+        std::vector<double> scratch;
 };

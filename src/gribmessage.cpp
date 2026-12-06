@@ -1,5 +1,7 @@
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -390,6 +392,34 @@ namespace {
                                           getStringParameterOrDefault("gridType", ""));
     }
 
+    namespace {
+        std::atomic<ValueExtractionMode> valueExtractionMode{ValueExtractionMode::Auto};
+        std::atomic<bool> nearestRepackEnabled{true};
+    }
+
+    void setValueExtractionMode(ValueExtractionMode mode) { valueExtractionMode.store(mode); }
+    void setNearestRepackEnabled(bool enabled) { nearestRepackEnabled.store(enabled); }
+
+    std::unique_ptr<codes_handle, CodesHandleDeleter> GribMessage::makeNearestSearchHandle() {
+        if (!nearestRepackEnabled.load()) {
+            return nullptr;
+        }
+        const auto packing = getStringParameterOrDefault("packingType", "");
+        if (packing.empty() || packing == "grid_simple" || packing == "grid_ieee") {
+            return nullptr;
+        }
+        std::unique_ptr<codes_handle, CodesHandleDeleter> copy(codes_handle_clone(h.get()));
+        if (!copy) {
+            return nullptr;
+        }
+        size_t length = std::strlen("grid_simple");
+        if (codes_set_string(copy.get(), "packingType", "grid_simple", &length) != 0) {
+            // not every message can be repacked, search the original
+            return nullptr;
+        }
+        return copy;
+    }
+
     GribLocationData* GribMessage::getLocationData(const GridArea& gridArea) {
 
         if (auto cached = _reader->getLocationDataFromCache(gridArea)) {
@@ -417,8 +447,11 @@ namespace {
         auto indexes = allocateVector<int>(numberOfPoints, "indexes");
 
         if (numberOfPoints > 0) {
+            // eccodes decodes the whole field for every point it searches for when the message is not simple
+            // packed (about 5 ms per point for GFS), so search a cheaply decodable copy where possible
+            auto searchHandle = makeNearestSearchHandle();
             // is_lsm = 0 -> plain nearest neighbour (1 would treat this message as a land sea mask)
-            auto err = codes_grib_nearest_find_multiple(h.get(), 0, inlats.data(), inlons.data(),
+            auto err = codes_grib_nearest_find_multiple(searchHandle ? searchHandle.get() : h.get(), 0, inlats.data(), inlons.data(),
                                     numberOfPoints, outlats->data(), outlons->data(), outvalues.data(),
                                     distances->data(), indexes.data());
             if (err != 0) {
@@ -454,11 +487,38 @@ namespace {
         auto values = allocateShared<double>(numberOfPoints, "values");
 
         if (numberOfPoints > 0) {
-            auto ret_code = codes_get_double_elements(h.get(), "values", location_data->indexes.data(),
-                                                      numberOfPoints, values->data());
+            // Element access on complex / ccsds packed messages decodes the whole field anyway, and for simple
+            // packing it is 3 - 15 times slower than a full decode once there are many points. Full decode into a
+            // reused buffer followed by a gather is never meaningfully slower, so it is the default.
+            const bool useElements = valueExtractionMode.load() == ValueExtractionMode::Elements;
+            int ret_code = 0;
+            const char* what = "codes_get_double_elements";
+            if (useElements) {
+                ret_code = codes_get_double_elements(h.get(), "values", location_data->indexes.data(),
+                                                     numberOfPoints, values->data());
+            } else {
+                what = "codes_get_double_array";
+                size_t size = 0;
+                ret_code = codes_get_size(h.get(), "values", &size);
+                if (ret_code == 0) {
+                    auto& scratch = _reader->scratchValues(size);
+                    ret_code = codes_get_double_array(h.get(), "values", scratch.data(), &size);
+                    if (ret_code == 0) {
+                        const int* indexes = location_data->indexes.data();
+                        double* out = values->data();
+                        const double* in = scratch.data();
+                        for (long i = 0; i < numberOfPoints; ++i) {
+                            if (indexes[i] < 0 || static_cast<size_t>(indexes[i]) >= size) {
+                                throw GribException("Grid point index out of range of the message values");
+                            }
+                            out[i] = in[indexes[i]];
+                        }
+                    }
+                }
+            }
             if (ret_code != 0) {
                 std::ostringstream oss;
-                oss << "Error calling codes_get_double_elements got error code " << ret_code
+                oss << "Error calling " << what << " got error code " << ret_code
                     << " (" << codes_get_error_message(ret_code) << ") whilst processing message id " << _message_id
                     << " whilst processing file " << _reader->getFilePath();
                 throw GribException(oss.str());
