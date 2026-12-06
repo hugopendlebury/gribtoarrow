@@ -66,6 +66,10 @@ def _to_table(obj) -> pa.Table:
         return obj
     if isinstance(obj, pa.RecordBatch):
         return pa.Table.from_batches([obj])
+    if not hasattr(pa, "string_view") and hasattr(obj, "to_arrow"):
+        # pyarrow < 16 cannot import the view types (e.g. polars' string_view) that a C stream may carry,
+        # while to_arrow() (polars, ...) gives the classic types
+        return obj.to_arrow()
     if hasattr(obj, "__arrow_c_stream__"):
         if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
             table = pa.RecordBatchReader.from_stream(obj).read_all()
