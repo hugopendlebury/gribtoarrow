@@ -1,0 +1,678 @@
+{
+ "v2_F_3d_none_i2": {
+  "chunks": [
+   3,
+   4,
+   4
+  ],
+  "dtype": "int16",
+  "note": "",
+  "out_dtype": "int16",
+  "shape": [
+   5,
+   6,
+   7
+  ],
+  "zarr_format": 2
+ },
+ "v2_F_blosc_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "Fortran order chunks",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_be_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": ">f4",
+  "note": "big-endian",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_be_f8": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": ">f8",
+  "note": "",
+  "out_dtype": "float64",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_be_i2": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": ">i2",
+  "note": "big-endian + blosc",
+  "out_dtype": "int16",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_blosc_bitshuffle_f8": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float64",
+  "note": "",
+  "out_dtype": "float64",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_blosc_lz4_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "ERA5 style, NaN fill",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_blosc_memcpy": {
+  "chunks": [
+   50,
+   50
+  ],
+  "dtype": "float32",
+  "note": "clevel 0: memcpyed blosc chunk",
+  "out_dtype": "float32",
+  "shape": [
+   50,
+   50
+  ],
+  "zarr_format": 2
+ },
+ "v2_blosc_multiblock": {
+  "chunks": [
+   50,
+   50
+  ],
+  "dtype": "float32",
+  "note": "5 blocks of 2048 B, last one partial",
+  "out_dtype": "float32",
+  "shape": [
+   50,
+   50
+  ],
+  "zarr_format": 2
+ },
+ "v2_blosc_multiblock_i2": {
+  "chunks": [
+   60,
+   70
+  ],
+  "dtype": "int16",
+  "note": "int16 multi-block zstd",
+  "out_dtype": "int16",
+  "shape": [
+   60,
+   70
+  ],
+  "zarr_format": 2
+ },
+ "v2_blosc_noshuffle_u1": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "uint8",
+  "note": "",
+  "out_dtype": "uint8",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_blosc_zstd_i2": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "int16",
+  "note": "int16, fill -9999",
+  "out_dtype": "int16",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_bool": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "bool",
+  "note": "",
+  "out_dtype": "uint8",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_f2": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float16",
+  "note": "float16",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_gzip_u2": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "uint16",
+  "note": "",
+  "out_dtype": "uint16",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_i8_u8": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "int64",
+  "note": "",
+  "out_dtype": "int64",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_missing_chunk_hrrr_fill": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "chunk (1,0) never stored, fill -9999",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_missing_chunk_nan": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "chunk (0,1) never stored",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_nested_sep": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "dimension_separator /",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_none_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_scalar_chunks_1d": {
+  "chunks": [
+   11
+  ],
+  "dtype": "float32",
+  "note": "",
+  "out_dtype": "float32",
+  "shape": [
+   11
+  ],
+  "zarr_format": 2
+ },
+ "v2_shuffle_filter_zlib_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "numcodecs shuffle filter",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_zlib_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v2_zstd_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 2
+ },
+ "v3_big_endian_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "bytes codec endian=big",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_blosc_crc32c_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_blosc_lz4_bitshuffle_f8": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float64",
+  "note": "",
+  "out_dtype": "float64",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_blosc_multiblock": {
+  "chunks": [
+   50,
+   50
+  ],
+  "dtype": "float32",
+  "note": "5 blocks, last partial",
+  "out_dtype": "float32",
+  "shape": [
+   50,
+   50
+  ],
+  "zarr_format": 3
+ },
+ "v3_blosc_zstd_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_bool": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "bool",
+  "note": "",
+  "out_dtype": "uint8",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_bytes_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "bytes only",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_crc32c_f4": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "bytes + crc32c",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_dimension_names": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_f2": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float16",
+  "note": "",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_gzip_i2": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "int16",
+  "note": "",
+  "out_dtype": "int16",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_i8": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "int64",
+  "note": "",
+  "out_dtype": "int64",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_keyenc_default_dot": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "chunk_key_encoding default, separator .",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_keyenc_v2_dot": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "chunk_key_encoding v2, separator .",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_missing_chunk": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float32",
+  "note": "chunk (0,0) never stored",
+  "out_dtype": "float32",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_sharded_3d": {
+  "chunks": [
+   4,
+   6,
+   8
+  ],
+  "dtype": "float32",
+  "note": "3-D shard, 8 inner chunks",
+  "out_dtype": "float32",
+  "shape": [
+   4,
+   6,
+   8
+  ],
+  "zarr_format": 3
+ },
+ "v3_sharded_crc_inner": {
+  "chunks": [
+   8,
+   12
+  ],
+  "dtype": "float32",
+  "note": "inner chunks bytes+blosc+crc32c",
+  "out_dtype": "float32",
+  "shape": [
+   8,
+   12
+  ],
+  "zarr_format": 3
+ },
+ "v3_sharded_empty_inner": {
+  "chunks": [
+   8,
+   12
+  ],
+  "dtype": "int16",
+  "note": "2 of 4 inner chunks empty (offset = nbytes = 2^64-1)",
+  "out_dtype": "int16",
+  "shape": [
+   8,
+   12
+  ],
+  "zarr_format": 3
+ },
+ "v3_sharded_end": {
+  "chunks": [
+   8,
+   12
+  ],
+  "dtype": "float32",
+  "note": "sharded, inner bytes+blosc, index at end",
+  "out_dtype": "float32",
+  "shape": [
+   10,
+   14
+  ],
+  "zarr_format": 3
+ },
+ "v3_sharded_start": {
+  "chunks": [
+   8,
+   12
+  ],
+  "dtype": "float32",
+  "note": "sharded, inner bytes+blosc, index at start",
+  "out_dtype": "float32",
+  "shape": [
+   10,
+   14
+  ],
+  "zarr_format": 3
+ },
+ "v3_transpose_f4": {
+  "chunks": [
+   3,
+   4,
+   4
+  ],
+  "dtype": "float32",
+  "note": "",
+  "out_dtype": "float32",
+  "shape": [
+   5,
+   6,
+   7
+  ],
+  "zarr_format": 3
+ },
+ "v3_u1": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "uint8",
+  "note": "",
+  "out_dtype": "uint8",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_zstd_checksum_i2": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "int16",
+  "note": "",
+  "out_dtype": "int16",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ },
+ "v3_zstd_f8": {
+  "chunks": [
+   4,
+   6
+  ],
+  "dtype": "float64",
+  "note": "level 0, checksum off",
+  "out_dtype": "float64",
+  "shape": [
+   7,
+   10
+  ],
+  "zarr_format": 3
+ }
+}
