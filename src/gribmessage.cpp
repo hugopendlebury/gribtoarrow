@@ -5,14 +5,12 @@
 #include <sstream>
 #include <utility>
 #include <vector>
-#include <arrow/api.h>
 #include "eccodes.h"
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
 #include "griblocationdata.hpp"
 #include "gridarea.hpp"
-#include "arrowutils.hpp"
-#include "exceptions/arrowgenericexception.hpp"
+#include "arrowdata.hpp"
 #include "exceptions/gribexception.hpp"
 #include "exceptions/memoryallocationexception.hpp"
 
@@ -62,11 +60,15 @@ namespace {
         }
     }
 
-    std::shared_ptr<arrow::Array> valueOrThrow(arrow::Result<std::shared_ptr<arrow::Array>> result, const char* what) {
-        if (!result.ok()) {
-            throw ArrowGenericException(std::string("Error creating arrow array for ") + what + ": " + result.status().message());
+    template <typename T>
+    std::shared_ptr<std::vector<T>> allocateShared(size_t n, const char* what) {
+        try {
+            return std::make_shared<std::vector<T>>(n);
+        } catch (const std::bad_alloc&) {
+            std::ostringstream oss;
+            oss << "Error: unable to allocate " << (n * sizeof(T)) << " bytes for " << what;
+            throw MemoryAllocationException(oss.str());
         }
-        return result.ValueOrDie();
     }
 }
 
@@ -144,6 +146,14 @@ namespace {
         return toTimePoint(getNumericParameter("validityDate"), getNumericParameter("validityTime"));
     }
 
+    int64_t GribMessage::getChronoDateMicros() {
+        return std::chrono::duration_cast<std::chrono::microseconds>(getChronoDate().time_since_epoch()).count();
+    }
+
+    int64_t GribMessage::getObsDateMicros() {
+        return std::chrono::duration_cast<std::chrono::microseconds>(getObsDate().time_since_epoch()).count();
+    }
+
     string GribMessage::getTime() {
         return getStringParameter("time");
     }
@@ -199,18 +209,18 @@ namespace {
         return (int)getNumericParameter("jScansPositively") == 1 ;
     }
 
-    std::shared_ptr<arrow::Table> GribMessage::getData() {
+    std::shared_ptr<ArrowData> GribMessage::getData() {
 
         long numberOfPoints = getNumberOfPoints();
         if (numberOfPoints < 0) {
             throw GribException("Negative numberOfPoints in message");
         }
 
-        auto lats = allocateVector<double>(numberOfPoints, "latitudes");
-        auto lons = allocateVector<double>(numberOfPoints, "longitudes");
-        auto values = allocateVector<double>(numberOfPoints, "values");
+        auto lats = allocateShared<double>(numberOfPoints, "latitudes");
+        auto lons = allocateShared<double>(numberOfPoints, "longitudes");
+        auto values = allocateShared<double>(numberOfPoints, "values");
 
-        auto err = codes_grib_get_data(h.get(), lats.data(), lons.data(), values.data());
+        auto err = codes_grib_get_data(h.get(), lats->data(), lons->data(), values->data());
         if (err != 0) {
             std::ostringstream oss;
             oss << "Error calling codes_grib_get_data got error code " << err
@@ -219,15 +229,11 @@ namespace {
             throw GribException(oss.str());
         }
 
-        auto valuesArray = valueOrThrow(doubleFieldToArrow(numberOfPoints, values.data(), false), "values");
-        auto latsArray = valueOrThrow(doubleFieldToArrow(numberOfPoints, lats.data(), false), "latitudes");
-        auto lonsArray = valueOrThrow(doubleFieldToArrow(numberOfPoints, lons.data(), false), "longitudes");
-
-        auto schema = arrow::schema({arrow::field("Latitudes", arrow::float64()),
-                                     arrow::field("Longitudes", arrow::float64()),
-                                     arrow::field("Values", arrow::float64())});
-
-        return arrow::Table::Make(schema, {latsArray, lonsArray, valuesArray}, numberOfPoints);
+        auto data = std::make_shared<ArrowData>(numberOfPoints);
+        data->addDoubles("Latitudes", std::move(lats));
+        data->addDoubles("Longitudes", std::move(lons));
+        data->addDoubles("Values", std::move(values));
+        return data;
     }
 
     string GribMessage::getStringParameter(string parameterName) {
@@ -384,51 +390,37 @@ namespace {
                                           getStringParameterOrDefault("gridType", ""));
     }
 
-    std::vector<double> GribMessage::colToVector(std::shared_ptr<arrow::ChunkedArray> columnArray) {
-        std::vector<double> double_vector;
-        double_vector.reserve(columnArray->length());
-        for(int i=0; i < columnArray->num_chunks(); i++) {
-            auto chunk = columnArray->chunk(i);
-            auto arrow_double_array = std::static_pointer_cast<arrow::DoubleArray>(chunk);
-
-            for (int64_t j = 0; j < chunk->length(); ++j)
-            {
-                double_vector.push_back(arrow_double_array->Value(j));
-            }
-        }
-        return double_vector;
-    }
-
     GribLocationData* GribMessage::getLocationData(const GridArea& gridArea) {
 
         if (auto cached = _reader->getLocationDataFromCache(gridArea)) {
             return cached;
         }
 
-        auto locations = _reader->getLocations(gridArea);
-        //Ok we have an arrow table - get the columns
-        auto lats = locations->GetColumnByName("lat");
-        auto lons = locations->GetColumnByName("lon");
-        if (!lats || !lons) {
-            throw ArrowGenericException("The locations table must contain the columns lat and lon");
+        auto rows = std::make_shared<std::vector<int64_t>>(_reader->getLocationsInArea(gridArea));
+        const long numberOfPoints = static_cast<long>(rows->size());
+
+        // Gather the coordinates of the locations to search for
+        const auto& allLats = _reader->locationLatitudes();
+        const auto& allLons = _reader->locationLongitudes();
+        auto inlats = allocateVector<double>(numberOfPoints, "lat");
+        auto inlons = allocateVector<double>(numberOfPoints, "lon");
+        for (long i = 0; i < numberOfPoints; ++i) {
+            inlats[i] = allLats[(*rows)[i]];
+            inlons[i] = allLons[(*rows)[i]];
         }
-        auto inlats = colToVector(lats);
-        auto inlons = colToVector(lons);
 
-        long numberOfPoints = inlats.size();
-
-        auto outlats = allocateVector<double>(numberOfPoints, "nearest latitudes");
-        auto outlons = allocateVector<double>(numberOfPoints, "nearest longitudes");
+        auto outlats = allocateShared<double>(numberOfPoints, "nearest latitudes");
+        auto outlons = allocateShared<double>(numberOfPoints, "nearest longitudes");
         auto outvalues = allocateVector<double>(numberOfPoints, "nearest values");
-        auto distances = allocateVector<double>(numberOfPoints, "distances");
+        auto distances = allocateShared<double>(numberOfPoints, "distances");
         // indexes are kept in GribLocationData and re-used by later messages on the same grid
         auto indexes = allocateVector<int>(numberOfPoints, "indexes");
 
         if (numberOfPoints > 0) {
             // is_lsm = 0 -> plain nearest neighbour (1 would treat this message as a land sea mask)
             auto err = codes_grib_nearest_find_multiple(h.get(), 0, inlats.data(), inlons.data(),
-                                    numberOfPoints, outlats.data(), outlons.data(), outvalues.data(),
-                                    distances.data(), indexes.data());
+                                    numberOfPoints, outlats->data(), outlons->data(), outvalues.data(),
+                                    distances->data(), indexes.data());
             if (err != 0) {
                 std::ostringstream oss;
                 oss << "Error calling codes_grib_nearest_find_multiple got error code " << err
@@ -438,31 +430,17 @@ namespace {
             }
         }
 
-        auto latsArray = valueOrThrow(doubleFieldToArrow(numberOfPoints, inlats.data(), false), "lat");
-        auto lonsArray = valueOrThrow(doubleFieldToArrow(numberOfPoints, inlons.data(), false), "lon");
-        auto distanceArray = valueOrThrow(doubleFieldToArrow(numberOfPoints, distances.data(), false), "distance");
-        auto outlatsArray = valueOrThrow(doubleFieldToArrow(numberOfPoints, outlats.data(), false), "nearestlatitude");
-        auto outlonsArray = valueOrThrow(doubleFieldToArrow(numberOfPoints, outlons.data(), false), "nearestlongitude");
-
-        auto batchResult = locations->CombineChunksToBatch();
-        if (!batchResult.ok()) {
-            throw ArrowGenericException("Unable to combine location chunks: " + batchResult.status().message());
-        }
-
-        auto cache_data = std::make_unique<GribLocationData>(numberOfPoints,
-                                                std::move(indexes),
-                                                latsArray,
-                                                lonsArray,
-                                                distanceArray,
-                                                outlatsArray,
-                                                outlonsArray,
-                                                batchResult.ValueOrDie());
+        auto cache_data = std::make_unique<GribLocationData>();
+        cache_data->rows = std::move(rows);
+        cache_data->indexes = std::move(indexes);
+        cache_data->distance = std::move(distances);
+        cache_data->nearestLatitude = std::move(outlats);
+        cache_data->nearestLongitude = std::move(outlons);
 
         return _reader->addLocationDataToCache(gridArea, std::move(cache_data));
     }
 
-
-   std::shared_ptr<arrow::Table> GribMessage::getDataWithLocations() {
+    std::pair<long, std::shared_ptr<ArrowData>> GribMessage::getLocationValues() {
 
         if (!_reader->hasLocations()) {
             throw GribException("getDataWithLocations called but no locations were set on the reader; use withLocations");
@@ -472,12 +450,12 @@ namespace {
 
         auto location_data = getLocationData(*gridArea);
 
-        long numberOfPoints = location_data->numberOfPoints;
-        auto doubleValues = allocateVector<double>(numberOfPoints, "values");
+        long numberOfPoints = static_cast<long>(location_data->indexes.size());
+        auto values = allocateShared<double>(numberOfPoints, "values");
 
         if (numberOfPoints > 0) {
             auto ret_code = codes_get_double_elements(h.get(), "values", location_data->indexes.data(),
-                                                      numberOfPoints, doubleValues.data());
+                                                      numberOfPoints, values->data());
             if (ret_code != 0) {
                 std::ostringstream oss;
                 oss << "Error calling codes_get_double_elements got error code " << ret_code
@@ -488,55 +466,12 @@ namespace {
         }
 
         double missingValue = getDoubleParameterOrDefault("missingValue", 9999.0);
-        auto valuesArray = valueOrThrow(doubleFieldToArrow(numberOfPoints, doubleValues.data(), true, missingValue), "values");
 
-        //apply any conversions
-        auto parameterId = getParameterId();
-        auto conversionFunc = _reader->getConversions(parameterId);
-
-        if(conversionFunc.has_value()) {
-            auto converted = conversionFunc.value()(valuesArray);
-            if (!converted.ok()) {
-                throw ArrowGenericException("Error applying conversion for parameterId " + std::to_string(parameterId)
-                                            + ": " + converted.status().message());
-            }
-            valuesArray = converted.ValueOrDie();
-        }
-
-        arrow::FieldVector fields;
-        std::vector<std::shared_ptr<arrow::Array>> resultsArray;
-
-        //Add all the fields from our lookup table first
-        auto tableData = location_data->tableData;
-        for (int i = 0; i < tableData->num_columns(); ++i) {
-            fields.push_back(arrow::field(tableData->schema()->field(i)->name(), tableData->column(i)->type()));
-            resultsArray.push_back(tableData->column(i));
-        }
-
-        auto addConstant = [&](const std::string& name, const std::shared_ptr<arrow::DataType>& type,
-                               arrow::Result<std::shared_ptr<arrow::Array>> array) {
-            auto arr = valueOrThrow(std::move(array), name.c_str());
-            fields.push_back(arrow::field(name, type));
-            resultsArray.push_back(arr);
-        };
-
-        auto timestampType = arrow::timestamp(arrow::TimeUnit::MICRO);
-        addConstant("parameterId", arrow::int32(), fieldToArrow(numberOfPoints, (int32_t)parameterId));
-        addConstant("modelNo", arrow::uint8(), fieldToArrow(numberOfPoints, (uint8_t)getModelNumber()));
-        addConstant("forecast_date", timestampType, fieldToArrow(numberOfPoints, getChronoDate()));
-        addConstant("datetime", timestampType, fieldToArrow(numberOfPoints, getObsDate()));
-        //Now add the data from the lookups and grib data.
-        addConstant("distance", arrow::float64(), location_data->distanceArray);
-        addConstant("nearestlatitude", arrow::float64(), location_data->outlatsArray);
-        addConstant("nearestlongitude", arrow::float64(), location_data->outlonsArray);
-        addConstant("value", arrow::float64(), valuesArray);
-
-        auto table = arrow::Table::Make(arrow::schema(fields), resultsArray, numberOfPoints);
-
-        auto validation = table->ValidateFull();
-        if (!validation.ok()) {
-            throw ArrowGenericException("Invalid arrow table produced: " + validation.message());
-        }
-
-        return table;
+        auto data = std::make_shared<ArrowData>(numberOfPoints);
+        data->addInt64s("row_index", location_data->rows);
+        data->addDoubles("distance", location_data->distance);
+        data->addDoubles("nearestlatitude", location_data->nearestLatitude);
+        data->addDoubles("nearestlongitude", location_data->nearestLongitude);
+        data->addDoublesWithMissing("value", std::move(values), missingValue);
+        return {location_data->id, data};
     }
