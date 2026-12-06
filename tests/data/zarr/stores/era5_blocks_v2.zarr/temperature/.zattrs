@@ -1,0 +1,11 @@
+{
+  "units": "K",
+  "long_name": "Temperature",
+  "standard_name": "air_temperature",
+  "_ARRAY_DIMENSIONS": [
+    "time",
+    "level",
+    "latitude",
+    "longitude"
+  ]
+}

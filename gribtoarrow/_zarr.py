@@ -18,6 +18,7 @@ Conventions (the same output as ``xarray.open_zarr(..., decode_cf=True, mask_and
 
 from __future__ import annotations
 
+import copy
 import datetime
 import hashlib
 import itertools
@@ -46,6 +47,12 @@ from ._reader import (
     _to_table,
 )
 from ._stores import Store, open_store
+from ._zarr_partial import (
+    DEFAULT_PARTIAL_THRESHOLD,
+    PartialRequest,
+    _Planner,
+    cell_geometry,
+)
 
 __all__ = ["ZarrField", "ZarrReader"]
 
@@ -291,6 +298,22 @@ class _Array:
         for i in range(len(self.chunks) - 2, -1, -1):
             strides[i] = strides[i + 1] * self.chunks[i + 1]
         self.strides = tuple(strides)
+        # the unit of reading: a chunk, or an inner chunk of a shard (see _zarr_partial)
+        self.sharded = False
+        self.partial = False
+        self.cell: tuple[int, ...] = self.chunks
+        self.cell_grid: tuple[int, ...] = self.grid
+        self.cell_strides: tuple[int, ...] = self.strides
+        self.inner_count: tuple[int, ...] = tuple(1 for _ in self.chunks)
+        self.index_range: tuple[int, int] = (0, 0)
+        if self.core is not None and self.error is None:
+            geometry = cell_geometry(self.core, self.chunks, self.shape)
+            self.sharded = geometry["sharded"]
+            self.cell, self.cell_grid = geometry["cell"], geometry["cell_grid"]
+            self.cell_strides, self.inner_count = geometry["cell_strides"], geometry["inner_count"]
+            self.partial = bool(self.core.supports_blosc_partial)
+            if self.sharded:
+                self.index_range = tuple(self.core.shard_index_range(None))  # type: ignore[assignment]
 
         # missing values
         fill = self.core.fill_value if self.core is not None else None
@@ -375,6 +398,15 @@ class _ChunkCache:
             self._inflight[key] = future
             return "own", future
 
+    def peek(self, key: Any) -> pa.Array | None:
+        """The decoded chunk if it is cached (never waits for one being loaded)."""
+        with self._lock:
+            found = self._items.get(key)
+            if found is not None:
+                self._items.move_to_end(key)
+                self.hits += 1
+            return found
+
     def put(self, key: Any, value: pa.Array) -> None:
         size = value.nbytes
         with self._lock:
@@ -400,9 +432,10 @@ class _ChunkCache:
 class _Source:
     """Fetches and decodes the chunks of arrays: the store, the cache and a pool for the decoding."""
 
-    def __init__(self, store: Store, cache_bytes: int, max_workers: int) -> None:
+    def __init__(self, store: Store, cache_bytes: int, max_workers: int, partial_threshold: float) -> None:
         self.store = store
         self.cache = _ChunkCache(cache_bytes)
+        self.planner = _Planner(self, partial_threshold)
         self.max_workers = max(1, max_workers)
         self._pool: ThreadPoolExecutor | None = None
         self._pool_lock = threading.Lock()
@@ -420,6 +453,8 @@ class _Source:
 
     def load(self, array: _Array, coords: Sequence[tuple[int, ...]], masked: bool, use_cache: bool) -> list[pa.Array]:
         """The decoded chunks (flat, C order) at ``coords``; a chunk absent from the store is all fill."""
+        if array.sharded:  # only the inner chunks wanted are read, not the whole shards
+            return self.planner.load_cells(array, coords, masked, use_cache)
         out: list[pa.Array | None] = [None] * len(coords)
         owned: list[tuple[int, Any]] = []
         waiting: list[tuple[int, Future[pa.Array]]] = []
@@ -465,7 +500,7 @@ class _Source:
         if len(free) > 2:
             raise NotImplementedError("Reading more than 2 free dimensions is not supported")
         free = list(free)
-        cs, shape, grid, strides = array.chunks, array.shape, array.grid, array.strides
+        cs, shape, grid, strides = array.cell, array.shape, array.cell_grid, array.cell_strides
         base_coords = [fixed[d] // cs[d] if d in fixed else 0 for d in range(len(shape))]
         combos = list(itertools.product(*[range(grid[f]) for f in free]))
         coord_list = []
@@ -481,6 +516,10 @@ class _Source:
             ext = [min(cs[f], shape[f] - c * cs[f]) for f, c in zip(free, combo)]
             blocks.append(_extract(chunk, base, ext, [strides[f] for f in free], [cs[f] for f in free]))
         return _combine(blocks, [shape[f] for f in free], [cs[f] for f in free], [grid[f] for f in free])
+
+    def gather(self, requests: Sequence[PartialRequest]) -> list[pa.Array]:
+        """The raw values at the points of each request, reading only the blocks / inner chunks that hold them."""
+        return self.planner.gather(requests)
 
     def read_all(self, array: _Array) -> pa.Array:
         """A whole coordinate array (at most 2-D), flat; values as stored (nothing masked)."""
@@ -657,12 +696,13 @@ class ZarrField:
     ``reference_time``, ``step``, ``member``, ``units``, ``grid_id``) and `get_data`. Creating one reads no data.
     """
 
-    __slots__ = ("_index", "_reader", "_var")
+    __slots__ = ("_index", "_prefetched", "_reader", "_var")
 
     def __init__(self, reader: ZarrReader, var: _Var, index: tuple[int, ...]) -> None:
         self._reader = reader
         self._var = var
         self._index = index
+        self._prefetched: pa.Array | None = None  # the values at the locations, read by ZarrReader.extract_points
 
     # position of the field (over the non-spatial dimensions)
 
@@ -790,15 +830,30 @@ class ZarrField:
             )
         return values
 
+    def _request(self, indexes: pa.Array) -> PartialRequest:
+        var = self._var
+        grid = var.grid
+        array = var.array
+        if math.prod(array.shape[p] for p in var.spatial) != grid.size:
+            raise ValueError(
+                f"The grid of {array.path!r} has {grid.size} points but its data "
+                f"{math.prod(array.shape[p] for p in var.spatial)}: the coordinates do not match the variable"
+            )
+        return PartialRequest(array, dict(zip(var.others, self._index)), var.spatial, indexes)
+
     def _gather(self, indexes: pa.Array) -> pa.Array:
         """The values at the flat grid positions ``indexes`` (int64), null where missing.
 
-        This is the one place where the values of locations are read, so a partial read (only the blocks or chunks
-        that hold the points) can replace the decode of the whole field here.
+        Only the blocks (blosc) or inner chunks (v3 sharding) holding the points are read, see `_zarr_partial`; the
+        values are those of reading the whole chunks. `ZarrReader.extract_points` reads the points of many fields at
+        once and leaves them in ``_prefetched``.
         """
         if len(indexes) == 0:
             return pa.array([], pa.float64())
-        return self._values().take(indexes)
+        if self._prefetched is not None:
+            return self._prefetched
+        raw = self._reader._source.gather([self._request(indexes)])[0]
+        return self._var.array.finish(raw)
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         """Arrow PyCapsule protocol: the same data as `get_data`."""
@@ -940,6 +995,11 @@ class ZarrReader(_BaseReader[ZarrField]):
         The size of the cache of decoded chunks (default 512 MiB).
     max_workers : int
         The number of threads fetching and decoding the chunks of one field.
+    partial_threshold : float
+        Reading the values at locations (`with_locations`, `extract_points`) fetches only the blosc blocks holding the
+        points when they are at most this fraction of the blocks of the chunk, else the whole chunk. 0 never reads
+        partially, 1 always does (where the codecs allow it). Sharded arrays read only the inner chunks needed in any
+        case. Default 0.5.
 
     Notes
     -----
@@ -960,7 +1020,10 @@ class ZarrReader(_BaseReader[ZarrField]):
         coords: TableLike | None = None,
         cache_bytes: int = _DEFAULT_CACHE_BYTES,
         max_workers: int = 16,
+        partial_threshold: float = DEFAULT_PARTIAL_THRESHOLD,
     ) -> None:
+        if not 0.0 <= partial_threshold <= 1.0:
+            raise ValueError("partial_threshold must be between 0 and 1")
         self._init_state()
         if isinstance(source, (str, os.PathLike)):
             self.store: Store = open_store(source, storage_options)
@@ -968,7 +1031,7 @@ class ZarrReader(_BaseReader[ZarrField]):
                 self.store.max_workers = max_workers  # ty: ignore[invalid-assignment]
         else:
             self.store = source
-        self._source = _Source(self.store, cache_bytes, max_workers)
+        self._source = _Source(self.store, cache_bytes, max_workers, partial_threshold)
         self._group = (group or "").strip("/")
         self._user_coords = _normalise_coords(coords) if coords is not None else None
         self._dim_filters: dict[str, Any] = {}
@@ -1402,6 +1465,56 @@ class ZarrReader(_BaseReader[ZarrField]):
                 self.location_builds += 1
                 found = self._located_cache[key] = _Located(hits, self._locations.take(hits.rows))
             return found
+
+    def extract_points(
+        self,
+        locations: TableLike,
+        variables: str | Sequence[str] | None = None,
+        **selection: Any,
+    ) -> pa.Table:
+        """
+        The values at ``locations`` of every selected field, planned across all the fields at once.
+
+        This returns the table of ``with_locations(locations).where(**selection).to_table()`` (the same rows, order and
+        schema, restricted to ``variables``), but the chunks of all the fields are grouped: each chunk's blosc header is
+        fetched once (all headers with one ``get_many``), then only the blocks (or v3 inner chunks) holding the points
+        (again one ``get_many``), and everything is decoded in parallel. The reader itself is not modified.
+
+        Parameters
+        ----------
+        locations : str, os.PathLike or Arrow-like
+            As in `with_locations`: columns ``lat`` and ``lon`` and any pass through columns.
+        variables : str or sequence of str, optional
+            Only these variables (as for the constructor); default all the variables of the reader.
+        **selection
+            Conditions on the fields, as in `where` (``variable``, ``level``, ``valid_time=slice(...)`` ...).
+        """
+        clone = copy.copy(self)
+        clone._predicates = list(self._predicates)
+        clone._conversions = dict(self._conversions)
+        clone._located_cache = {}
+        clone._iterator = None
+        clone._dim_filters = dict(self._dim_filters)
+        if variables is not None:
+            names = [variables] if isinstance(variables, str) else list(variables)
+            missing = [n for n in names if not any(n in v.aliases for v in self._vars)]
+            if missing:
+                raise KeyError(f"Variables not found in the reader: {missing}")
+            clone._vars = [v for v in self._vars if any(n in v.aliases for n in names)]
+        clone.with_locations(locations).where(**selection)
+        fields = list(iter(clone))
+        requests: list[PartialRequest] = []
+        owners: list[ZarrField] = []
+        for field in fields:
+            indexes = clone._located(field._var).hits.index
+            field._prefetched = pa.array([], pa.float64())
+            if len(indexes):
+                requests.append(field._request(indexes))
+                owners.append(field)
+        for field, raw in zip(owners, clone._source.gather(requests)):
+            field._prefetched = field._var.array.finish(raw)
+        tables = [clone._field_table(field, True) for field in fields]
+        return pa.concat_tables(tables) if tables else clone._empty_table()
 
     def location_cache_info(self) -> dict[str, int]:
         """The nearest point lookups of `with_locations`: ``grids`` held and ``builds`` done (one per grid)."""

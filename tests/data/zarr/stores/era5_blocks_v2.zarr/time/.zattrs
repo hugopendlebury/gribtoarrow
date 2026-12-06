@@ -1,0 +1,8 @@
+{
+  "units": "hours since 1900-01-01",
+  "calendar": "proleptic_gregorian",
+  "standard_name": "time",
+  "_ARRAY_DIMENSIONS": [
+    "time"
+  ]
+}

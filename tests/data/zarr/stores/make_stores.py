@@ -79,7 +79,7 @@ def write_v2(ds: xr.Dataset, path: Path, encoding: dict, **kwargs) -> None:
 # --------------------------------------------------------------------------
 
 
-def make_era5_like() -> None:
+def make_era5_like(stem: str = "era5_like_v2", compressor=BLOSC_LZ4) -> None:
     rng = np.random.default_rng(1001)
     lat = np.arange(90, -91, -5, dtype=np.float64)  # 90 -> -90 (37)
     lon = np.arange(0, 360, 5, dtype=np.float64)  # 0 -> 355 (72)
@@ -114,10 +114,10 @@ def make_era5_like() -> None:
             "longitude": (("longitude",), lon, {"units": "degrees_east", "standard_name": "longitude"}),
         },
     )
-    path = HERE / "era5_like_v2.zarr"
+    path = HERE / f"{stem}.zarr"
     enc = {
-        "2m_temperature": {"chunks": (1, 37, 72), "compressors": BLOSC_LZ4, "_FillValue": np.nan},
-        "temperature": {"chunks": (1, 3, 37, 72), "compressors": BLOSC_LZ4, "_FillValue": np.nan},
+        "2m_temperature": {"chunks": (1, 37, 72), "compressors": compressor, "_FillValue": np.nan},
+        "temperature": {"chunks": (1, 3, 37, 72), "compressors": compressor, "_FillValue": np.nan},
         "time": {"chunks": (2,)},
         "level": {"chunks": (3,)},
         "latitude": {"chunks": (37,)},
@@ -226,7 +226,7 @@ def make_pm180_v3() -> None:
 # --------------------------------------------------------------------------
 
 
-def make_sharded_v3() -> None:
+def make_sharded_v3(stem: str = "sharded_v3", blocksize: int = 0, inner=(1, 18, 36)) -> None:
     rng = np.random.default_rng(1004)
     lat = 87.5 - 5.0 * np.arange(36)  # descending cell centres (36)
     lon = 2.5 + 5.0 * np.arange(72)  # 0..360 convention (72)
@@ -236,13 +236,13 @@ def make_sharded_v3() -> None:
     # all-NaN inner chunk would be written. With -9999 the inner chunk (time 1, lat 0..17,
     # lon 0..35) is all fill and is left out of the shard index.
     fill = np.float32(-9999.0)
-    data[1, 0:18, 0:36] = fill
+    data[1, 0 : inner[1], 0 : inner[2]] = fill
 
-    path = HERE / "sharded_v3.zarr"
+    path = HERE / f"{stem}.zarr"
     root = zarr.open_group(str(path), mode="w", zarr_format=3)
     sharding = ShardingCodec(
-        chunk_shape=(1, 18, 36),
-        codecs=[BytesCodec(endian="little"), BloscCodec(cname="zstd", clevel=3, shuffle="shuffle")],
+        chunk_shape=inner,
+        codecs=[BytesCodec(endian="little"), BloscCodec(cname="zstd", clevel=3, shuffle="shuffle", blocksize=blocksize)],
         index_codecs=[BytesCodec(endian="little"), Crc32cCodec()],
         index_location="end",
     )
@@ -537,9 +537,13 @@ def main() -> None:
     EXPECTED.mkdir()
 
     make_era5_like()
+    # same data, but zstd with blosc blocks of 2 KB (the chunks have 6 and 16 blocks), for the partial (block range)
+    # reads. lz4 ignores small block size requests on small buffers, zstd does not.
+    make_era5_like("era5_blocks_v2", numcodecs.Blosc(cname="zstd", clevel=3, shuffle=numcodecs.Blosc.SHUFFLE, blocksize=2048))
     make_wb2_like()
     make_pm180_v3()
     make_sharded_v3()
+    make_sharded_v3("sharded_blocks_v3", blocksize=2048, inner=(1, 36, 72))  # inner chunks of 6 blosc blocks
     make_curvilinear_v2()
     make_packed_int16_v2()
     make_hrrr_like_nested_v2()
@@ -549,11 +553,16 @@ def main() -> None:
         [("", "2m_temperature"), ("", "temperature")],
     )
     export_expected(
+        "era5_blocks_v2", 2,
+        [("", "2m_temperature"), ("", "temperature")],
+    )
+    export_expected(
         "wb2_like_lonlat_v2", 2,
         [("", "2m_temperature"), ("", "land_sea_mask")],
     )
     export_expected("pm180_v3", 3, [("", "temperature_2m")])
     export_expected("sharded_v3", 3, [("", "temperature_2m")])
+    export_expected("sharded_blocks_v3", 3, [("", "temperature_2m")])
     export_expected(
         "curvilinear_v2", 2,
         [("", "2m_temperature"), ("", "surface_pressure"), ("", "lambert_conformal_conic")],
