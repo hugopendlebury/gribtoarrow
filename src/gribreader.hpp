@@ -39,6 +39,10 @@ public:
 
     // Throws NoSuchGribFileException if the file can't be opened
     GribReader(std::string filepath);
+
+    // Reads grib messages from an in-memory copy of `size` bytes (fmemopen). Throws GribException if
+    // the memory can't be opened (e.g. it is empty). The caller's buffer is not referenced afterwards.
+    GribReader(const unsigned char* data, size_t size);
     ~GribReader();
 
     // The reader owns a FILE* and caches so it can't be copied
@@ -88,6 +92,9 @@ public:
         std::unique_ptr<GribMessage> readMessage(bool failIfNoMessage);
 
         std::string filepath;
+        // Owned copy of the bytes when reading from memory, `fin` is an fmemopen of it. Declared before
+        // use in the destructor, which closes `fin` first.
+        std::vector<unsigned char> memory;
         bool isRepeatable = false;
         bool filteringEnabled = true;
         bool isExhausted  = false;

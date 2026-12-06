@@ -19,6 +19,21 @@ GribReader::GribReader(string filepath) : filepath(filepath) {
     }
 }
 
+GribReader::GribReader(const unsigned char* data, size_t size) : filepath("<memory>") {
+#if defined(_WIN32)
+    throw GribException("Reading grib from memory needs fmemopen, which is not available on this platform");
+#else
+    if (size == 0) {
+        throw GribException("Unable to read grib messages from memory: the buffer is empty");
+    }
+    memory.assign(data, data + size);
+    fin = fmemopen(memory.data(), memory.size(), "rb");
+    if (fin == nullptr) {
+        throw GribException("Unable to open the in memory buffer with fmemopen");
+    }
+#endif
+}
+
 GribReader::~GribReader() {
     // Delete any message we read ahead before closing the file
     pendingMessage.reset();
