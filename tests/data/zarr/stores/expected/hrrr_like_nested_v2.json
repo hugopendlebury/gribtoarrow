@@ -1,0 +1,213 @@
+{
+ "consolidated": true,
+ "coords": {
+  "0.1_sigma_level/HAIL_max_fcst/0.1_sigma_level": {
+   "projection_x_coordinate": {
+    "attrs": {
+     "standard_name": "projection_x_coordinate",
+     "units": "m"
+    },
+    "dims": [
+     "projection_x_coordinate"
+    ],
+    "dtype": "float64",
+    "values": [
+     -40500.0,
+     -37500.0,
+     -34500.0,
+     -31500.0,
+     -28500.0,
+     -25500.0,
+     -22500.0,
+     -19500.0,
+     -16500.0,
+     -13500.0,
+     -10500.0,
+     -7500.0,
+     -4500.0,
+     -1500.0,
+     1500.0,
+     4500.0,
+     7500.0,
+     10500.0,
+     13500.0,
+     16500.0,
+     19500.0,
+     22500.0,
+     25500.0,
+     28500.0,
+     31500.0,
+     34500.0,
+     37500.0,
+     40500.0,
+     43500.0,
+     46500.0
+    ]
+   },
+   "projection_y_coordinate": {
+    "attrs": {
+     "standard_name": "projection_y_coordinate",
+     "units": "m"
+    },
+    "dims": [
+     "projection_y_coordinate"
+    ],
+    "dtype": "float64",
+    "values": [
+     -28500.0,
+     -25500.0,
+     -22500.0,
+     -19500.0,
+     -16500.0,
+     -13500.0,
+     -10500.0,
+     -7500.0,
+     -4500.0,
+     -1500.0,
+     1500.0,
+     4500.0,
+     7500.0,
+     10500.0,
+     13500.0,
+     16500.0,
+     19500.0,
+     22500.0,
+     25500.0,
+     28500.0
+    ]
+   },
+   "time": {
+    "attrs": {
+     "standard_name": "time"
+    },
+    "dims": [],
+    "dtype": "datetime64[ns]",
+    "values": "2026-12-06T00:00:00"
+   }
+  },
+  "2m_above_ground/TMP/2m_above_ground": {
+   "projection_x_coordinate": {
+    "attrs": {
+     "standard_name": "projection_x_coordinate",
+     "units": "m"
+    },
+    "dims": [
+     "projection_x_coordinate"
+    ],
+    "dtype": "float64",
+    "values": [
+     -40500.0,
+     -37500.0,
+     -34500.0,
+     -31500.0,
+     -28500.0,
+     -25500.0,
+     -22500.0,
+     -19500.0,
+     -16500.0,
+     -13500.0,
+     -10500.0,
+     -7500.0,
+     -4500.0,
+     -1500.0,
+     1500.0,
+     4500.0,
+     7500.0,
+     10500.0,
+     13500.0,
+     16500.0,
+     19500.0,
+     22500.0,
+     25500.0,
+     28500.0,
+     31500.0,
+     34500.0,
+     37500.0,
+     40500.0,
+     43500.0,
+     46500.0
+    ]
+   },
+   "projection_y_coordinate": {
+    "attrs": {
+     "standard_name": "projection_y_coordinate",
+     "units": "m"
+    },
+    "dims": [
+     "projection_y_coordinate"
+    ],
+    "dtype": "float64",
+    "values": [
+     -28500.0,
+     -25500.0,
+     -22500.0,
+     -19500.0,
+     -16500.0,
+     -13500.0,
+     -10500.0,
+     -7500.0,
+     -4500.0,
+     -1500.0,
+     1500.0,
+     4500.0,
+     7500.0,
+     10500.0,
+     13500.0,
+     16500.0,
+     19500.0,
+     22500.0,
+     25500.0,
+     28500.0
+    ]
+   },
+   "time": {
+    "attrs": {
+     "standard_name": "time"
+    },
+    "dims": [],
+    "dtype": "datetime64[ns]",
+    "values": "2026-12-06T00:00:00"
+   }
+  }
+ },
+ "store": "hrrr_like_nested_v2.zarr",
+ "variables": {
+  "0.1_sigma_level/HAIL_max_fcst/0.1_sigma_level/HAIL_max_fcst": {
+   "attrs": {
+    "units": "kg m-2"
+   },
+   "bin": "hrrr_like_nested_v2.0.1_sigma_level__HAIL_max_fcst__0.1_sigma_level__HAIL_max_fcst.bin",
+   "dims": [
+    "projection_y_coordinate",
+    "projection_x_coordinate"
+   ],
+   "dtype": "float32",
+   "group": "0.1_sigma_level/HAIL_max_fcst/0.1_sigma_level",
+   "name": "HAIL_max_fcst",
+   "nan_count": 6,
+   "shape": [
+    20,
+    30
+   ]
+  },
+  "2m_above_ground/TMP/2m_above_ground/TMP": {
+   "attrs": {
+    "units": "K"
+   },
+   "bin": "hrrr_like_nested_v2.2m_above_ground__TMP__2m_above_ground__TMP.bin",
+   "dims": [
+    "projection_y_coordinate",
+    "projection_x_coordinate"
+   ],
+   "dtype": "float32",
+   "group": "2m_above_ground/TMP/2m_above_ground",
+   "name": "TMP",
+   "nan_count": 6,
+   "shape": [
+    20,
+    30
+   ]
+  }
+ },
+ "zarr_format": 2
+}

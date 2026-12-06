@@ -13,7 +13,7 @@ import os
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, Union
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -71,6 +71,10 @@ _OPERATIONS: tuple[tuple[str, Callable[..., Any]], ...] = (
 _UINT32_MAX = 2**32 - 1
 
 _T = TypeVar("_T")
+#: The kind of field a reader yields (`GribMessage` for `GribReader`)
+_F = TypeVar("_F")
+#: The type of the reader itself, so that the chainable methods return the subclass
+_R = TypeVar("_R", bound="_BaseReader[Any]")
 
 #: Upper bound of the default number of worker threads of `GribReader.map` / `GribReader.to_table`
 _MAX_DEFAULT_WORKERS = 32
@@ -196,6 +200,57 @@ def _message_table(message: GribMessage, with_locations: bool) -> pa.Table:
     for position, (name, column) in enumerate(identity.items()):
         table = table.add_column(position, name, column)
     return table
+
+
+def _comparable(value: Any) -> Any:
+    """Timezone aware datetimes become naive UTC, the form the fields hold their times in."""
+    if isinstance(value, datetime.datetime) and value.tzinfo is not None:
+        return value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def _predicate(reader: _BaseReader[Any], name: str, wanted: Any) -> Callable[[Any], bool]:
+    """The test of one ``where`` condition: a function of a field."""
+    if name in _SELECTORS:
+
+        def value_of(field: Any) -> Any:
+            return getattr(field, name)
+
+        raw = False
+    else:
+
+        def value_of(field: Any) -> Any:
+            return reader._raw_key(field, name)
+
+        raw = True
+
+    def same(value: Any, candidate: Any) -> bool:
+        if value == candidate:
+            return True
+        # a raw key is typed by the file (an int), while the caller may well write "500"
+        return raw and value is not None and candidate is not None and str(value) == str(candidate)
+
+    if isinstance(wanted, slice):
+        if wanted.step is not None:
+            raise ValueError(f"where({name}=slice(...)) does not support a step")
+        start, stop = _comparable(wanted.start), _comparable(wanted.stop)
+
+        def in_slice(field: Any) -> bool:
+            value = value_of(field)
+            if value is None:
+                return False
+            return (start is None or value >= start) and (stop is None or value < stop)
+
+        return in_slice
+    if isinstance(wanted, (list, tuple, set, frozenset)):
+        candidates = [_comparable(c) for c in wanted]
+        return lambda field: any(same(value_of(field), c) for c in candidates)
+    candidate = _comparable(wanted)
+    return lambda field: same(value_of(field), candidate)
+
+
+#: The names of `where` which are properties of a field (the others are keys of the format)
+_SELECTORS = frozenset({"variable", "level", "level_type", "step", "member", "valid_time", "reference_time"})
 
 
 class GribMessage:
@@ -584,6 +639,66 @@ class GribMessage:
         """
         return self._core.tryGetKey(parameter_name)
 
+
+    # The properties of the `gribtoarrow.Field` protocol: the same names for every format. A missing key gives None.
+
+    @property
+    def variable(self) -> str:
+        """The short name (``shortName``), e.g. ``2t``."""
+        return self._core.getShortName()
+
+    @property
+    def level(self) -> float | None:
+        """The ``level`` key (e.g. 500 for 500 hPa), None if the message has none."""
+        value = self.try_get_key("level")
+        return float(value) if isinstance(value, (int, float)) else None
+
+    @property
+    def level_type(self) -> str | None:
+        """The ``typeOfLevel`` key, e.g. ``isobaricInhPa`` or ``surface``; None if missing."""
+        value = self.try_get_key("typeOfLevel")
+        return value if isinstance(value, str) else None
+
+    @property
+    def valid_time(self) -> datetime.datetime:
+        """The time the data are valid for (reference time plus step); naive datetime holding UTC."""
+        return self.get_obs_date()
+
+    @property
+    def reference_time(self) -> datetime.datetime | None:
+        """The ``dataDate`` / ``dataTime`` of the message (the analysis / run time); naive datetime holding UTC."""
+        return self.get_chrono_date()
+
+    @property
+    def step(self) -> int | None:
+        """The step, in the unit of `get_step_units` (hours for most files)."""
+        return self._core.getStep()
+
+    @property
+    def member(self) -> int | None:
+        """The ``perturbationNumber`` (ensemble member), None for messages which are not part of an ensemble."""
+        for key in ("perturbationNumber", "number"):
+            value = self.try_get_key(key)
+            if isinstance(value, int):
+                return value
+        return None
+
+    @property
+    def units(self) -> str | None:
+        """The ``units`` key, e.g. ``K``; None if missing."""
+        value = self.try_get_key("units")
+        return value if isinstance(value, str) else None
+
+    @property
+    def grid_id(self) -> str:
+        """An identifier of the grid: the md5 of the grid section (``md5GridSection``, ``md5Section3`` for GRIB2,
+        ``md5Section2`` for GRIB1). Messages with the same ``grid_id`` have the same coordinates."""
+        for key in ("md5GridSection", "md5Section3", "md5Section2"):
+            value = self.try_get_key(key)
+            if isinstance(value, str) and value:
+                return value
+        return ""
+
     def __repr__(self) -> str:
         return f"<GribMessage id={self._core.getGribMessageId()} at {self._core.getObjectAddress()}>"
 
@@ -633,7 +748,411 @@ class GribMessage:
     getEditionNumber = get_edition_number
 
 
-class GribReader:
+class _BaseReader(Generic[_F]):
+    """
+    What is not specific to one file format: iteration with ``where`` filtering, the parallel `map`, `to_table`
+    and `to_parquet`, and the locations / conversions tables.
+
+    A format supplies, in a subclass:
+
+    * `_start_iteration` and `_next_field`: enumerate the fields (``_next_field`` raises ``StopIteration``);
+    * `_field_table` and `_empty_table`: the decoded rows of one field with its identifying columns, as in `to_table`;
+    * `_apply_locations`: hand the (already validated) lat / lon columns to the decoder;
+    * `_raw_key`: the value of a format specific key of a field, for ``where(<key>=...)``.
+    """
+
+    _locations: pa.Table | None
+    #: parameterId -> (pyarrow.compute function, operand)
+    _conversions: dict[int, tuple[Callable[..., Any], float]]
+    #: predicates added by `where`, all of which must hold for a field to be yielded
+    _predicates: list[Callable[[_F], bool]]
+
+    def _init_state(self) -> None:
+        self._locations = None
+        self._conversions = {}
+        self._predicates = []
+
+    # hooks of the formats
+
+    def _start_iteration(self) -> None:
+        raise NotImplementedError
+
+    def _next_field(self) -> _F:
+        """The next field, raising ``StopIteration`` at the end."""
+        raise NotImplementedError
+
+    def _field_table(self, field: _F, with_locations: bool) -> pa.Table:
+        raise NotImplementedError
+
+    def _empty_table(self) -> pa.Table:
+        raise NotImplementedError
+
+    def _apply_locations(self, lat: pa.Array, lon: pa.Array) -> None:
+        raise NotImplementedError
+
+    def _raw_key(self, field: _F, name: str) -> Any:
+        """The value of a format specific key of ``field`` (None if it has none)."""
+        raise NotImplementedError
+
+    def _field_id(self, field: _F) -> int:
+        """A number which identifies the field within the source (the ``message_id`` of `to_table`)."""
+        raise NotImplementedError
+
+    def with_locations(self: _R, locations: TableLike) -> _R:
+        """
+        Adds locations which will be filtered in each message.
+
+        Parameters
+        ----------
+        locations : str, os.PathLike or Arrow-like
+            A path to a csv, or anything Arrow-like (pyarrow Table, polars DataFrame, anything exposing
+            ``__arrow_c_stream__``) which contains a minimum of 2 columns called lat and lon.
+
+        Returns
+        -------
+        GribReader
+            This reader, so calls can be chained.
+
+        Notes
+        -----
+        The grib will be filtered by any of the coordinates given by lat and lon which are within the grid of
+        the underlying message.
+        Any additional columns passed in the table will be passed through in the results when
+        `GribMessage.get_data_with_locations` is called. e.g. if you passed a table with the columns
+        "LocationName, Country, lat, lon" then the fields LocationName and Country would also be present
+        in the results of the message.
+        """
+        if isinstance(locations, (str, os.PathLike)):
+            table = _read_csv(locations)
+        else:
+            table = _to_table(locations)
+
+        _require_columns(table, _LOCATION_FIELDS, " passed locations via arrow")
+
+        if "surrogate_key" not in table.column_names:
+            rows = table.num_rows
+            if rows > _UINT32_MAX:
+                raise ArrowGenericException("Error creating surrogate key Too many locations for a uint32 surrogate key")
+            table = table.add_column(0, pa.field("surrogate_key", pa.uint32()), pa.array(range(rows), pa.uint32()))
+        table = _cast_columns(table, _LOCATION_FIELDS)
+
+        self._apply_locations(table.column("lat").combine_chunks(), table.column("lon").combine_chunks())
+        self._locations = table
+        return self
+
+    def with_conversions(self: _R, conversions: TableLike) -> _R:
+        """
+        Adds conversions which are applied to each message with a matching parameterId.
+
+        Parameters
+        ----------
+        conversions : str, os.PathLike or Arrow-like
+            A path to a csv (with a header row and matching column names), or anything Arrow-like
+            (pyarrow Table, polars DataFrame ...) containing the columns parameterId (int) and
+            addition_value, subtraction_value, multiplication_value, division_value, ceiling_value
+            (int / float).
+
+        Returns
+        -------
+        GribReader
+            This reader, so calls can be chained.
+
+        Notes
+        -----
+        When the parameterId of a message matches a parameterId in this table the appropriate operation
+        is applied. e.g. to convert from Kelvin to Celsius pass a table with the parameterId and 273.15 in
+        the column subtraction_value.
+        """
+        if isinstance(conversions, (str, os.PathLike)):
+            table = _read_csv(conversions, _CONVERSION_FIELDS)
+        else:
+            table = _to_table(conversions)
+
+        _require_columns(table, _CONVERSION_FIELDS, " passed conversions via arrow")
+        table = _cast_columns(table, _CONVERSION_FIELDS)
+
+        parameter_ids = table.column("parameterId").to_pylist()
+        operands = [(table.column(name).to_pylist(), function) for name, function in _OPERATIONS]
+        for i, parameter_id in enumerate(parameter_ids):
+            for column, function in operands:
+                if column[i] is not None:
+                    # the first row for a parameterId wins
+                    self._conversions.setdefault(parameter_id, (function, column[i]))
+                    break
+        return self
+
+
+    def where(self: _R, **selection: Any) -> _R:
+        """
+        Restricts the reader to the fields matching every given condition, **before their values are decoded**.
+
+        Parameters
+        ----------
+        **selection
+            ``variable`` (GRIB shortName), ``level``, ``level_type``, ``step``, ``member``, ``valid_time`` and
+            ``reference_time``, the properties of a field, or the name of any key of the format (e.g. an eccodes key
+            such as ``gridType`` or ``paramId``). A value is
+
+            * a scalar: the field must equal it (``None`` matches a field which has no such value);
+            * a list, tuple or set: the field must equal one of the values;
+            * a ``slice(start, stop)``: ``start <= value < stop``; either end may be None. Meant for ``valid_time`` /
+              ``reference_time`` (naive datetimes holding UTC; timezone aware ones are converted) and numbers.
+
+        Returns
+        -------
+        This reader, so calls can be chained. Several conditions, in one call or in several, must all hold.
+
+        Notes
+        -----
+        Only the metadata of the fields are read to decide, so a field which is excluded costs no decoding. The
+        filter applies to iteration, `map`, `to_table` and `to_parquet` alike (``message_id`` remains the
+        position of the message in the file). Like the ``with_*`` methods this configures the reader: call it
+        before iterating.
+        """
+        for name, wanted in selection.items():
+            self._predicates.append(_predicate(self, name, wanted))
+        return self
+
+    def __iter__(self: _R) -> _R:
+        self._start_iteration()
+        return self
+
+    def __next__(self) -> _F:
+        while True:
+            field = self._next_field()
+            if all(predicate(field) for predicate in self._predicates):
+                return field
+
+    def map(
+        self,
+        func: Callable[[_F], _T],
+        *,
+        max_workers: int | None = None,
+        ordered: bool = True,
+        prefetch: int | None = None,
+    ) -> Iterator[_T]:
+        """
+        Applies ``func`` to every message in a pool of threads and yields the results.
+
+        The messages are read sequentially in the calling thread (as by iterating the reader) while ``func(message)``
+        runs in a `concurrent.futures.ThreadPoolExecutor`. Decoding releases the GIL, so
+        ``reader.map(lambda m: m.get_data())`` scales with the number of cores.
+
+        Parameters
+        ----------
+        func : callable
+            Called with each `GribMessage`, in a worker thread. It must not iterate this reader.
+        max_workers : int, optional
+            Number of threads. Defaults to the number of CPUs, at most 32.
+        ordered : bool, default True
+            Yield the results in file order. If False they are yielded as they complete.
+        prefetch : int, optional
+            Maximum number of messages being processed (or waiting to be consumed) at any time, which bounds the
+            memory used. Defaults to 2 * ``max_workers``.
+
+        Returns
+        -------
+        Iterator
+            The results of ``func``. If ``func`` (or reading the file) raises, the exception is raised from the
+            iterator after the work not started yet is cancelled. Closing or dropping the iterator early cancels
+            the remaining work and waits for the messages in progress.
+
+        Notes
+        -----
+        Arguments are validated immediately, the file is read when the iterator is first advanced.
+        Only one `map` / iteration of a reader may run at a time.
+        """
+        workers = _default_workers() if max_workers is None else max_workers
+        if workers < 1:
+            raise ValueError("max_workers must be at least 1")
+        window = 2 * workers if prefetch is None else prefetch
+        if window < 1:
+            raise ValueError("prefetch must be at least 1")
+        return self._map(func, workers, ordered, window)
+
+    def _map(self, func: Callable[[_F], _T], workers: int, ordered: bool, window: int) -> Iterator[_T]:
+        executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gribtoarrow")
+        pending: deque[Future[_T]] = deque()
+        try:
+            messages = iter(self)
+            exhausted = False
+            while True:
+                while not exhausted and len(pending) < window:
+                    try:
+                        message = next(messages)
+                    except StopIteration:
+                        exhausted = True
+                        break
+                    pending.append(executor.submit(func, message))
+                if not pending:
+                    return
+                if ordered:
+                    future = pending.popleft()
+                else:
+                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    future = next(iter(done))
+                    pending.remove(future)
+                yield future.result()
+        finally:
+            # runs on an exception, on close() and when the generator is garbage collected
+            for future in pending:
+                future.cancel()
+            executor.shutdown(wait=True, cancel_futures=True)
+
+    def to_table(self, max_workers: int | None = None, *, with_locations: bool | None = None) -> pa.Table:
+        """
+        Reads every message (in parallel) into one table, in file order.
+
+        Parameters
+        ----------
+        max_workers : int, optional
+            Number of decoding threads, see `map`. Defaults to the number of CPUs, at most 32.
+        with_locations : bool, optional
+            Use `GribMessage.get_data_with_locations` instead of `GribMessage.get_data`. Defaults to True if
+            locations were set on the reader.
+
+        Returns
+        -------
+        pyarrow.Table
+            The rows of `GribMessage.get_data` (value, latitude, longitude) or `GribMessage.get_data_with_locations`
+            of every message, preceded by the columns that identify the message: ``message_id``, ``shortName``,
+            ``parameterId``, ``step``, ``level``, ``typeOfLevel`` and ``datetime`` (the valid time). With locations,
+            ``parameterId`` and ``datetime`` come from the location columns and ``message_id`` etc. are added first.
+            ``shortName`` and ``typeOfLevel`` are dictionary encoded.
+
+        Notes
+        -----
+        The whole result is held in memory: a file with many large messages needs a lot of it.
+        Use `map` to process the messages one at a time instead.
+        """
+        use_locations = self._locations is not None if with_locations is None else with_locations
+        tables = list(self.map(lambda m: self._field_table(m, use_locations), max_workers=max_workers))
+        if not tables:
+            return self._empty_table()
+        return pa.concat_tables(tables)
+
+    def to_parquet(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        max_workers: int | None = None,
+        partition_by: Sequence[str] | None = None,
+        layout: Literal["long", "normalized"] = "long",
+        with_locations: bool | None = None,
+        single_file: bool = False,
+        existing: Literal["error", "overwrite"] = "error",
+        compression: str = "zstd",
+        compression_level: int | None = None,
+        byte_stream_split: bool = False,
+        float32: bool = False,
+        row_group_size: int | None = None,
+        max_rows_per_file: int | None = None,
+        prefetch: int | None = None,
+    ) -> ParquetResult:
+        """
+        Writes every message to a Parquet dataset, decoding *and* writing in parallel.
+
+        A single ``pyarrow.parquet.ParquetWriter`` is serial, so after `map` made decoding fast the Parquet write
+        becomes the bottleneck. Here every worker thread writes its own file(s) (one row group per message), and
+        pyarrow encodes and compresses with the GIL released, so the whole export scales with ``max_workers``.
+        Only about ``prefetch`` messages are in memory at a time.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            The dataset directory (the default) or, with ``single_file=True``, the file to write.
+        max_workers : int, optional
+            Number of threads, see `map`. Defaults to the number of CPUs, at most 32.
+        partition_by : sequence of str, optional
+            GRIB keys (as read by `GribMessage.try_get_key`, e.g. ``["shortName", "typeOfLevel"]``) to partition
+            by, hive style: ``shortName=t/typeOfLevel=surface/part-00000003.parquet``. One file per message.
+            The key columns are also kept inside the files, so that reading the files alone (without hive
+            partitioning) gives the same table as `to_table`. A message without the key raises ``ValueError``.
+        layout : {"long", "normalized"}, default "long"
+            ``"long"`` writes the columns of `to_table`. ``"normalized"`` writes two tables under ``path``:
+            ``grid/`` (``grid_id`` int64, ``point`` uint32, ``Latitudes``, ``Longitudes``), written once per
+            distinct grid, and ``values/`` (the identifying columns of `to_table`, then ``grid_id``, ``point`` and
+            ``Values``). Join them on ``grid_id`` and ``point`` to get the long table. It cannot be combined with
+            locations.
+        with_locations : bool, optional
+            As in `to_table`: write `GribMessage.get_data_with_locations`. Defaults to True if locations were set.
+        single_file : bool, default False
+            Write one Parquet file at ``path``, in file order, instead of a directory. Decoding is still parallel,
+            but there is one writer so the write is not. Not with ``partition_by`` or ``layout="normalized"``.
+        existing : {"error", "overwrite"}, default "error"
+            What to do if ``path`` exists: raise `FileExistsError` or replace it.
+        compression : str, default "zstd"
+            Any Parquet codec of pyarrow: "zstd", "snappy", "lz4", "gzip", "brotli" or "none".
+        compression_level : int, optional
+            The codec's level (pyarrow's default if None).
+        byte_stream_split : bool, default False
+            Encode the floating point columns with BYTE_STREAM_SPLIT instead of the dictionary / plain encoding.
+            This can make noisy float data smaller and faster to compress, but on smooth or repetitive data
+            (regular grids) the dictionary wins: measure on your data.
+        float32 : bool, default False
+            Lossy: write ``Values`` (``value`` with locations) as float32, which halves that column.
+        row_group_size : int, optional
+            Maximum rows per row group. By default every message is one row group.
+        max_rows_per_file : int, optional
+            Start a new file in a thread once it holds this many rows (checked between messages, so a file can
+            exceed it by up to one message). Not used for ``partition_by`` or ``single_file``.
+        prefetch : int, optional
+            Passed to `map`: messages in flight at a time. Defaults to 2 * ``max_workers``.
+
+        Returns
+        -------
+        ParquetResult
+            ``path``, the ``files`` written, the number of ``rows`` and ``messages``.
+
+        Raises
+        ------
+        FileExistsError
+            ``path`` exists and ``existing="error"``.
+        ValueError
+            Invalid options, or a ``partition_by`` key that a message does not have.
+
+        Notes
+        -----
+        The output is written to a temporary sibling of ``path`` (``.<name>.tmp-<id>``) which is renamed to
+        ``path`` only after everything was written, and removed if anything fails. A crashed process (kill, power
+        loss) can leave the temporary directory behind but never a half written ``path``. With
+        ``existing="overwrite"`` the old data is moved aside during the swap and put back if the swap fails.
+
+        The order of rows in a dataset is not deterministic with more than one worker. To get the order of
+        `to_table` sort by ``message_id`` (and, in the normalized layout, ``point``)::
+
+            pq.read_table(path).sort_by("message_id")
+
+        The files of a dataset are readable by ``pyarrow.parquet.read_table`` / ``pyarrow.dataset``, polars
+        (``pl.scan_parquet(path + "/**/*.parquet", hive_partitioning=False)``), duckdb and so on.
+        An empty file produces an empty directory (or, with ``single_file``, an empty table).
+        """
+        from ._parquet import to_parquet
+
+        return to_parquet(
+            self,
+            path,
+            max_workers=max_workers,
+            partition_by=partition_by,
+            layout=layout,
+            with_locations=with_locations,
+            single_file=single_file,
+            existing=existing,
+            compression=compression,
+            compression_level=compression_level,
+            byte_stream_split=byte_stream_split,
+            float32=float32,
+            row_group_size=row_group_size,
+            max_rows_per_file=max_rows_per_file,
+            prefetch=prefetch,
+        )
+
+
+    withLocations = with_locations
+    withConversions = with_conversions
+
+
+class GribReader(_BaseReader[GribMessage]):
     """
     Enables the easy conversion of data in the grib format to Apache Arrow.
 
@@ -661,11 +1180,34 @@ class GribReader:
         self._init_state()
 
     def _init_state(self) -> None:
-        self._locations: pa.Table | None = None
-        # parameterId -> (pyarrow.compute function, operand)
-        self._conversions: dict[int, tuple[Callable[..., Any], float]] = {}
+        super()._init_state()
         # id of a cached nearest point lookup (from the core) -> pass through location columns
         self._passthrough: dict[int, pa.Table] = {}
+
+    def _start_iteration(self) -> None:
+        self._core.startIteration()
+
+    def _next_field(self) -> GribMessage:
+        message = self._core.next()
+        if message is None:
+            raise StopIteration
+        return GribMessage(message, self)
+
+    def _field_table(self, field: GribMessage, with_locations: bool) -> pa.Table:
+        return _message_table(field, with_locations)
+
+    def _empty_table(self) -> pa.Table:
+        return pa.table({name: pa.array([], type) for name, type in _ID_FIELDS.items()})
+
+    def _apply_locations(self, lat: pa.Array, lon: pa.Array) -> None:
+        self._core.setLocations(lat, lon)
+        self._passthrough.clear()
+
+    def _raw_key(self, field: GribMessage, name: str) -> Any:
+        return field.try_get_key(name)
+
+    def _field_id(self, field: GribMessage) -> int:
+        return field.get_grib_message_id()
 
     @classmethod
     def from_bytes(cls, data: bytes | bytearray | memoryview | Any) -> GribReader:
@@ -833,90 +1375,6 @@ class GribReader:
         self._passthrough.clear()
         return self
 
-    def with_locations(self, locations: TableLike) -> GribReader:
-        """
-        Adds locations which will be filtered in each message.
-
-        Parameters
-        ----------
-        locations : str, os.PathLike or Arrow-like
-            A path to a csv, or anything Arrow-like (pyarrow Table, polars DataFrame, anything exposing
-            ``__arrow_c_stream__``) which contains a minimum of 2 columns called lat and lon.
-
-        Returns
-        -------
-        GribReader
-            This reader, so calls can be chained.
-
-        Notes
-        -----
-        The grib will be filtered by any of the coordinates given by lat and lon which are within the grid of
-        the underlying message.
-        Any additional columns passed in the table will be passed through in the results when
-        `GribMessage.get_data_with_locations` is called. e.g. if you passed a table with the columns
-        "LocationName, Country, lat, lon" then the fields LocationName and Country would also be present
-        in the results of the message.
-        """
-        if isinstance(locations, (str, os.PathLike)):
-            table = _read_csv(locations)
-        else:
-            table = _to_table(locations)
-
-        _require_columns(table, _LOCATION_FIELDS, " passed locations via arrow")
-
-        if "surrogate_key" not in table.column_names:
-            rows = table.num_rows
-            if rows > _UINT32_MAX:
-                raise ArrowGenericException("Error creating surrogate key Too many locations for a uint32 surrogate key")
-            table = table.add_column(0, pa.field("surrogate_key", pa.uint32()), pa.array(range(rows), pa.uint32()))
-        table = _cast_columns(table, _LOCATION_FIELDS)
-
-        self._core.setLocations(table.column("lat").combine_chunks(), table.column("lon").combine_chunks())
-        self._locations = table
-        self._passthrough.clear()
-        return self
-
-    def with_conversions(self, conversions: TableLike) -> GribReader:
-        """
-        Adds conversions which are applied to each message with a matching parameterId.
-
-        Parameters
-        ----------
-        conversions : str, os.PathLike or Arrow-like
-            A path to a csv (with a header row and matching column names), or anything Arrow-like
-            (pyarrow Table, polars DataFrame ...) containing the columns parameterId (int) and
-            addition_value, subtraction_value, multiplication_value, division_value, ceiling_value
-            (int / float).
-
-        Returns
-        -------
-        GribReader
-            This reader, so calls can be chained.
-
-        Notes
-        -----
-        When the parameterId of a message matches a parameterId in this table the appropriate operation
-        is applied. e.g. to convert from Kelvin to Celsius pass a table with the parameterId and 273.15 in
-        the column subtraction_value.
-        """
-        if isinstance(conversions, (str, os.PathLike)):
-            table = _read_csv(conversions, _CONVERSION_FIELDS)
-        else:
-            table = _to_table(conversions)
-
-        _require_columns(table, _CONVERSION_FIELDS, " passed conversions via arrow")
-        table = _cast_columns(table, _CONVERSION_FIELDS)
-
-        parameter_ids = table.column("parameterId").to_pylist()
-        operands = [(table.column(name).to_pylist(), function) for name, function in _OPERATIONS]
-        for i, parameter_id in enumerate(parameter_ids):
-            for column, function in operands:
-                if column[i] is not None:
-                    # the first row for a parameterId wins
-                    self._conversions.setdefault(parameter_id, (function, column[i]))
-                    break
-        return self
-
     def with_repeatable_iterator(self, repeatable: bool = True) -> GribReader:
         """
         Enables the reader to be iterated multiple times.
@@ -933,245 +1391,10 @@ class GribReader:
         self._core.withRepeatableIterator(bool(repeatable))
         return self
 
-    def __iter__(self) -> GribReader:
-        self._core.startIteration()
-        return self
-
-    def __next__(self) -> GribMessage:
-        message = self._core.next()
-        if message is None:
-            raise StopIteration
-        return GribMessage(message, self)
-
-    def map(
-        self,
-        func: Callable[[GribMessage], _T],
-        *,
-        max_workers: int | None = None,
-        ordered: bool = True,
-        prefetch: int | None = None,
-    ) -> Iterator[_T]:
-        """
-        Applies ``func`` to every message in a pool of threads and yields the results.
-
-        The messages are read sequentially in the calling thread (as by iterating the reader) while ``func(message)``
-        runs in a `concurrent.futures.ThreadPoolExecutor`. Decoding releases the GIL, so
-        ``reader.map(lambda m: m.get_data())`` scales with the number of cores.
-
-        Parameters
-        ----------
-        func : callable
-            Called with each `GribMessage`, in a worker thread. It must not iterate this reader.
-        max_workers : int, optional
-            Number of threads. Defaults to the number of CPUs, at most 32.
-        ordered : bool, default True
-            Yield the results in file order. If False they are yielded as they complete.
-        prefetch : int, optional
-            Maximum number of messages being processed (or waiting to be consumed) at any time, which bounds the
-            memory used. Defaults to 2 * ``max_workers``.
-
-        Returns
-        -------
-        Iterator
-            The results of ``func``. If ``func`` (or reading the file) raises, the exception is raised from the
-            iterator after the work not started yet is cancelled. Closing or dropping the iterator early cancels
-            the remaining work and waits for the messages in progress.
-
-        Notes
-        -----
-        Arguments are validated immediately, the file is read when the iterator is first advanced.
-        Only one `map` / iteration of a reader may run at a time.
-        """
-        workers = _default_workers() if max_workers is None else max_workers
-        if workers < 1:
-            raise ValueError("max_workers must be at least 1")
-        window = 2 * workers if prefetch is None else prefetch
-        if window < 1:
-            raise ValueError("prefetch must be at least 1")
-        return self._map(func, workers, ordered, window)
-
-    def _map(self, func: Callable[[GribMessage], _T], workers: int, ordered: bool, window: int) -> Iterator[_T]:
-        executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gribtoarrow")
-        pending: deque[Future[_T]] = deque()
-        try:
-            messages = iter(self)
-            exhausted = False
-            while True:
-                while not exhausted and len(pending) < window:
-                    try:
-                        message = next(messages)
-                    except StopIteration:
-                        exhausted = True
-                        break
-                    pending.append(executor.submit(func, message))
-                if not pending:
-                    return
-                if ordered:
-                    future = pending.popleft()
-                else:
-                    done, _ = wait(pending, return_when=FIRST_COMPLETED)
-                    future = next(iter(done))
-                    pending.remove(future)
-                yield future.result()
-        finally:
-            # runs on an exception, on close() and when the generator is garbage collected
-            for future in pending:
-                future.cancel()
-            executor.shutdown(wait=True, cancel_futures=True)
-
-    def to_table(self, max_workers: int | None = None, *, with_locations: bool | None = None) -> pa.Table:
-        """
-        Reads every message (in parallel) into one table, in file order.
-
-        Parameters
-        ----------
-        max_workers : int, optional
-            Number of decoding threads, see `map`. Defaults to the number of CPUs, at most 32.
-        with_locations : bool, optional
-            Use `GribMessage.get_data_with_locations` instead of `GribMessage.get_data`. Defaults to True if
-            locations were set on the reader.
-
-        Returns
-        -------
-        pyarrow.Table
-            The rows of `GribMessage.get_data` (value, latitude, longitude) or `GribMessage.get_data_with_locations`
-            of every message, preceded by the columns that identify the message: ``message_id``, ``shortName``,
-            ``parameterId``, ``step``, ``level``, ``typeOfLevel`` and ``datetime`` (the valid time). With locations,
-            ``parameterId`` and ``datetime`` come from the location columns and ``message_id`` etc. are added first.
-            ``shortName`` and ``typeOfLevel`` are dictionary encoded.
-
-        Notes
-        -----
-        The whole result is held in memory: a file with many large messages needs a lot of it.
-        Use `map` to process the messages one at a time instead.
-        """
-        use_locations = self._locations is not None if with_locations is None else with_locations
-        tables = list(self.map(lambda m: _message_table(m, use_locations), max_workers=max_workers))
-        if not tables:
-            return pa.table({name: pa.array([], type) for name, type in _ID_FIELDS.items()})
-        return pa.concat_tables(tables)
-
-    def to_parquet(
-        self: GribReader,
-        path: str | os.PathLike[str],
-        *,
-        max_workers: int | None = None,
-        partition_by: Sequence[str] | None = None,
-        layout: Literal["long", "normalized"] = "long",
-        with_locations: bool | None = None,
-        single_file: bool = False,
-        existing: Literal["error", "overwrite"] = "error",
-        compression: str = "zstd",
-        compression_level: int | None = None,
-        byte_stream_split: bool = False,
-        float32: bool = False,
-        row_group_size: int | None = None,
-        max_rows_per_file: int | None = None,
-        prefetch: int | None = None,
-    ) -> ParquetResult:
-        """
-        Writes every message to a Parquet dataset, decoding *and* writing in parallel.
-
-        A single ``pyarrow.parquet.ParquetWriter`` is serial, so after `map` made decoding fast the Parquet write
-        becomes the bottleneck. Here every worker thread writes its own file(s) (one row group per message), and
-        pyarrow encodes and compresses with the GIL released, so the whole export scales with ``max_workers``.
-        Only about ``prefetch`` messages are in memory at a time.
-
-        Parameters
-        ----------
-        path : str or os.PathLike
-            The dataset directory (the default) or, with ``single_file=True``, the file to write.
-        max_workers : int, optional
-            Number of threads, see `map`. Defaults to the number of CPUs, at most 32.
-        partition_by : sequence of str, optional
-            GRIB keys (as read by `GribMessage.try_get_key`, e.g. ``["shortName", "typeOfLevel"]``) to partition
-            by, hive style: ``shortName=t/typeOfLevel=surface/part-00000003.parquet``. One file per message.
-            The key columns are also kept inside the files, so that reading the files alone (without hive
-            partitioning) gives the same table as `to_table`. A message without the key raises ``ValueError``.
-        layout : {"long", "normalized"}, default "long"
-            ``"long"`` writes the columns of `to_table`. ``"normalized"`` writes two tables under ``path``:
-            ``grid/`` (``grid_id`` int64, ``point`` uint32, ``Latitudes``, ``Longitudes``), written once per
-            distinct grid, and ``values/`` (the identifying columns of `to_table`, then ``grid_id``, ``point`` and
-            ``Values``). Join them on ``grid_id`` and ``point`` to get the long table. It cannot be combined with
-            locations.
-        with_locations : bool, optional
-            As in `to_table`: write `GribMessage.get_data_with_locations`. Defaults to True if locations were set.
-        single_file : bool, default False
-            Write one Parquet file at ``path``, in file order, instead of a directory. Decoding is still parallel,
-            but there is one writer so the write is not. Not with ``partition_by`` or ``layout="normalized"``.
-        existing : {"error", "overwrite"}, default "error"
-            What to do if ``path`` exists: raise `FileExistsError` or replace it.
-        compression : str, default "zstd"
-            Any Parquet codec of pyarrow: "zstd", "snappy", "lz4", "gzip", "brotli" or "none".
-        compression_level : int, optional
-            The codec's level (pyarrow's default if None).
-        byte_stream_split : bool, default False
-            Encode the floating point columns with BYTE_STREAM_SPLIT instead of the dictionary / plain encoding.
-            This can make noisy float data smaller and faster to compress, but on smooth or repetitive data
-            (regular grids) the dictionary wins: measure on your data.
-        float32 : bool, default False
-            Lossy: write ``Values`` (``value`` with locations) as float32, which halves that column.
-        row_group_size : int, optional
-            Maximum rows per row group. By default every message is one row group.
-        max_rows_per_file : int, optional
-            Start a new file in a thread once it holds this many rows (checked between messages, so a file can
-            exceed it by up to one message). Not used for ``partition_by`` or ``single_file``.
-        prefetch : int, optional
-            Passed to `map`: messages in flight at a time. Defaults to 2 * ``max_workers``.
-
-        Returns
-        -------
-        ParquetResult
-            ``path``, the ``files`` written, the number of ``rows`` and ``messages``.
-
-        Raises
-        ------
-        FileExistsError
-            ``path`` exists and ``existing="error"``.
-        ValueError
-            Invalid options, or a ``partition_by`` key that a message does not have.
-
-        Notes
-        -----
-        The output is written to a temporary sibling of ``path`` (``.<name>.tmp-<id>``) which is renamed to
-        ``path`` only after everything was written, and removed if anything fails. A crashed process (kill, power
-        loss) can leave the temporary directory behind but never a half written ``path``. With
-        ``existing="overwrite"`` the old data is moved aside during the swap and put back if the swap fails.
-
-        The order of rows in a dataset is not deterministic with more than one worker. To get the order of
-        `to_table` sort by ``message_id`` (and, in the normalized layout, ``point``)::
-
-            pq.read_table(path).sort_by("message_id")
-
-        The files of a dataset are readable by ``pyarrow.parquet.read_table`` / ``pyarrow.dataset``, polars
-        (``pl.scan_parquet(path + "/**/*.parquet", hive_partitioning=False)``), duckdb and so on.
-        An empty file produces an empty directory (or, with ``single_file``, an empty table).
-        """
-        from ._parquet import to_parquet
-
-        return to_parquet(
-            self,
-            path,
-            max_workers=max_workers,
-            partition_by=partition_by,
-            layout=layout,
-            with_locations=with_locations,
-            single_file=single_file,
-            existing=existing,
-            compression=compression,
-            compression_level=compression_level,
-            byte_stream_split=byte_stream_split,
-            float32=float32,
-            row_group_size=row_group_size,
-            max_rows_per_file=max_rows_per_file,
-            prefetch=prefetch,
-        )
-
     # camelCase aliases (the pre-snake_case API); the same function objects as the snake_case methods
     def withEnabledStationFiltering(self, enableFiltering: bool) -> GribReader:  # noqa: N802, N803
         """Alias of :meth:`with_enabled_station_filtering` (keeps the old keyword name)."""
         return self.with_enabled_station_filtering(enableFiltering)
 
-    withLocations = with_locations
-    withConversions = with_conversions
     withRepeatableIterator = with_repeatable_iterator
+

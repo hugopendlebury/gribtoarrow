@@ -43,7 +43,7 @@ wheel.packages = ["gribtoarrow"]
 wheel.py-api = "cp312"
 cmake.version = ">=3.26"
 build-dir = "build/{wheel_tag}"
-sdist.include = ["tests/*.py"]
+sdist.include = ["tests/*.py", "tests/data/zarr/**"]
 sdist.exclude = ["tests/*.grib", "tests/10times*", "temp_*", "*.ipynb", "dist", "build"]
 
 # eccodes + libaec are built by scripts/build_eccodes.sh. No Arrow libraries are linked (data is exchanged
@@ -61,12 +61,12 @@ test-requires = ["pytest", "polars"]
 test-command = "python -m pytest {project}/tests -p no:cacheprovider -q"
 
 [tool.cibuildwheel.linux]
-before-all = "bash scripts/build_eccodes.sh /tmp/eccodes"
+before-all = "bash scripts/build_eccodes.sh /tmp/eccodes && bash scripts/build_zarr_deps.sh /tmp/eccodes"
 environment = { CMAKE_PREFIX_PATH = "/tmp/eccodes", ECCODES_ROOT = "/tmp/eccodes" }
 repair-wheel-command = "LD_LIBRARY_PATH=/tmp/eccodes/lib:$LD_LIBRARY_PATH auditwheel repair -w {dest_dir} {wheel}"
 
 [tool.cibuildwheel.macos]
-before-all = "bash scripts/build_eccodes.sh $HOME/eccodes-prefix"
+before-all = "bash scripts/build_eccodes.sh $HOME/eccodes-prefix && bash scripts/build_zarr_deps.sh $HOME/eccodes-prefix"
 environment = { MACOSX_DEPLOYMENT_TARGET = "12.0", CMAKE_PREFIX_PATH = "$HOME/eccodes-prefix", ECCODES_ROOT = "$HOME/eccodes-prefix" }
 repair-wheel-command = "DYLD_LIBRARY_PATH=$HOME/eccodes-prefix/lib delocate-wheel --require-archs {delocate_archs} -w {dest_dir} -v {wheel}"
 

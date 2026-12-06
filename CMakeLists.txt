@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(GRIBTOARROW_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(GRIBTOARROW_WITH_ZARR "Build the native Zarr codec support (c-blosc2, zstd, zlib, nlohmann/json)" ON)
 option(GRIBTOARROW_TSAN "Build with ThreadSanitizer (exclusive with GRIBTOARROW_SANITIZE)" OFF)
 
 # SKBUILD_SABI_COMPONENT is "Development.SABIModule" when scikit-build-core builds an abi3 wheel
@@ -53,6 +54,34 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# Zarr codecs: c-blosc2 + zstd (static, from scripts/build_zarr_deps.sh) and the system zlib
+# ---------------------------------------------------------------------------
+if(GRIBTOARROW_WITH_ZARR)
+  if(DEFINED ENV{ZARR_DEPS_ROOT} AND NOT ZARR_DEPS_ROOT)
+    set(ZARR_DEPS_ROOT "$ENV{ZARR_DEPS_ROOT}")
+  endif()
+  if(ZARR_DEPS_ROOT)
+    list(PREPEND CMAKE_PREFIX_PATH "${ZARR_DEPS_ROOT}")
+  endif()
+  # Only the static archives are accepted (never a system shared libzstd / libblosc2), so the wheel does not
+  # depend on, or have to vendor, extra shared libraries. Looked up directly instead of through the installed
+  # Blosc2 CMake config, which would also demand lz4/zlib-ng/zstd config packages.
+  find_library(GTA_BLOSC2_LIBRARY NAMES libblosc2.a blosc2-static.lib HINTS ${ZARR_DEPS_ROOT} PATH_SUFFIXES lib lib64)
+  find_library(GTA_ZSTD_LIBRARY NAMES libzstd.a zstd_static.lib HINTS ${ZARR_DEPS_ROOT} PATH_SUFFIXES lib lib64)
+  find_path(GTA_BLOSC2_INCLUDE_DIR NAMES blosc2.h HINTS ${ZARR_DEPS_ROOT} PATH_SUFFIXES include)
+  find_path(GTA_ZSTD_INCLUDE_DIR NAMES zstd.h HINTS ${ZARR_DEPS_ROOT} PATH_SUFFIXES include)
+  if(NOT GTA_BLOSC2_LIBRARY OR NOT GTA_ZSTD_LIBRARY OR NOT GTA_BLOSC2_INCLUDE_DIR OR NOT GTA_ZSTD_INCLUDE_DIR)
+    message(FATAL_ERROR
+      "Static c-blosc2 and/or zstd not found (libblosc2.a: '${GTA_BLOSC2_LIBRARY}', libzstd.a: '${GTA_ZSTD_LIBRARY}'). "
+      "Build them with scripts/build_zarr_deps.sh <prefix> and add <prefix> to CMAKE_PREFIX_PATH "
+      "(or set ZARR_DEPS_ROOT), or configure with -DGRIBTOARROW_WITH_ZARR=OFF.")
+  endif()
+  find_package(ZLIB REQUIRED)
+  find_package(Threads REQUIRED)
+  message(STATUS "Zarr codecs: ${GTA_BLOSC2_LIBRARY}, ${GTA_ZSTD_LIBRARY}, zlib ${ZLIB_LIBRARIES}")
+endif()
+
+# ---------------------------------------------------------------------------
 # extension module gribtoarrow._core
 # ---------------------------------------------------------------------------
 # STABLE_ABI builds a single cp312-abi3 module on Python >= 3.12 (ignored on older versions)
@@ -66,6 +95,22 @@ nanobind_add_module(_core STABLE_ABI NB_STATIC
 
 target_include_directories(_core PRIVATE src third_party/nanoarrow/include)
 target_link_libraries(_core PRIVATE ${GTA_ECCODES_TARGET})
+
+if(GRIBTOARROW_WITH_ZARR)
+  target_sources(_core PRIVATE src/zarr/codecs.cpp src/zarr/meta.cpp src/zarr/decode.cpp
+    src/zarr/blosc_partial.cpp src/zarr/bindings.cpp)
+  target_compile_definitions(_core PRIVATE GRIBTOARROW_WITH_ZARR=1)
+  # nlohmann/json is a vendored single header (third_party/nlohmann/include/nlohmann/json.hpp)
+  target_include_directories(_core PRIVATE
+    third_party/nlohmann/include "${GTA_BLOSC2_INCLUDE_DIR}" "${GTA_ZSTD_INCLUDE_DIR}")
+  target_link_libraries(_core PRIVATE
+    "${GTA_BLOSC2_LIBRARY}" "${GTA_ZSTD_LIBRARY}" ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+  if(UNIX AND NOT APPLE)
+    # Keep the statically linked blosc2/zstd symbols private to _core.so, so they cannot interpose on (or be
+    # interposed by) the zstd / blosc copies of other extensions in the same process (pyarrow, numcodecs, ...).
+    target_link_options(_core PRIVATE -Wl,--exclude-libs,ALL)
+  endif()
+endif()
 
 if(GRIBTOARROW_SANITIZE)
   target_compile_options(_core PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)

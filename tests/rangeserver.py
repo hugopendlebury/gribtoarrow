@@ -41,8 +41,11 @@ def make_idx(path: Path) -> str:
 class RangeServer:
     """Serves ``files`` (url path -> bytes) on 127.0.0.1 and records every request as ``(path, range header)``."""
 
-    def __init__(self, files: dict[str, bytes], honour_ranges: bool = True):
+    def __init__(self, files: dict[str, bytes], honour_ranges: bool = True, fail_first: int = 0):
+        """``fail_first``: answer the first N requests of every path with 503 (a transient failure)."""
         self.files = files
+        self.fail_first = fail_first
+        self.attempts: dict[str, int] = {}
         self.requests: list[tuple[str, str | None]] = []
         outer = self
 
@@ -50,10 +53,26 @@ class RangeServer:
             def log_message(self, *args):  # silence
                 pass
 
+            def do_HEAD(self):
+                body = outer.files.get(self.path)
+                with outer.lock:
+                    outer.requests.append((self.path, "HEAD"))
+                if body is None:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+
             def do_GET(self):
                 header = self.headers.get("Range")
-                with threading.Lock():
+                with outer.lock:
                     outer.requests.append((self.path, header))
+                    outer.attempts[self.path] = outer.attempts.get(self.path, 0) + 1
+                    transient = outer.attempts[self.path] <= outer.fail_first
+                if transient:
+                    self.send_error(503)
+                    return
                 body = outer.files.get(self.path)
                 if body is None:
                     self.send_error(404)
@@ -63,9 +82,18 @@ class RangeServer:
                     return
                 spec = header.removeprefix("bytes=")
                 start_text, _, end_text = spec.partition("-")
-                start = int(start_text)
-                end = int(end_text) if end_text else len(body) - 1
-                end = min(end, len(body) - 1)
+                if not start_text:  # suffix range: the last N bytes
+                    start = max(0, len(body) - int(end_text))
+                    end = len(body) - 1
+                else:
+                    start = int(start_text)
+                    end = min(int(end_text) if end_text else len(body) - 1, len(body) - 1)
+                if start >= len(body):
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{len(body)}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 self._send(206, body[start : end + 1], {"Content-Range": f"bytes {start}-{end}/{len(body)}"})
 
             def _send(self, status, payload, headers=None):
@@ -77,6 +105,7 @@ class RangeServer:
                 self.wfile.write(payload)
 
         self.honour_ranges = honour_ranges
+        self.lock = threading.Lock()
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
 
@@ -94,4 +123,4 @@ class RangeServer:
 
     def ranged(self, path: str) -> list[str]:
         """The Range headers requested for ``path``."""
-        return [h for p, h in self.requests if p == path and h is not None]
+        return [h for p, h in self.requests if p == path and h not in (None, "HEAD")]

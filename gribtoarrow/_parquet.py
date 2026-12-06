@@ -16,14 +16,14 @@ import threading
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 if TYPE_CHECKING:
-    from ._reader import GribMessage, GribReader
+    from ._reader import _BaseReader
 
 _FLOAT_COLUMNS = ("Latitudes", "Longitudes", "Values", "nearestlatitude", "nearestlongitude", "distance", "value")
 _VALUE_COLUMNS = ("Values", "value")
@@ -266,12 +266,12 @@ class _Grids:
         return gid
 
 
-def _partition_dir(message: GribMessage, keys: Sequence[str]) -> str:
+def _partition_dir(reader: _BaseReader[Any], message: Any, keys: Sequence[str]) -> str:
     parts = []
     for key in keys:
-        value = message.try_get_key(key)
+        value = reader._raw_key(message, key)
         if value is None:
-            raise ValueError(f"partition_by key {key!r} was not found in message {message.get_grib_message_id()}")
+            raise ValueError(f"partition_by key {key!r} was not found in message {reader._field_id(message)}")
         parts.append(f"{quote(key, safe='')}={quote(str(value), safe='')}")
     return os.path.join(*parts)
 
@@ -287,7 +287,7 @@ def _remove(path: str) -> None:
 
 
 def to_parquet(
-    reader: GribReader,
+    reader: _BaseReader[Any],
     path: str | os.PathLike[str],
     *,
     max_workers: int | None,
@@ -304,7 +304,6 @@ def to_parquet(
     max_rows_per_file: int | None,
     prefetch: int | None,
 ) -> ParquetResult:
-    from ._reader import _ID_FIELDS, _message_table
 
     if layout not in ("long", "normalized"):
         raise ValueError(f"layout must be 'long' or 'normalized', not {layout!r}")
@@ -337,9 +336,9 @@ def to_parquet(
     grids = _Grids(writer) if layout == "normalized" else None
     subdir = "values" if layout == "normalized" else ""
 
-    def work(message: GribMessage) -> pa.Table | None:
-        table = _message_table(message, use_locations)
-        partition = _partition_dir(message, keys) if keys else None
+    def work(message: Any) -> pa.Table | None:
+        table = reader._field_table(message, use_locations)
+        partition = _partition_dir(reader, message, keys) if keys else None
         if single_file:
             return table  # written by the consumer in file order
         if grids is not None:
@@ -350,7 +349,7 @@ def to_parquet(
             i = table.schema.get_field_index("Values")
             table = table.add_column(i, "grid_id", pa.repeat(pa.scalar(gid, pa.int64()), n))
             table = table.add_column(i + 1, "point", grids.points(n))
-        writer.write(table, subdir, partition, message.get_grib_message_id())
+        writer.write(table, subdir, partition, reader._field_id(message))
         writer.count(table.num_rows)
         return None
 
@@ -363,7 +362,7 @@ def to_parquet(
         if single_file and writer.messages == 0:
             # an empty file with the to_table schema, so that readers still get the columns
 
-            empty = pa.table({name: pa.array([], t) for name, t in _ID_FIELDS.items()})
+            empty = reader._empty_table()
             writer.write_single(empty)
             writer.close()
         if not single_file and not os.path.isdir(staging):

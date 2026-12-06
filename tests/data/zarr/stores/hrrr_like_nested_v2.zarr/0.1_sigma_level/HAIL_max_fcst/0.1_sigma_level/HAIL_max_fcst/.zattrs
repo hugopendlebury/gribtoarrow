@@ -1,0 +1,8 @@
+{
+  "units": "kg m-2",
+  "coordinates": "time",
+  "_ARRAY_DIMENSIONS": [
+    "projection_y_coordinate",
+    "projection_x_coordinate"
+  ]
+}

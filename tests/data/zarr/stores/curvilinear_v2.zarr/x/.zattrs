@@ -1,0 +1,8 @@
+{
+  "units": "m",
+  "standard_name": "projection_x_coordinate",
+  "axis": "X",
+  "_ARRAY_DIMENSIONS": [
+    "x"
+  ]
+}

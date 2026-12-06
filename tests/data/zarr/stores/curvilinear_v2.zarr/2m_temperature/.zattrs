@@ -1,0 +1,11 @@
+{
+  "units": "K",
+  "long_name": "2 metre temperature",
+  "grid_mapping": "lambert_conformal_conic",
+  "coordinates": "latitude longitude",
+  "_ARRAY_DIMENSIONS": [
+    "time",
+    "y",
+    "x"
+  ]
+}

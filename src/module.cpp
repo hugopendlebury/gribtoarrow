@@ -3,7 +3,9 @@
 // so no Arrow C++ (or pyarrow) library is linked.
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -15,9 +17,16 @@
 
 #include "nanoarrow/nanoarrow.h"
 
+#ifdef GRIBTOARROW_WITH_ZARR
+#include <stdexcept>
+#include "zarr/codecs.hpp"
+void bind_zarr(nanobind::module_& m);
+#endif
+
 #include "arrowdata.hpp"
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
+#include "nearestindex.hpp"
 #include "exceptions/nosuchgribfileexception.hpp"
 #include "exceptions/nosuchlocationsfileexception.hpp"
 #include "exceptions/arrowtablereadercreationexception.hpp"
@@ -81,7 +90,22 @@ nb::object streamCapsule(const ArrowData& data) {
 // Nulls become NaN.
 std::vector<double> importDoubles(nb::handle obj, const char* what) {
     if (!nb::hasattr(obj, "__arrow_c_array__")) {
-        throw InvalidSchemaException(std::string(what) + " must be an Arrow array (it has no __arrow_c_array__)");
+        // numpy float64 arrays (or anything else with a contiguous float64 buffer)
+        Py_buffer view;
+        if (PyObject_GetBuffer(obj.ptr(), &view, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) != 0) {
+            PyErr_Clear();
+            throw InvalidSchemaException(std::string(what) +
+                                         " must be an Arrow array (it has no __arrow_c_array__) or a float64 buffer");
+        }
+        struct BufGuard {
+            Py_buffer* v;
+            ~BufGuard() { PyBuffer_Release(v); }
+        } bufGuard{&view};
+        if (view.format == nullptr || std::string(view.format) != "d" || view.itemsize != sizeof(double)) {
+            throw InvalidSchemaException(std::string(what) + " must be float64");
+        }
+        const auto* p = static_cast<const double*>(view.buf);
+        return std::vector<double>(p, p + view.len / static_cast<Py_ssize_t>(sizeof(double)));
     }
     nb::tuple capsules = nb::cast<nb::tuple>(obj.attr("__arrow_c_array__")());
     if (capsules.size() != 2) {
@@ -154,6 +178,61 @@ NB_MODULE(_core, m)
     m.def("_setNearestRepack", &setNearestRepackEnabled, "enabled"_a);
     // Test hook: 0 = k-d tree (auto), 1 = eccodes nearest search for grids without a bounding box
     m.def("_setNonRegularNearestMode", &setNonRegularNearestMode, "mode"_a);
+
+    nb::class_<NearestIndex>(m, "NearestIndex", R"EOL(
+            Exact nearest point search over a set of grid points given by their latitudes and longitudes
+            (degrees; any grid, including curvilinear 2-D ones flattened to 1-D). Points with a NaN / null
+            coordinate or |lat| > 90 are never returned. Distances are great circle distances in km (the
+            spherical law of cosines, as eccodes reports them) on a sphere of the given radius. Ties are
+            broken by the lowest point index. `max_distance` (km) is the in-domain test: if the nearest
+            point is farther away the index is -1 (the distance is still reported).
+        )EOL")
+        .def("__init__", [](NearestIndex* self, nb::object lats, nb::object lons, double radius,
+                            std::optional<double> maxDistance) {
+                auto vlats = importDoubles(lats, "lats");
+                auto vlons = importDoubles(lons, "lons");
+                if (vlats.size() != vlons.size()) {
+                    throw InvalidSchemaException("lats and lons must have the same length");
+                }
+                nb::gil_scoped_release release;
+                new (self) NearestIndex(vlats.data(), vlons.data(), vlats.size(), radius,
+                                        maxDistance.value_or(std::numeric_limits<double>::infinity()));
+            }, "lats"_a, "lons"_a, "radius"_a = 6371.229, "max_distance"_a = nb::none())
+        .def("__len__", &NearestIndex::size)
+        .def_prop_ro("radius", &NearestIndex::radiusKm)
+        .def_prop_ro("max_distance", [](const NearestIndex& n) -> std::optional<double> {
+                return std::isinf(n.maxDistanceKm()) ? std::nullopt : std::optional<double>(n.maxDistanceKm());
+            })
+        .def("query", [](const NearestIndex& n, double lat, double lon) {
+                NearestIndex::Result r;
+                {
+                    nb::gil_scoped_release release;
+                    r = n.query(lat, lon);
+                }
+                return nb::make_tuple(r.index, r.distance);
+            }, "lat"_a, "lon"_a)
+        .def("query_many", [](const NearestIndex& n, nb::object lats, nb::object lons) {
+                auto qlats = importDoubles(lats, "lats");
+                auto qlons = importDoubles(lons, "lons");
+                if (qlats.size() != qlons.size()) {
+                    throw InvalidSchemaException("lats and lons must have the same length");
+                }
+                const size_t count = qlats.size();
+                auto index = std::make_shared<std::vector<int64_t>>(count);
+                auto distance = std::make_shared<std::vector<double>>(count);
+                {
+                    nb::gil_scoped_release release;
+                    for (size_t i = 0; i < count; ++i) {
+                        const auto r = n.query(qlats[i], qlons[i]);
+                        (*index)[i] = r.index;
+                        (*distance)[i] = r.distance;
+                    }
+                }
+                auto data = std::make_shared<ArrowData>(static_cast<int64_t>(count));
+                data->addInt64s("index", index);
+                data->addDoubles("distance", distance);
+                return data;
+            }, "lats"_a, "lons"_a);
 
     nb::class_<GribReader>(m, "GribReader")
         .def("__init__", [](GribReader* self, const std::string& path) {
@@ -258,4 +337,43 @@ NB_MODULE(_core, m)
                 }
                 return nb::none();
             }, "parameterName"_a);
+#ifdef GRIBTOARROW_WITH_ZARR
+    // Private native self-tests / building blocks for the Zarr reader (see src/zarr/codecs.hpp).
+    m.def("_crc32c", [](nb::bytes data) -> uint32_t {
+            return gta::zarr::crc32c(reinterpret_cast<const uint8_t*>(data.c_str()), data.size());
+        }, "data"_a);
+    m.def("_zarr_selftest", [](nb::bytes chunk, int typesize, int start, int n) -> nb::bytes {
+            const auto* src = reinterpret_cast<const uint8_t*>(chunk.c_str());
+            const size_t size = chunk.size();
+            std::vector<uint8_t> out;
+            try {
+                if (gta::zarr::blosc_typesize(src, size) != typesize) {
+                    throw std::runtime_error("blosc: typesize does not match the chunk header");
+                }
+                nb::gil_scoped_release release;
+                out = gta::zarr::blosc_getitem(src, size, start, n);
+            } catch (const std::exception& e) {
+                throw nb::value_error(e.what());
+            }
+            return nb::bytes(reinterpret_cast<const char*>(out.data()), out.size());
+        }, "chunk"_a, "typesize"_a, "start"_a, "n"_a);
+    m.def("_zarr_decompress", [](nb::bytes data, const std::string& codec, size_t size_hint) -> nb::bytes {
+            const auto* src = reinterpret_cast<const uint8_t*>(data.c_str());
+            const size_t size = data.size();
+            std::vector<uint8_t> out;
+            try {
+                nb::gil_scoped_release release;
+                if (codec == "blosc") out = gta::zarr::blosc_decompress(src, size);
+                else if (codec == "zstd") out = gta::zarr::zstd_decompress(src, size, size_hint);
+                else if (codec == "zlib" || codec == "gzip") out = gta::zarr::zlib_decompress(src, size);
+                else throw std::invalid_argument("unknown codec: " + codec);
+            } catch (const std::invalid_argument& e) {
+                throw nb::value_error(e.what());
+            } catch (const std::exception& e) {
+                throw nb::value_error(e.what());
+            }
+            return nb::bytes(reinterpret_cast<const char*>(out.data()), out.size());
+        }, "data"_a, "codec"_a, "size_hint"_a = 0);
+    bind_zarr(m);
+#endif
 }

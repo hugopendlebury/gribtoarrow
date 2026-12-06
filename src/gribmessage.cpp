@@ -14,6 +14,7 @@
 #include "gribreader.hpp"
 #include "griblocationdata.hpp"
 #include "kdtree.hpp"
+#include "nearestindex.hpp"
 #include "gridarea.hpp"
 #include "arrowdata.hpp"
 #include "exceptions/gribexception.hpp"
@@ -602,29 +603,6 @@ namespace {
             radiusKm = (major + minor) / 2.0 / 1000.0;
             return true;
         }
-
-        // eccodes' geographic_distance_spherical (spherical law of cosines), radius in km, angles in degrees
-        double eccodesDistanceKm(double radius, double lon1, double lat1, double lon2, double lat2) {
-            const double rad = std::acos(0.0) / 90.0;
-            if (lat1 == lat2 && lon1 == lon2) {
-                return 0.0;
-            }
-            if (lon1 >= 360) lon1 -= 360.0;
-            if (lon2 >= 360) lon2 -= 360.0;
-            const double rlat1 = lat1 * rad, rlat2 = lat2 * rad;
-            const double rlon1 = lon1 * rad, rlon2 = lon2 * rad;
-            double a = std::sin(rlat1) * std::sin(rlat2) + std::cos(rlat1) * std::cos(rlat2) * std::cos(rlon2 - rlon1);
-            if (a > 1.0) a = 1.0;
-            if (a < -1.0) a = -1.0;
-            return radius * std::acos(a);
-        }
-
-        // eccodes' normalise_longitude_in_degrees (0..360)
-        double eccodesNormaliseLongitude(double lon) {
-            while (lon < 0) lon += 360;
-            while (lon > 360) lon -= 360;
-            return lon;
-        }
     }
 
     // The eccodes iterator (used by the nearest search, getData and the codes_grib_nearest_* functions) returns the
@@ -747,7 +725,7 @@ namespace {
             indexes[i] = perm.empty() ? static_cast<int>(idx) : perm[idx];
             outlats[i] = gridLats[idx];
             outlons[i] = gridLons[idx];
-            distances[i] = eccodesDistanceKm(radiusKm, eccodesNormaliseLongitude(inlons[i]), inlats[i],
+            distances[i] = sphericalDistanceKm(radiusKm, normaliseLongitude360(inlons[i]), inlats[i],
                                              gridLons[idx], gridLats[idx]);
         }
         return true;
