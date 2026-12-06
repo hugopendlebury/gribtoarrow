@@ -8,7 +8,6 @@ Test files (see the generating notes in each test):
  - other_grids_small.grib2: polar stereographic, reduced gaussian and rotated lat / lon eccodes samples.
 """
 import math
-import time
 
 import random
 
@@ -130,24 +129,25 @@ class TestLambert:
         # all the same) so it must not re-use the first grid's cache entry
         assert keys == [1, 1, 2]
 
-    def test_second_message_is_fast(self, resource):
+    def test_second_message_reuses_the_nearest_search(self, resource):
+        # The nearest search is done once per grid: the second message of the same grid must hit the cache.
+        # (Checked through the cache rather than timings: with the k-d tree the first search takes ~2 ms, too
+        # short for a timing comparison to be reliable on CI runners.)
         rng = random.Random(1)
         n = 2000
         table = pl.DataFrame({"lat": [rng.uniform(25, 45) for _ in range(n)],
                               "lon": [rng.uniform(-120, -95) for _ in range(n)]}).to_arrow()
         reader = GribReader(str(resource / self.path)).with_locations(table)
         messages = iter(reader)
-        first = next(messages)
-        t0 = time.perf_counter()
-        a = first.get_data_with_locations()
-        t_first = time.perf_counter() - t0
-        second = next(messages)
-        t0 = time.perf_counter()
-        b = second.get_data_with_locations()
-        t_second = time.perf_counter() - t0
+        assert reader._core.locationCacheSize() == 0
+        a = next(messages).get_data_with_locations()
+        assert reader._core.locationCacheSize() == 1
+        b = next(messages).get_data_with_locations()
+        assert reader._core.locationCacheSize() == 1
         assert a.num_rows == b.num_rows > 0
         assert a["surrogate_key"].equals(b["surrogate_key"])
-        assert t_second < t_first / 2, (t_first, t_second)
+        assert a["nearestlatitude"].equals(b["nearestlatitude"])
+        assert a["nearestlongitude"].equals(b["nearestlongitude"])
 
 
 class TestMixedFile:

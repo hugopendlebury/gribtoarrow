@@ -9,7 +9,7 @@ Results and analysis: [RESULTS.md](RESULTS.md).
 
 | file | purpose |
 |---|---|
-| `pyproject.toml` | separate uv project (gribtoarrow as a path dependency + eccodes, cfgrib, xarray, pandas, polars, scipy, psutil, matplotlib). A separate project, not a dependency group, so the benchmark-only packages and their lock file never touch the library's own `pyproject.toml` / `uv.lock`, and the benchmark venv can be rebuilt independently. |
+| `pyproject.toml` | separate uv project (gribtoarrow as a path dependency + eccodes, cfgrib, xarray, herbie-data, pandas, polars, scipy, psutil, matplotlib). A separate project, not a dependency group, so the benchmark-only packages and their lock file never touch the library's own `pyproject.toml` / `uv.lock`, and the benchmark venv can be rebuilt independently. |
 | `fetch_data.py` | downloads GFS (idx + HTTP Range, pinned date/cycle) and HRRR, writes `data/manifest.json` with sha256 |
 | `make_derived.py` | builds `multi_grid_mixed.grib2` and `mixed_types.grib` (regional crops, 0.5 deg, GRIB1 conversions) |
 | `run.py` | one configuration (tool, scenario, dataset, N), each repetition in a fresh subprocess |
@@ -17,6 +17,9 @@ Results and analysis: [RESULTS.md](RESULTS.md).
 | `verify.py` | the equivalence checks (JSON per scenario in `results/verify_*.json`) |
 | `probe.py` | small targeted probes used in the "Issues found" section |
 | `report.py` | markdown tables (`results/tables.md`) and PNG charts |
+| `remote_bench.py` | remote subsetting benchmark, `GribReader.from_url` vs Herbie (+ xarray / cfgrib) on live NOAA data (needs network) |
+| `remote_verify.py` | equivalence checks for `remote_bench.py` (messages, values, nearest points vs a brute-force search) |
+| `remote_report.py` | markdown tables from a `results/remote-*.json` |
 | `results/run1/` | run 1 (gribtoarrow `main` before the fixes): raw JSON, verify and probe output; `results/` itself holds run 2 (fixed build) |
 | `tool_gribtoarrow.py`, `tool_eccodes.py`, `tool_xarray.py` | the three implementations of every scenario |
 
@@ -54,6 +57,35 @@ $PY benchmarks/verify.py --all
 $PY benchmarks/probe.py
 $PY benchmarks/report.py results/<run2>.json --carry=results/20261206-021045.json   # rows missing from run 2 come from run 1 (dagger)
 ```
+
+### Remote subsetting benchmark (`remote_bench.py`)
+
+Compares `GribReader.from_url(url, where=regex)` with `Herbie(...).xarray(regex)` (and `Herbie.download` + gribtoarrow, and
+`FastHerbie`) on NOAA GFS 0.25 and HRRR files on AWS S3. It downloads real data (a few MB per run, nothing is committed) and
+needs the date / cycle to still be on the bucket (NOAA keeps only the recent days), so pass a current `--date`. Results:
+[RESULTS.md](RESULTS.md#remote-subsetting-from_url-vs-herbie).
+
+```bash
+export ECCODES_DIR=$PREFIX
+# one run of every tool, 5 timed repetitions each, interleaved tool by tool (about 40 min); writes results/remote-<timestamp>.json
+$PY benchmarks/remote_bench.py --date 2026-12-06 --cycle 0 --runs 5 --tools gta,gta_w1,herbie,herbie_fast,herbie_gta
+$PY benchmarks/remote_bench.py --scenarios S1,S4 --variants long --tools gta,herbie --runs 1     # a quick try
+$PY benchmarks/remote_verify.py --date 2026-12-06 --cycle 0      # equivalence, uses the tables of the untimed first pass
+$PY benchmarks/remote_report.py benchmarks/results/remote-<timestamp>.json
+```
+
+* Scenarios: `S1` GFS 2 m TMP (1 message), `S2` GFS TMP/UGRD/VGRD/HGT at 1000/850/500 mb (12), `S3` GFS 2 m TMP f000-f015
+  every 3 h (6 files), `S4` HRRR 2 m TMP (1), `S5` HRRR TMP/UGRD/VGRD at 850/700/500 mb + 2 m / 10 m (12). Variants: `long`
+  (every grid point) and `points` (nearest grid point of 1,000 seeded locations).
+* Use ONE cycle for all tools. GFS 06z / 12z appear on the bucket hours after the nominal time, HRRR hourly runs earlier:
+  check with `curl -I <url>.idx` first.
+* Every run is a fresh process. The Herbie cache (`benchmarks/data/herbie_cache`, git ignored) is wiped before every run,
+  and Herbie is always given that `save_dir` explicitly, so `~/.config/herbie/config.toml` (and its `save_dir`) is not used
+  and nothing is written outside the benchmark directory. The driver also removes the cache at the end.
+* Herbie's HTTP requests are counted by wrapping `requests.sessions.Session.send`, gribtoarrow's by wrapping its
+  urllib fetch functions (`_remote._fetch_http` for ranges, `index.read_bytes` for the index).
+* The link matters: the driver measures the time to first byte and the throughput of a 32 MB ranged GET at the start, during
+  and at the end, and stores them in the result JSON.
 
 ALWAYS export `ECCODES_DIR` before running anything: without it eccodes-python/cfgrib load the system libeccodes
 (2.32.1 on the benchmark machine) and the comparison is no longer "same library" (the scripts print a warning).

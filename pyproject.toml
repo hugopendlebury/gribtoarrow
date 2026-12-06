@@ -30,6 +30,9 @@ test = [
     "polars>=1.0",
 ]
 
+[tool.pytest.ini_options]
+markers = ["network: downloads from the internet (skipped unless run with -m network or GRIBTOARROW_NETWORK=1)"]
+
 [tool.uv]
 default-groups = ["dev", "test"]
 

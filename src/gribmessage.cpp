@@ -54,6 +54,16 @@ namespace {
         return longitude;
     }
 
+    // A decode buffer of at least `size` doubles, one per thread (a message is 1.9M doubles for HRRR) and
+    // reused by the calls of that thread
+    std::vector<double>& threadScratch(size_t size) {
+        thread_local std::vector<double> scratch;
+        if (scratch.size() < size) {
+            scratch.resize(size);
+        }
+        return scratch;
+    }
+
     template <typename T>
     std::vector<T> allocateVector(size_t n, const char* what) {
         try {
@@ -221,17 +231,81 @@ namespace {
             throw GribException("Negative numberOfPoints in message");
         }
 
-        auto lats = allocateShared<double>(numberOfPoints, "latitudes");
-        auto lons = allocateShared<double>(numberOfPoints, "longitudes");
-        auto values = allocateShared<double>(numberOfPoints, "values");
+        // codes_grib_get_data builds an eccodes iterator, which computes the latitude / longitude of every point
+        // (most of the time for lambert grids) while holding an eccodes global lock, so it neither runs in
+        // parallel nor needs repeating: the coordinates only depend on the grid. They are computed by the first
+        // message with a grid and shared by the others, which then only decode the values.
+        std::unique_ptr<GridArea> area;
+        try {
+            area = getGridArea();
+        } catch (const GribException&) {
+            // not a grid we can identify: no sharing
+        }
 
-        auto err = codes_grib_get_data(h.get(), lats->data(), lons->data(), values->data());
-        if (err != 0) {
+        std::shared_ptr<std::vector<double>> lats;
+        std::shared_ptr<std::vector<double>> lons;
+        std::shared_ptr<std::vector<double>> values;
+        auto fail = [&](int err) {
             std::ostringstream oss;
             oss << "Error calling codes_grib_get_data got error code " << err
                 << " (" << codes_get_error_message(err) << ") whilst processing message id " << _message_id
                 << " whilst processing file " << _reader->getFilePath();
             throw GribException(oss.str());
+        };
+        // Everything from the iterator, as codes_grib_get_data returns it
+        auto decodeAll = [&]() {
+            lats = allocateShared<double>(numberOfPoints, "latitudes");
+            lons = allocateShared<double>(numberOfPoints, "longitudes");
+            values = allocateShared<double>(numberOfPoints, "values");
+            auto err = codes_grib_get_data(h.get(), lats->data(), lons->data(), values->data());
+            if (err != 0) {
+                fail(err);
+            }
+        };
+
+        if (!area) {
+            decodeAll();
+        } else {
+            std::shared_ptr<std::vector<double>> firstValues;
+            auto geometry = _reader->getOrBuildGeometry(*area, [&]() {
+                decodeAll();
+                firstValues = values;
+                auto built = std::make_unique<GridGeometry>();
+                built->latitudes = lats;
+                built->longitudes = lons;
+                built->perm = iteratorToValuesPermutation();
+                return built;
+            });
+            lats = geometry->latitudes;
+            lons = geometry->longitudes;
+            if (firstValues) {
+                values = firstValues;
+            } else {
+                const size_t n = static_cast<size_t>(numberOfPoints);
+                size_t size = 0;
+                const bool usable = codes_get_size(h.get(), "values", &size) == 0 && size == n &&
+                                    lats->size() == n && (geometry->perm.empty() || geometry->perm.size() == n);
+                if (!usable) {
+                    decodeAll();  // unexpected shape: do it the long way
+                } else {
+                    values = allocateShared<double>(numberOfPoints, "values");
+                    if (geometry->perm.empty()) {
+                        auto err = codes_get_double_array(h.get(), "values", values->data(), &size);
+                        if (err != 0) {
+                            fail(err);
+                        }
+                    } else {
+                        auto& raw = threadScratch(n);
+                        auto err = codes_get_double_array(h.get(), "values", raw.data(), &size);
+                        if (err != 0) {
+                            fail(err);
+                        }
+                        for (size_t k = 0; k < n; ++k) {
+                            (*values)[k] = raw[geometry->perm[k]];
+                        }
+                    }
+                }
+            }
         }
 
         auto data = std::make_shared<ArrowData>(numberOfPoints);
@@ -716,15 +790,15 @@ namespace {
         return copy;
     }
 
-    GribLocationData* GribMessage::getLocationData(const GridArea& gridArea) {
+    std::shared_ptr<GribLocationData> GribMessage::getLocationData(const GridArea& gridArea) {
+        // Built once per grid (see GribReader::getOrBuildLocationData); the build only reads this message's handle
+        return _reader->getOrBuildLocationData(gridArea, [&]() {
+            return gridArea.m_isBoundingBox ? buildBoundingBoxLocationData(gridArea)
+                                            : buildNonBoundingBoxLocationData(gridArea);
+        });
+    }
 
-        if (auto cached = _reader->getLocationDataFromCache(gridArea)) {
-            return cached;
-        }
-
-        if (!gridArea.m_isBoundingBox) {
-            return getNonBoundingBoxLocationData(gridArea);
-        }
+    std::unique_ptr<GribLocationData> GribMessage::buildBoundingBoxLocationData(const GridArea& gridArea) {
 
         auto rows = std::make_shared<std::vector<int64_t>>(_reader->getLocationsInArea(gridArea));
         const long numberOfPoints = static_cast<long>(rows->size());
@@ -770,7 +844,7 @@ namespace {
         cache_data->nearestLatitude = std::move(outlats);
         cache_data->nearestLongitude = std::move(outlons);
 
-        return _reader->addLocationDataToCache(gridArea, std::move(cache_data));
+        return cache_data;
     }
 
     // Lookup for grids without a lat / lon bounding box (lambert, polar stereographic, mercator, rotated,
@@ -778,7 +852,7 @@ namespace {
     // the domain, so the location is inside the grid only if that point is within getDomainToleranceKm().
     // With station filtering enabled the other locations are dropped. With it disabled they raise a
     // GribException (as eccodes does for locations outside a regular_ll grid).
-    GribLocationData* GribMessage::getNonBoundingBoxLocationData(const GridArea& gridArea) {
+    std::unique_ptr<GribLocationData> GribMessage::buildNonBoundingBoxLocationData(const GridArea& gridArea) {
 
         const auto& allLats = _reader->locationLatitudes();
         const auto& allLons = _reader->locationLongitudes();
@@ -951,7 +1025,7 @@ namespace {
         cache_data->distance = std::move(keptDistances);
         cache_data->nearestLatitude = std::move(keptLats);
         cache_data->nearestLongitude = std::move(keptLons);
-        return _reader->addLocationDataToCache(gridArea, std::move(cache_data));
+        return cache_data;
     }
 
     std::pair<long, std::shared_ptr<ArrowData>> GribMessage::getLocationValues() {
@@ -982,7 +1056,7 @@ namespace {
                 size_t size = 0;
                 ret_code = codes_get_size(h.get(), "values", &size);
                 if (ret_code == 0) {
-                    auto& scratch = _reader->scratchValues(size);
+                    auto& scratch = threadScratch(size);
                     ret_code = codes_get_double_array(h.get(), "values", scratch.data(), &size);
                     if (ret_code == 0) {
                         const int* indexes = location_data->indexes.data();

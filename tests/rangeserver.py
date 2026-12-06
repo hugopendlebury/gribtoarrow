@@ -1,0 +1,97 @@
+"""Helpers for the byte range tests: split a GRIB file into messages, write a wgrib2 style index for it and serve
+files over HTTP with ``Range`` support (http.server's SimpleHTTPRequestHandler has none)."""
+
+import http.server
+import threading
+from pathlib import Path
+
+import gribtoarrow
+
+
+def message_ranges(data: bytes) -> list[tuple[int, int]]:
+    """(offset, length) of each message of a file made only of concatenated GRIB1 / GRIB2 messages."""
+    ranges = []
+    offset = 0
+    while offset < len(data):
+        assert data[offset : offset + 4] == b"GRIB", f"no GRIB at {offset}"
+        edition = data[offset + 7]
+        if edition == 2:
+            length = int.from_bytes(data[offset + 8 : offset + 16], "big")
+        else:
+            length = int.from_bytes(data[offset + 4 : offset + 7], "big")
+        assert data[offset + length - 4 : offset + length] == b"7777"
+        ranges.append((offset, length))
+        offset += length
+    return ranges
+
+
+def make_idx(path: Path) -> str:
+    """A wgrib2 style .idx for a GRIB file (lines like ``3:1234:d=2024031700:TMP:2 m above ground:anl:``)."""
+    data = path.read_bytes()
+    lines = []
+    for number, ((offset, _), message) in enumerate(zip(message_ranges(data), gribtoarrow.GribReader(path)), start=1):
+        level = f"{message.get_numeric_parameter_or_default('level', 0)} {message.get_string_parameter_or_default('typeOfLevel')}"
+        lines.append(
+            f"{number}:{offset}:d={message.get_date_numeric()}00:{message.get_short_name().upper()}:{level}:"
+            f"{message.get_step()} hour fcst:"
+        )
+    return "\n".join(lines) + "\n"
+
+
+class RangeServer:
+    """Serves ``files`` (url path -> bytes) on 127.0.0.1 and records every request as ``(path, range header)``."""
+
+    def __init__(self, files: dict[str, bytes], honour_ranges: bool = True):
+        self.files = files
+        self.requests: list[tuple[str, str | None]] = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):  # silence
+                pass
+
+            def do_GET(self):
+                header = self.headers.get("Range")
+                with threading.Lock():
+                    outer.requests.append((self.path, header))
+                body = outer.files.get(self.path)
+                if body is None:
+                    self.send_error(404)
+                    return
+                if header is None or not outer.honour_ranges:
+                    self._send(200, body)
+                    return
+                spec = header.removeprefix("bytes=")
+                start_text, _, end_text = spec.partition("-")
+                start = int(start_text)
+                end = int(end_text) if end_text else len(body) - 1
+                end = min(end, len(body) - 1)
+                self._send(206, body[start : end + 1], {"Content-Range": f"bytes {start}-{end}/{len(body)}"})
+
+            def _send(self, status, payload, headers=None):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(payload)))
+                for key, value in (headers or {}).items():
+                    self.send_header(key, value)
+                self.end_headers()
+                self.wfile.write(payload)
+
+        self.honour_ranges = honour_ranges
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def ranged(self, path: str) -> list[str]:
+        """The Range headers requested for ``path``."""
+        return [h for p, h in self.requests if p == path and h is not None]

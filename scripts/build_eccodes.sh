@@ -72,6 +72,9 @@ cmake --build "$WORK/libaec-build" -j "$JOBS"
 cmake --install "$WORK/libaec-build"
 
 # ---- eccodes ----------------------------------------------------------------
+# ENABLE_ECCODES_THREADS (default OFF) makes eccodes guard its global state (context, definition / accessor
+# caches, handle bookkeeping) with pthread mutexes. Without it concurrent use of separate handles from several
+# threads is a data race, and gribtoarrow's parallel decoding (GribReader.map / to_table) relies on it.
 # JPG (openjpeg) is OFF: only affects JPEG2000-packed GRIB; CCSDS/AEC (via libaec) and simple/complex packing are supported.
 fetch "$ECCODES_URL" "$ECCODES_SHA256" "$WORK/eccodes.tar.gz"
 mkdir "$WORK/eccodes-src" && tar -xzf "$WORK/eccodes.tar.gz" -C "$WORK/eccodes-src" --strip-components=1
@@ -82,6 +85,7 @@ cmake -S "$WORK/eccodes-src" -B "$WORK/eccodes-build" \
   -DENABLE_MEMFS=ON \
   -DENABLE_FORTRAN=OFF -DENABLE_NETCDF=OFF -DENABLE_JPG=OFF -DENABLE_PYTHON=OFF \
   -DENABLE_AEC=ON \
+  -DENABLE_ECCODES_THREADS=ON \
   -DENABLE_EXAMPLES=OFF -DENABLE_BUILD_TOOLS=OFF -DENABLE_TESTS=OFF \
   ${EXTRA[@]+"${EXTRA[@]}"}
 cmake --build "$WORK/eccodes-build" -j "$JOBS"

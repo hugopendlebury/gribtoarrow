@@ -474,3 +474,220 @@ The original reproductions are kept for reference (`results/run1/probe.json` has
 * Benchmark env: `uv.lock` points at the relative path `..` (this worktree's gribtoarrow); the run 2 build was installed from
   a separate checkout with `uv pip install --reinstall-package` (README), so the lock file does not describe the run 2
   environment; the commit is in the results JSON instead.
+
+## Remote subsetting: from_url vs Herbie
+
+How long does it take to get a handful of messages out of NOAA's big GRIB files on AWS S3 into a long-format Arrow table, with
+`GribReader.from_url(url, where=regex)` and with Herbie (+ xarray / cfgrib)? Harness: `remote_bench.py`, checks:
+`remote_verify.py`, tables: `remote_report.py` (README: "Remote subsetting benchmark"). Raw data:
+`results/remote-20261206-085920.json` (the 5-repetition run, the main results below),
+`results/remote-20261206-081234-goodlink-partial.json` (a run that was cut short by network trouble; only its first
+repetition is complete, it was measured on a faster link and is listed separately) and `results/remote_verify.json`.
+
+**Network timings depend on the link. Read these numbers as "what happened on this link in this hour", not as constants.**
+
+### Method
+
+* **Data / cycle:** NOAA GFS 0.25 deg (`pgrb2.0p25`) and HRRR conus `wrfsfc` on the public S3 buckets, **model run
+  2026-12-06 00z for every tool**. GFS 06z / 12z / 18z were still 404 (HRRR 06z existed), so 00z was the one common cycle
+  (checked with `curl -I` on the `.idx` files).
+* **Tools:** `gta` = `GribReader.from_url(url, where=regex).to_table()` (default number of decoding threads; `gta_w1` is the
+  same with `max_workers=1`). `herbie` = `Herbie(...).xarray(regex)` (cfgrib engine, float32), one `Herbie` object per file in
+  a loop. `FastHerbie` (S3 only) = `FastHerbie(...).xarray(regex)` (threads over the files). `herbie_gta` =
+  `Herbie.download(regex)` to a local subset file, then `GribReader(local_file).to_table()`, which separates the transfer from the decode.
+* **Variants:** `long` = every grid point, long format. `points` = nearest grid point of 1,000 seeded locations
+  (gribtoarrow `with_locations`; Herbie `.sel(method="nearest")` on the regular GFS grid, a scipy `cKDTree` over the 2-D
+  lat/lon of the HRRR grid, built once per run).
+* **Scenarios:** S1 GFS f000 `:TMP:2 m above ground:` (1 message). S2 GFS f000 TMP/UGRD/VGRD/HGT at 1000/850/500 mb (12).
+  S3 GFS 2 m TMP f000-f015 every 3 h (6 files, 6 messages). S4 HRRR wrfsfcf00 2 m TMP (1). S5 HRRR f00 TMP/UGRD/VGRD at
+  850/700/500 mb + TMP 2 m + UGRD/VGRD 10 m (12 messages).
+* **Measurement:** fresh process per run; an untimed first pass (also the verification pass), then 5 timed runs per
+  configuration, **interleaved tool by tool** (all tools of scenario 1, then scenario 2, ..., then repetition 2) so link
+  drift hits all tools alike. Median (min-max). Wall time and peak RSS come from the parent (`wait4`), so they include
+  interpreter start and imports (about 0.2 s). The Herbie cache directory (`benchmarks/data/herbie_cache`, passed explicitly
+  as `save_dir`; `~/.config/herbie/config.toml` is not used) was wiped before every run, so every Herbie run fetches the
+  `.idx` and the data and writes a subset file. 1,000 locations, same seed for every tool.
+* **Counting:** Herbie's requests by wrapping `requests.sessions.Session.send`; gribtoarrow's by wrapping its urllib fetch
+  functions. "MB downloaded" is the sum of the response bodies (index + ranges; a HEAD has none), decimal MB.
+* **Phases:** gta: `index` (the `.idx` GET inside `from_url`), `ranges` (all range requests), `decode` (`to_table`).
+  Herbie: `init` (its two existence HEADs per file, plus the first `import herbie`, which I estimate at 0.2-0.3 s from the
+  difference between S1 and S3 per file), `index` (`.idx` GET + regex), `download` (`Herbie.download`), `cfgrib` (open + load +
+  Herbie bookkeeping), `to Arrow` (xarray to the common table).
+* **Environment:** Apple M2 Pro, 10 cores, macOS 27.2.1 arm64, Python 3.12.6, uv 0.10.0. gribtoarrow 0.3.0 at commit
+  `1e305070e4dfd888403d30c971be8358f927ba5f` (branch `bytes-and-parallel`, built against the thread-enabled libeccodes
+  **2.41.0**), herbie-data 2025.12.0, cfgrib 0.9.15.1, eccodes-python 2.41.0 (the same libeccodes via `ECCODES_DIR` +
+  `ECCODES_PYTHON_USE_FINDLIBS=1`), xarray 2026.12.0, requests 2.34.2, pandas 3.1.2, pyarrow 26.0.1, numpy 2.5.5,
+  scipy 1.18.1, pyproj 3.8.0.
+
+### The link
+
+One ranged GET of 32 MB from the middle of the GFS f000 file (one connection) and 5 HEADs of the `.idx`, measured by the driver:
+
+| time (UTC, 2026-12-06) | when | one-connection throughput | time to first byte, ranged GET | HEAD of the .idx (median) |
+|---|---|---|---|---|
+| 08:12 | start of the partial run | 7.2 MB/s (60 Mbit/s) | 0.33 s | 0.32 s |
+| 09:01 | start of the main run | 0.23 MB/s (2 Mbit/s) | 0.45 s | 0.60 s |
+| 09:23 | | 0.56 MB/s (5 Mbit/s) | 0.38 s | 0.35 s |
+| 09:38 | | 0.56 MB/s (5 Mbit/s) | 0.31 s | 0.36 s |
+| 09:46 | end of the main run | 0.63 MB/s (5 Mbit/s) | 0.32 s | 0.37 s |
+
+The link to S3 degraded at about 08:40 (the first attempt saw connection resets and read timeouts in every tool and was
+stopped, its first repetition is kept) and had **not recovered** an hour later when the main run was made: 2-5 Mbit/s for a single
+connection against 60 Mbit/s before, round trips of 0.3-0.5 s throughout. The main run is therefore **bandwidth-bound**: S2
+moves 9.2 MB in about 9-10 s with gribtoarrow's 8 parallel connections, which is only about 1 MB/s in total.
+
+### Results, main run (5 repetitions, 09:01-09:46 UTC, slow link)
+
+Median wall seconds (min-max), MB downloaded, HTTP requests (median per run), peak RSS in MB. Variant `long`:
+
+| scenario | tool | wall s | MB downloaded | requests | peak RSS MB |
+|---|---|---|---|---|---|
+| S1 GFS 2 m, 1 msg | gribtoarrow `from_url` | **2.11** (1.86-2.61) | 0.90 | 2 | 244 |
+| | Herbie + xarray | 3.49 (3.12-4.42) | 0.90 | 4 | 260 |
+| | Herbie download + gribtoarrow | 3.07 (2.93-4.01) | 0.90 | 4 | 276 |
+| S2 GFS, 12 msgs | gribtoarrow `from_url` | **10.45** (5.08-11.56) | 9.20 | 8 | 1139 |
+| | gribtoarrow, 1 decode thread | 12.43 (8.52-19.30) | 9.20 | 8 | 1087 |
+| | Herbie + xarray | 12.70 (11.86-16.09) | 9.20 | 10 | 900 |
+| | Herbie download + gribtoarrow | 15.21 (13.80-24.71) | 9.20 | 10 | 1156 |
+| S3 GFS, 6 files | gribtoarrow `from_url`, loop | **11.98** (11.82-14.24) | 5.45 | 12 | 731 |
+| | Herbie + xarray, loop | 16.18 (14.92-18.00) | 5.45 | 24 | 598 |
+| | FastHerbie + xarray | 12.82 (11.23-13.83) | 5.45 | 24 | 593 |
+| | Herbie download + gribtoarrow | 16.81 (14.71-20.94) | 5.45 | 24 | 760 |
+| S4 HRRR 2 m, 1 msg | gribtoarrow `from_url` | **2.39** (1.98-3.81) | 1.15 | 2 | 353 |
+| | Herbie + xarray | 4.01 (3.12-4.78) | 1.15 | 4 | 347 |
+| | Herbie download + gribtoarrow | 2.87 (2.70-5.14) | 1.15 | 4 | 384 |
+| S5 HRRR, 12 msgs | gribtoarrow `from_url` | **11.81** (11.14-13.32) | 10.97 | 9 | 2002 |
+| | gribtoarrow, 1 decode thread | 14.96 (11.40-22.55) | 10.97 | 9 | 1894 |
+| | Herbie + xarray | 19.54 (12.49-20.51) | 10.97 | 11 | 1310 |
+| | Herbie download + gribtoarrow | 16.27 (13.99-21.01) | 10.97 | 11 | 2015 |
+
+Variant `points` (nearest grid point of 1,000 locations, so 1,000 rows per message and little memory):
+
+| scenario | tool | wall s | MB downloaded | requests | peak RSS MB |
+|---|---|---|---|---|---|
+| S1 | gribtoarrow `from_url` | **2.27** (1.84-2.96) | 0.90 | 2 | 155 |
+| | Herbie + xarray | 3.45 (3.30-4.17) | 0.90 | 4 | 235 |
+| | Herbie download + gribtoarrow | 3.01 (2.85-3.18) | 0.90 | 4 | 186 |
+| S2 | gribtoarrow `from_url` | **9.75** (4.72-12.90) | 9.20 | 8 | 323 |
+| | gribtoarrow, 1 decode thread | 6.67 (5.02-12.70) | 9.20 | 8 | 174 |
+| | Herbie + xarray | 13.25 (11.71-17.65) | 9.20 | 10 | 293 |
+| | Herbie download + gribtoarrow | 12.14 (10.44-23.50) | 9.20 | 10 | 344 |
+| S3 | gribtoarrow `from_url`, loop | 12.30 (9.90-13.64) | 5.45 | 12 | 164 |
+| | Herbie + xarray, loop | 16.28 (14.80-17.20) | 5.45 | 24 | 278 |
+| | FastHerbie + xarray | 12.61 (10.85-14.77) | 5.45 | 24 | 320 |
+| | Herbie download + gribtoarrow | 16.67 (16.10-17.90) | 5.45 | 24 | 195 |
+| S4 | gribtoarrow `from_url` | **2.70** (2.34-3.48) | 1.15 | 2 | 280 |
+| | Herbie + xarray | 3.95 (3.71-5.13) | 1.15 | 4 | 400 |
+| | Herbie download + gribtoarrow | 3.62 (3.42-4.94) | 1.15 | 4 | 312 |
+| S5 | gribtoarrow `from_url` | **9.51** (8.91-18.04) | 10.97 | 9 | 524 |
+| | gribtoarrow, 1 decode thread | 11.09 (6.93-14.78) | 10.97 | 9 | 314 |
+| | Herbie + xarray | 20.17 (16.76-23.82) | 10.97 | 11 | 557 |
+| | Herbie download + gribtoarrow | 16.28 (12.01-21.61) | 10.97 | 11 | 537 |
+
+The 1-thread gribtoarrow rows of S2 / S5 `points` are faster than the default-thread rows only because the transfer, which
+varies a lot with the link, dominates; the `decode` phase itself is 0.20 vs 0.27 s. They do not show that fewer threads are faster.
+
+### One repetition on the faster link (08:12-08:38 UTC; 60 Mbit/s measured at 08:12; `long`, `points` in brackets)
+
+Single runs, so no spread is known. This is an anecdote that shows how much the transfer phase moves with the link, not a result.
+
+| scenario | gribtoarrow `from_url` | Herbie + xarray | Herbie download + gribtoarrow |
+|---|---|---|---|
+| S1 | 1.95 s (1.96) | 5.06 s (3.38) | 2.96 s (3.22) |
+| S2 | 6.33 s (8.14) | 14.93 s (10.84) | 17.28 s (9.41) |
+| S3 | 11.12 s (9.50) | 14.34 s (17.05); FastHerbie 12.98 (13.08) | 14.12 s (14.45) |
+| S4 | 2.01 s (2.21) | 3.14 s (3.65) | 2.97 s (4.97) |
+| S5 | 12.62 s (5.74) | 10.92 s (12.80) | 14.74 s (13.66) |
+
+(A smoke run made just before, also on the fast link and not kept, gave `long` S2 2.9 s vs 9.2 s, S3 8.6 s vs 14.3 s and
+S5 4.4 s vs 10.7 s for gribtoarrow vs Herbie: the same direction, smaller gribtoarrow times. The same configuration varies
+2-4x between runs on this link; S5 `long` above even has Herbie ahead.)
+
+### Phase breakdown (main run, median seconds inside the worker process)
+
+`long` variant. The `points` variant differs only in `decode` / `to Arrow`, see the `remote_report.py` output.
+
+| scenario | tool | worker | phases |
+|---|---|---|---|
+| S1 | gribtoarrow | 1.91 | index 0.47, ranges 1.07, decode 0.16 |
+| | Herbie + xarray | 3.26 | init (2 HEADs + import) 1.01, index 0.50, download 1.19, cfgrib 0.40, to Arrow 0.01 |
+| S2 | gribtoarrow | 10.09 | index 0.47, ranges 9.24, decode 0.21 |
+| | Herbie + xarray | 12.46 | init 1.02, index 0.50, download 10.17, cfgrib 0.61, to Arrow 0.18 |
+| S3 | gribtoarrow (6 files in a loop) | 11.72 | index 2.83 (6 GETs), ranges 8.38, decode 0.33 |
+| | Herbie + xarray (loop) | 15.97 | init 4.67, index 2.99, download 7.73, cfgrib 0.50, to Arrow 0.09 |
+| | FastHerbie | 12.60 | init 1.06, download + cfgrib 11.16, to Arrow 0.08 |
+| S4 | gribtoarrow | 2.19 | index 0.35, ranges 1.44, decode 0.25 |
+| | Herbie + xarray | 3.80 | init 1.01, index 0.39, download 1.82, cfgrib 0.42, to Arrow 0.02 |
+| S5 | gribtoarrow | 11.29 | index 0.39, ranges 10.40, decode 0.36 |
+| | Herbie + xarray | 19.21 | init 1.07, index 0.39, download 16.46, cfgrib 0.77, to Arrow 0.31 |
+
+* **Same payload.** Herbie and gribtoarrow download exactly the same bytes in every scenario (0.90, 9.20, 5.45, 1.15 and
+  10.97 MB: the `.idx` of each file plus the selected messages) with the same number of range requests (S2: 7, S5: 8; Herbie
+  fetches each contiguous group of `.idx` lines, gribtoarrow merges touching ranges, which is the same thing here). Herbie
+  adds two HEADs per file (existence of the GRIB and of its `.idx`): 24 requests vs 12 for S3.
+* **Where the difference comes from** on this link: (1) Herbie's two HEADs and set-up, about 0.8-1.0 s per file, which is
+  half of S1's total and 4.7 s of S3's 16 s; (2) cfgrib's open and load of the subset file, 0.4-0.8 s; (3) the range GETs,
+  which gribtoarrow issues from 8 threads and Herbie one after the other. On a bandwidth-bound link (3) is worth little (S2
+  download 10.2 s vs 9.2 s); on the faster link the single S2 repetition was 6.3 s vs 14.9 s. `herbie_gta` (Herbie's sequential
+  transfer, then a local gribtoarrow read) lands between the two or at Herbie's level, i.e. the transfer is where the
+  time goes and decoding is not.
+* **Decoding is small next to the transfer** here: 0.16-0.36 s for gribtoarrow's `long` decode against 0.4-0.8 s for cfgrib's open and load.
+  `max_workers=1` roughly doubles `decode` for 12 messages (S2 0.46 vs 0.21 s, S5 0.74 vs 0.36 s) and makes no difference for one message.
+* **S3, files in a loop.** gribtoarrow's six `from_url` calls ran one after the other, which costs six index round trips
+  (2.8 s) plus the ranges. FastHerbie (threads over the files) finished at about the same time (12.8 s vs 12.0 s) and was
+  21% faster than Herbie in a loop (16.2 s). A thread pool around `from_url` was not measured. The link capped the
+  total throughput at roughly 0.6-1 MB/s, so parallelism over files could show little benefit.
+* **Memory.** gribtoarrow's `long` runs have the highest peak RSS (S5 2.0 GB against 1.3 GB). That is the table itself:
+  float64 `Latitudes`, `Longitudes`, `Values` plus identifying columns for 22.9 M rows, held by `to_table()` and then
+  concatenated, against float32 arrays in xarray (the harness builds the same long columns from Herbie's data afterwards, and
+  its table is smaller only because of the float32 values). Use `reader.map` to process one message at a time. For `points`
+  both tools are in the 150-560 MB range.
+
+### Equivalence (`remote_verify.py`, `results/remote_verify.json`)
+
+* **Messages.** Every tool returns the same set of messages, keyed by (shortName, typeOfLevel, level, step), as gribtoarrow:
+  1, 12, 6, 1 and 12 messages in S1-S5, none missing, extra or duplicated. cfgrib merged and dropped nothing in these requests. It
+  renames variables (`2t` becomes `t2m`, `10u` becomes `u10`, `10v` becomes `v10`; `t`, `u`, `v`, `gh` keep their names), so the
+  harness uses the `GRIB_shortName` and `GRIB_typeOfLevel` attributes, which match eccodes'. Herbie returns one dataset for S2 and
+  a **list of three datasets for S5** (isobaric levels, 2 m, 10 m); a user has to merge or index them.
+* **`.idx` lines.** No wgrib2 sub-message lines (`n.1`, `n.2`) in the six GFS and one HRRR `.idx` files used, and none of the
+  selected lines is a duplicate. Duplicate-looking lines exist in GFS `f003` and `f006` (two pairs of APCP / ACPCP `surface` lines
+  with the same description at consecutive offsets); no scenario selects them. The other forecast hours were not checked.
+* **Values, `long` variant.** Joined on the coordinates (longitude modulo 360, rounded to 1e-6 deg; in fact all grids came back
+  in the same order) and compared as float32 (cfgrib's default is float32, and Herbie does not change it; that is a
+  Herbie / cfgrib default, not a gribtoarrow difference): **bit identical for every grid point**, 1,038,240 / 12,458,880 /
+  6,229,440 / 1,905,141 / 22,861,692 rows in S1 / S2 / S3 / S4 / S5, 0 mismatches, NaN aligned with null. FastHerbie the same (S3).
+* **`herbie_gta` and `gta_w1` are exactly equal to `gta`** (float64, row by row) in every scenario and variant.
+* **Nearest points.** HRRR (2-D lat/lon, cKDTree): Herbie and gribtoarrow pick the same grid point as a brute-force cKDTree
+  on unit-sphere xyz for all 1,000 locations, and the values are identical. GFS: gribtoarrow agrees with the brute-force
+  search for all 1,000 locations (996 agree, 4 are exact distance ties). **Herbie's `.sel(method="nearest")` returns a
+  wrong point for 3 of the 1,000 locations**, all at longitudes between 359.875 and 360 deg (i.e. just west of the 0 meridian),
+  where the nearest grid column is 0 deg but a 0..360 axis only has 359.75 on that side. Example: (51.5 N, 0.06 W, central London)
+  gets (51.5, 359.75) instead of (51.5, 0.0), 3.2 times too far. Those locations also get a different value (3 mismatches in S1,
+  44 in S2 over 12 messages, 15 in S3 over 6 messages). It is the known seam error of `.sel(nearest)` on a 0..360 axis, not
+  Herbie-specific, and the 3 locations are among the benchmark's deliberately placed special points (random uniform
+  longitudes would hit the 0.125 deg strip about 0.3 times per 1,000). Checked on one message per scenario; the messages of a file share the grid.
+
+### Caveats
+
+* **One link, one hour, one machine.** The main run was made while the link to S3 gave 2-5 Mbit/s per connection; the
+  repetition on the fast link is a single run. Absolute numbers (and how much the 8 concurrent connections help) will differ
+  with your link and region. The round trip (0.3-0.5 s here) is what the fixed costs (HEADs, `.idx`) scale with. In the main run
+  gribtoarrow's median is below every Herbie variant's in all 10 scenario / variant pairs, but for S5 `long` the min-max ranges
+  overlap and on the fast link's single repetition Herbie was ahead there.
+* This is not a decoder benchmark: the decode is the same libeccodes 2.41.0 in all tools, and in the one-message scenarios
+  (S1, S4) the whole difference is the fixed cost of about 1-1.5 s. Herbie's `xarray()` is a `download` plus a cfgrib open that
+  gribtoarrow does not need; gribtoarrow's saving is the existence HEADs, the subset file on disk, the cfgrib open of that
+  file and (with several ranges) the concurrent range requests.
+* Herbie was used as a user would (defaults: `remove_grib=True`, float32; explicit `save_dir`; cache wiped so it always
+  downloads). A warm Herbie cache would remove its network cost on a repeated request, which this benchmark does not measure.
+* `long` tables: gribtoarrow's are float64 with identifying columns, Herbie's are float32 arrays converted by the harness
+  with the same columns; the RSS comparison reflects that.
+* HRRR `points`: Herbie's cKDTree is built once per run (about 0.5 s of its `to Arrow` phase for one message); a user with a
+  precomputed index would not pay it.
+* The untimed first pass is also the warm-up (DNS, TLS) and the source of the tables that `remote_verify.py` checks, so verified
+  runs are not the timed ones; the timed runs' row and message counts match the first pass (recorded in the JSON).
+* The driver retries a failed timed run up to 3 times and records `failed_attempts`; none was needed in the main run. The
+  stopped run had failures and is kept only for its first, complete repetition.
+* Not measured: a thread pool around `from_url` for S3, cold DNS / TLS per request, `fsspec` / `s3://` access, other cycles
+  or forecast hours, other regions.

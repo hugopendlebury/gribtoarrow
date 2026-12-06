@@ -135,6 +135,106 @@ reader = GribReader("era5.grib").with_conversions(conversions)
 
 The first non-null operation in a row is applied to every message with that `parameterId`.
 
+### Read GRIB from memory
+
+`GribReader.from_bytes` takes `bytes`, a `bytearray`, a `memoryview` or anything else with the buffer protocol: one or
+several concatenated GRIB1 / GRIB2 messages. It behaves exactly like a reader of a file (locations, conversions, repeatable
+iteration, Arrow export). The bytes are copied, so the source can be changed or freed straight away. Empty or non-GRIB
+bytes raise `GribException`.
+
+```python
+from gribtoarrow import GribReader
+
+for message in GribReader.from_bytes(response.content):
+    print(message.get_short_name(), message.get_data().num_rows)
+```
+
+### Read part of a remote file (byte ranges)
+
+NOAA (GFS, HRRR, NAM ... on AWS open data) publishes a wgrib2 `.idx` next to every GRIB file, and ECMWF open data a
+`.index`. They list the byte range of every message, so you can download just what you need. This reads 2 m temperature
+from a 500 MB GFS file by fetching a single message of about 1 MB:
+
+```python
+from gribtoarrow import GribReader
+
+url = "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261201/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+
+# where: a regex on the raw .idx line (like `wgrib2 -match`) ...
+reader = GribReader.from_url(url, where=r":TMP:2 m above ground:")
+message = next(iter(reader))
+print(message.get_short_name())          # 2t
+table = message.get_data()               # Latitudes, Longitudes, Values
+
+# ... a dict of column -> value or list of values ...
+GribReader.from_url(url, where={"variable": ["UGRD", "VGRD"], "level": "10 m above ground"})
+
+# ... or a function of the row
+GribReader.from_url(url, where=lambda row: row["variable"] == "APCP" and row["level"] == "surface")
+```
+
+- `from_url(url, index=None, where=None, *, max_workers=8)` reads `url + ".idx"` by default. Pass `index=` (a URL, a path or
+  the table from `gribtoarrow.read_index`) to use another one, such as an ECMWF `.index` file. Index rows are `message`,
+  `offset`, `length`, `date`, `variable`, `level`, `forecast`, `extra` and `line` for wgrib2, and `offset`, `length` plus
+  every JSON key (`param`, `levtype`, `step`, ...) for ECMWF.
+- Selected ranges that touch are merged into one request, the rest are fetched concurrently, and the messages keep the
+  index order. The transfer uses `urllib` with `Range` headers, so the server must answer `206 Partial Content`
+  (anything else is a `RangeRequestError`).
+- `GribReader.from_ranges(source, [(offset, length), ...])` is the lower level call. `source` is a URL, a local path or a
+  seekable file object. Other schemes (`s3://` anonymous by default, `gs://`) work when the optional `fsspec` package is
+  installed. It is never required.
+
+```python
+from gribtoarrow import read_index
+
+index = read_index("https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261201/conus/hrrr.t00z.wrfsfcf00.grib2.idx")
+print(index.select(["message", "offset", "length", "variable", "level"]).slice(0, 3).to_pylist())
+```
+
+#### Compared with xarray
+
+xarray + cfgrib can't do this on its own. cfgrib needs a local file, and it builds its own index by scanning the whole file
+the first time it opens it. It can't use the `.idx` and can't read over HTTP or S3. The same request with xarray therefore
+needs one of these:
+
+```python
+# 1. Download the whole file (~500 MB), then filter
+import xarray as xr
+ds = xr.open_dataset("gfs.t00z.pgrb2.0p25.f000", engine="cfgrib",
+                     backend_kwargs={"filter_by_keys": {"shortName": "2t"}})
+
+# 2. Herbie: reads the .idx, downloads the matching ranges to a local subset file, then opens it with cfgrib
+from herbie import Herbie
+ds = Herbie("2026-12-01 00:00", model="gfs", product="pgrb2.0p25", fxx=0).xarray(":TMP:2 m above ground:")
+
+# 3. Kerchunk / VirtualiZarr: build a Zarr reference file for the GRIBs once, then
+#    xr.open_dataset(refs, engine="zarr", ...) fetches each message's byte range lazily
+```
+
+| | `GribReader.from_url` | xarray + cfgrib | Herbie + xarray | Kerchunk / VirtualiZarr + xarray |
+|---|---|---|---|---|
+| Uses the `.idx` / `.index` | yes | no | yes | yes (when references are built from it) |
+| Downloads only the selected messages | yes | no, the whole file | yes | yes, lazily |
+| Temporary file on disk | no, in memory | the whole file | a subset file | no |
+| Setup step | none | none | none | build and store references, per model run |
+| Extra dependencies | none (stdlib `urllib`) | cfgrib | herbie, cfgrib | kerchunk or virtualizarr, fsspec, zarr |
+| Result | Arrow tables, one row per grid point or location | labelled n-d arrays | labelled n-d arrays | lazy labelled n-d arrays (Dask) |
+| Many files or runs as one dataset | no, one reader per file | via `open_mfdataset` | per call | yes, the main strength |
+
+Use `from_url` to pull a few variables into tables for polars, duckdb or Parquet in one call. Use xarray with
+Kerchunk/VirtualiZarr if you want a whole forecast archive as one lazy n-dimensional dataset. In both cases the
+smallest piece you can download is a whole message, i.e. the full grid of one variable, level and time step.
+For region or point-in-time-series access that is cheaper with data already stored as Zarr.
+
+Measured against Herbie (GFS and HRRR on AWS, 1 to 12 messages, same 00z cycle): both download the same bytes, and
+`from_url` was faster in the median in every scenario of a 5-repetition run (for example 2.1 s vs 3.5 s for one GFS message,
+10.5 s vs 12.7 s for 12 messages), by skipping Herbie's existence checks, the subset file and the cfgrib open, and by fetching ranges
+concurrently. The values are bit-identical after casting to float32 (cfgrib's default). The run was on a slow, noisy link
+(2–5 Mbit/s), where the download dominates and runs of the same configuration varied 2–4x; for 12 HRRR messages the ranges of the two
+tools overlapped, and in one repetition on a faster link Herbie was ahead (10.9 s vs 12.6 s). Most of the gap on small requests is
+Herbie's fixed per-file overhead (about 1 s), so read it as a direction and not as a constant: see
+[Remote subsetting: from_url vs Herbie](benchmarks/RESULTS.md#remote-subsetting-from_url-vs-herbie).
+
 ### Export a whole file to Parquet with low memory use
 
 Every message is a separate table, so you can stream a file of any size to Parquet. Only one message is held in memory at a
@@ -164,6 +264,46 @@ with pq.ParquetWriter("hrrr.parquet", schema, compression="zstd") as writer:
 The same pattern works with `get_data_with_locations()`. In the benchmarks below, extracting 100,000 locations from all 170
 messages of a 1.9 million point HRRR file and writing 17 million rows to Parquet peaks at **388 MB**. xarray + cfgrib needs
 **1.7 GB** for the same job. On a file that mixes a regular lat/lon grid and a Lambert grid, the figures are **333 MB vs 5.3 GB**.
+
+### Parallel decoding
+
+`GribReader.map` reads the messages one after the other in the calling thread and runs your function on them in a thread pool.
+Decoding releases the GIL, so it scales with the number of cores:
+
+```python
+from gribtoarrow import GribReader
+
+reader = GribReader("hrrr.t00z.wrfsfcf00.grib2").with_locations("stations.csv")
+
+# results come back in file order; ordered=False yields them as they finish
+for table in reader.map(lambda m: m.get_data_with_locations(), max_workers=8):
+    ...
+
+# or everything in one table, with message_id, shortName, parameterId, step, level, typeOfLevel and datetime columns
+table = GribReader("gfs.grib2").to_table(max_workers=8)
+```
+
+- At most `prefetch` messages (default 2 x `max_workers`) are in flight, so memory stays bounded on huge files.
+- An exception in your function is raised from the iterator and the remaining work is cancelled.
+  Breaking out of the loop stops the pool.
+- `to_table` holds the whole result in memory. For big files use `map` and write each table out as you go.
+- Messages of one reader may be decoded from any number of threads, so your own `ThreadPoolExecutor` works too.
+  Iterating the reader (the file read) is sequential, and the reader must be fully configured (`with_*`) before decoding starts.
+
+Measured on a 10 core M2 Pro (wall time of the whole file, 1 / 2 / 4 / 8 workers):
+
+| Scenario | Sequential loop | 1 | 2 | 4 | 8 | Speedup at 8 |
+|---|---|---|---|---|---|---|
+| HRRR (170 x 1.9M points), `map(get_data)` | 1.60 s | 1.54 s | 0.84 s | 0.48 s | 0.33 s | 4.8x |
+| GFS subset, `map(get_data)` | 1.02 s | 0.97 s | 0.52 s | 0.28 s | 0.19 s | 5.4x |
+| HRRR, `to_table()` of the first 40 messages | n/a | 2.14 s | 1.27 s | 0.84 s | 0.65 s | 3.3x |
+| GFS subset, `to_table()` | n/a | 4.15 s | 2.23 s | 1.27 s | 0.88 s | 4.7x |
+| HRRR, `map(get_data_with_locations)`, 100,000 locations | 2.47 s | 2.41 s | 1.57 s | 1.16 s | 0.98 s | 2.5x |
+| GFS subset, `map(get_data_with_locations)`, 100,000 locations | 2.21 s | 2.14 s | 1.59 s | 1.30 s | 1.18 s | 1.9x |
+
+The locations runs scale less because the first message of each grid has to build the nearest point lookup (0.6 s for HRRR, 0.9 s
+for GFS) before the others can reuse it. That part is sequential, the rest scales. `get_data` also got faster even without threads
+(HRRR 11.4 s to 1.6 s): the coordinates of a grid are computed once and shared by every message with that grid.
 
 ## Benchmarks
 
@@ -261,8 +401,18 @@ eccodes handle alive for as long as you hold it. Fluent methods configure the re
 - **`with_conversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
 - **`with_repeatable_iterator()`** allows the reader to be iterated more than once.
 
-Release wheels and `pip install` builds release the GIL while decoding, so a thread pool reading several files in parallel scales.
-A single reader is not thread safe: use one reader per thread.
+Release wheels and `pip install` builds release the GIL while decoding, so threads scale, and the bundled eccodes is built with
+its thread support (`ENABLE_ECCODES_THREADS`). Thread safety:
+- **Messages of one reader can be used concurrently**: any number of threads may call `get_data()` / `get_data_with_locations()` and the
+  getters on different messages of the same reader at the same time, including while another thread iterates. The nearest point
+  cache is shared and built once per grid. `GribReader.map` and `to_table` do this for you (see "Parallel decoding").
+- **Iterating a reader is sequential**: `next()` advances one file position. Concurrent calls are serialised, not parallel, and
+  would split the messages between the threads.
+- **Configure first**: call `with_locations`, `with_conversions`, `with_enabled_station_filtering` and `with_repeatable_iterator` before
+  any thread starts decoding. Changing them meanwhile is not supported.
+- A message is not meant to be shared between threads while it is being decoded (though its getters are safe).
+- If you build against your own eccodes, it must be configured with `-DENABLE_ECCODES_THREADS=ON` (the default is OFF) for
+  concurrent decoding to be safe. `scripts/build_eccodes.sh` does this.
 
 ## Building from source
 
@@ -284,6 +434,8 @@ If eccodes is installed somewhere unusual, pass its prefix, e.g. `CMAKE_PREFIX_P
 
 To build with AddressSanitizer and UBSan (the CMake option `GRIBTOARROW_SANITIZE`), run
 `uv sync --config-setting=cmake.define.GRIBTOARROW_SANITIZE=ON`.
+The CMake option `GRIBTOARROW_TSAN` builds with ThreadSanitizer instead (the two cannot be combined). Run Python with the
+sanitizer runtime preloaded (`DYLD_INSERT_LIBRARIES` on macOS, `LD_PRELOAD` on Linux) to use either build.
 
 The code is in two parts:
 - **The compiled core, `gribtoarrow._core`** (`src/`): everything that needs eccodes. It builds the Arrow data with nanoarrow and
@@ -329,6 +481,12 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel. Pushing a `v*` tag
   - Nearest-point extraction is up to 95x faster on large location sets.
   - 0..360 longitudes are accepted.
   - `try_get_key` returns the key's native type.
+- **Parallel decoding:** `GribReader.map(func, max_workers=...)` and `GribReader.to_table(max_workers=...)` decode messages in a thread
+  pool (up to 5x faster on 8 cores), and messages of one reader can now be used from several threads. The reader's old "one reader per
+  thread" rule is gone. The bundled eccodes is built with `ENABLE_ECCODES_THREADS`, and the coordinates of a grid are computed once
+  and shared by all messages with that grid, which also speeds up `get_data()` in a plain loop.
+- **Memory and remote reads:** `GribReader.from_bytes` reads GRIB from memory, and `GribReader.from_url` / `from_ranges` download only
+  the messages you select through a wgrib2 `.idx` or ECMWF `.index` file (`gribtoarrow.read_index`).
 - **CI:** GitHub Actions runs the tests on Linux and macOS, builds every wheel and publishes on tags.
 
 ## Documentation
