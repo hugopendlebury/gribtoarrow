@@ -229,8 +229,10 @@ For region or point-in-time-series access that is cheaper with data already stor
 Measured against Herbie (GFS and HRRR on AWS, 1 to 12 messages, same 00z cycle): both download the same bytes, and
 `from_url` was faster in the median in every scenario of a 5-repetition run (for example 2.1 s vs 3.5 s for one GFS message,
 10.5 s vs 12.7 s for 12 messages), by skipping Herbie's existence checks, the subset file and the cfgrib open, and by fetching ranges
-concurrently. The values are bit-identical after casting to float32 (cfgrib's default). The run was on a slow, noisy link,
-so read it as a direction and not as a constant: see
+concurrently. The values are bit-identical after casting to float32 (cfgrib's default). The run was on a slow, noisy link
+(2–5 Mbit/s), where the download dominates and runs of the same configuration varied 2–4x; for 12 HRRR messages the ranges of the two
+tools overlapped, and in one repetition on a faster link Herbie was ahead (10.9 s vs 12.6 s). Most of the gap on small requests is
+Herbie's fixed per-file overhead (about 1 s), so read it as a direction and not as a constant: see
 [Remote subsetting: from_url vs Herbie](benchmarks/RESULTS.md#remote-subsetting-from_url-vs-herbie).
 
 ### Export a whole file to Parquet with low memory use
