@@ -30,7 +30,16 @@ namespace {
     }
 
     size_t elementSize(ArrowType type) {
-        return type == NANOARROW_TYPE_DOUBLE ? sizeof(double) : sizeof(int64_t);
+        switch (type) {
+            case NANOARROW_TYPE_INT8:
+            case NANOARROW_TYPE_UINT8: return 1;
+            case NANOARROW_TYPE_INT16:
+            case NANOARROW_TYPE_UINT16: return 2;
+            case NANOARROW_TYPE_INT32:
+            case NANOARROW_TYPE_UINT32:
+            case NANOARROW_TYPE_FLOAT: return 4;
+            default: return 8;  // INT64, UINT64, DOUBLE
+        }
     }
 
     // Owns a half built array until it is handed over
@@ -85,6 +94,23 @@ void ArrowData::addDoublesWithMissing(std::string name, std::shared_ptr<std::vec
     column.owner = std::move(values);
     column.nullCount = nulls;
     if (nulls > 0) {
+        column.validity = std::move(validity);
+    }
+    columns.push_back(std::move(column));
+}
+
+void ArrowData::addRaw(std::string name, ArrowType type, std::shared_ptr<std::vector<uint8_t>> bytes,
+                       std::shared_ptr<std::vector<uint8_t>> validity, int64_t nullCount) {
+    if (bytes->size() != static_cast<size_t>(length) * elementSize(type)) {
+        throw ArrowGenericException("addRaw: buffer size does not match the number of rows");
+    }
+    ArrowColumn column;
+    column.name = std::move(name);
+    column.type = type;
+    column.data = bytes->data();
+    column.owner = std::move(bytes);
+    column.nullCount = nullCount;
+    if (nullCount > 0) {
         column.validity = std::move(validity);
     }
     columns.push_back(std::move(column));

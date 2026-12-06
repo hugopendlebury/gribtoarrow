@@ -1,0 +1,20 @@
+{
+  "shape": [
+    7,
+    10
+  ],
+  "chunks": [
+    4,
+    6
+  ],
+  "dtype": "|b1",
+  "fill_value": false,
+  "order": "C",
+  "filters": null,
+  "dimension_separator": ".",
+  "compressor": {
+    "id": "zlib",
+    "level": 5
+  },
+  "zarr_format": 2
+}
