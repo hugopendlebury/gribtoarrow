@@ -6,6 +6,7 @@ except PackageNotFoundError:
     __version__ = "0.0.0+unknown"
 
 from . import index
+from ._api import Field, FieldReader
 from ._core import (
     ArrowGenericException,
     CodesGetDoubleValuesAsArrayException,
@@ -25,6 +26,8 @@ from .index import read_index
 __all__ = [
     "ArrowGenericException",
     "CodesGetDoubleValuesAsArrayException",
+    "Field",
+    "FieldReader",
     "GribException",
     "GribMessage",
     "GribReader",

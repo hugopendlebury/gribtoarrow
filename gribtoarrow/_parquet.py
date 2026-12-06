@@ -16,14 +16,14 @@ import threading
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 if TYPE_CHECKING:
-    from ._reader import GribMessage, GribReader
+    from ._reader import GribMessage, _BaseReader
 
 _FLOAT_COLUMNS = ("Latitudes", "Longitudes", "Values", "nearestlatitude", "nearestlongitude", "distance", "value")
 _VALUE_COLUMNS = ("Values", "value")
@@ -287,7 +287,7 @@ def _remove(path: str) -> None:
 
 
 def to_parquet(
-    reader: GribReader,
+    reader: _BaseReader[Any],
     path: str | os.PathLike[str],
     *,
     max_workers: int | None,

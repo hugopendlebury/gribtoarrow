@@ -1,0 +1,122 @@
+"""The common interface of the readers: a `Field` is one 2-D slice of data with its metadata, a `FieldReader`
+iterates, selects and exports fields. `GribReader` / `GribMessage` implement it; other formats can follow.
+
+These are structural types (`typing.Protocol`): nothing needs to inherit from them.
+"""
+
+from __future__ import annotations
+
+import datetime
+import os
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
+
+import pyarrow as pa
+
+from ._parquet import ParquetResult
+
+_T = TypeVar("_T")
+_F_co = TypeVar("_F_co", bound="Field", covariant=True)
+_R = TypeVar("_R", bound="FieldReader[Any]")
+
+#: Anything that can be read as a table of locations / conversions: a path to a csv or an Arrow-like object.
+TableLike = Any
+
+
+@runtime_checkable
+class Field(Protocol):
+    """One horizontal 2-D slice (the whole grid) at fixed values of every other dimension."""
+
+    @property
+    def variable(self) -> str:
+        """GRIB ``shortName``."""
+        ...
+
+    @property
+    def level(self) -> float | None: ...
+
+    @property
+    def level_type(self) -> str | None:
+        """GRIB ``typeOfLevel``."""
+        ...
+
+    @property
+    def valid_time(self) -> datetime.datetime:
+        """Naive datetime holding UTC."""
+        ...
+
+    @property
+    def reference_time(self) -> datetime.datetime | None:
+        """Naive datetime holding UTC."""
+        ...
+
+    @property
+    def step(self) -> int | None: ...
+
+    @property
+    def member(self) -> int | None: ...
+
+    @property
+    def units(self) -> str | None: ...
+
+    @property
+    def grid_id(self) -> str:
+        """Identifies the grid: fields with the same id have the same coordinates."""
+        ...
+
+    def get_data(self) -> pa.Table:
+        """Columns Values, Latitudes, Longitudes (the whole grid)."""
+        ...
+
+    def get_data_with_locations(self) -> pa.Table:
+        """The rows at the locations set on the reader."""
+        ...
+
+
+@runtime_checkable
+class FieldReader(Protocol[_F_co]):
+    """A source of `Field`s. ``_F_co`` is the concrete field type, so ``map`` callbacks see the real class."""
+
+    def __iter__(self: _R) -> _R: ...
+
+    def __next__(self) -> _F_co: ...
+
+    def with_locations(self: _R, locations: TableLike) -> _R: ...
+
+    def with_conversions(self: _R, conversions: TableLike) -> _R: ...
+
+    def where(self: _R, **selection: Any) -> _R:
+        """Keep the fields matching ``variable=``, ``level=``, ``level_type=``, ``step=``, ``member=``,
+        ``valid_time=`` (scalar or ``slice(start, stop)``), ``reference_time=`` or any key of the format;
+        a list / set of values matches any of them."""
+        ...
+
+    def map(
+        self,
+        func: Callable[[_F_co], _T],
+        *,
+        max_workers: int | None = None,
+        ordered: bool = True,
+        prefetch: int | None = None,
+    ) -> Iterator[_T]: ...
+
+    def to_table(self, max_workers: int | None = None, *, with_locations: bool | None = None) -> pa.Table: ...
+
+    def to_parquet(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        max_workers: int | None = None,
+        partition_by: Sequence[str] | None = None,
+        layout: Literal["long", "normalized"] = "long",
+        with_locations: bool | None = None,
+        single_file: bool = False,
+        existing: Literal["error", "overwrite"] = "error",
+        compression: str = "zstd",
+        compression_level: int | None = None,
+        byte_stream_split: bool = False,
+        float32: bool = False,
+        row_group_size: int | None = None,
+        max_rows_per_file: int | None = None,
+        prefetch: int | None = None,
+    ) -> ParquetResult: ...

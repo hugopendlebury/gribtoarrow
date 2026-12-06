@@ -39,3 +39,20 @@ def camel_case(path: str, conversions: str) -> None:
         scans: bool = msg.jScansPositively()
         key: int | float | str | None = msg.tryGetKey("step")
         print(table, param, when, scans, key)
+
+
+def common_api(path: str) -> None:
+    from gribtoarrow import Field, FieldReader
+
+    reader: FieldReader[GribMessage] = GribReader(path).where(variable="2t", level=[0, 2])
+    selected: FieldReader[GribMessage] = reader.where(valid_time=slice(datetime.datetime(2024, 1, 1), None))
+    for field in selected:
+        f: Field = field
+        name: str = f.variable
+        level: float | None = f.level
+        valid: datetime.datetime = f.valid_time
+        member: int | None = f.member
+        print(name, level, valid, member)
+    names: list[str] = list(selected.map(lambda m: m.variable))
+    table: pa.Table = selected.to_table()
+    print(names, table)
