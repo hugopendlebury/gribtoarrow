@@ -8,7 +8,10 @@ Arrow data through the Arrow PyCapsule protocol. This module uses only pyarrow's
 from __future__ import annotations
 
 import datetime
+import math
 import os
+from collections.abc import Callable, Iterable
+from typing import Any, Union
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -22,11 +25,15 @@ from ._core import (
     NoSuchLocationsFileException,
 )
 
+#: Anything that can be read as a table of locations / conversions: a path to a csv, or an Arrow-like object
+#: (pyarrow Table / RecordBatch, polars DataFrame, anything exposing ``__arrow_c_stream__``).
+TableLike = Union[str, "os.PathLike[str]", pa.Table, Any]
+
 _EPOCH = datetime.datetime(1970, 1, 1)
 
-_LOCATION_FIELDS = {"lat": pa.float64(), "lon": pa.float64()}
+_LOCATION_FIELDS: dict[str, pa.DataType] = {"lat": pa.float64(), "lon": pa.float64()}
 
-_CONVERSION_FIELDS = {
+_CONVERSION_FIELDS: dict[str, pa.DataType] = {
     "parameterId": pa.int64(),
     "addition_value": pa.float64(),
     "subtraction_value": pa.float64(),
@@ -36,7 +43,7 @@ _CONVERSION_FIELDS = {
 }
 
 # In priority order: the first operation with a value wins. ceiling_value is not applied yet.
-_OPERATIONS = (
+_OPERATIONS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("addition_value", pc.add),
     ("subtraction_value", pc.subtract),
     ("multiplication_value", pc.multiply),
@@ -60,7 +67,7 @@ def _view_to_plain(table: pa.Table) -> pa.Table:
     return table
 
 
-def _to_table(obj) -> pa.Table:
+def _to_table(obj: Any) -> pa.Table:
     """Normalise anything Arrow-like (pyarrow, polars, duckdb ... via ``__arrow_c_stream__``) to a pyarrow Table."""
     if isinstance(obj, pa.Table):
         return obj
@@ -81,7 +88,7 @@ def _to_table(obj) -> pa.Table:
     return pa.table(obj)
 
 
-def _read_csv(path, column_types=None) -> pa.Table:
+def _read_csv(path: Any, column_types: dict[str, pa.DataType] | None = None) -> pa.Table:
     path = os.fspath(path)
     convert_options = pacsv.ConvertOptions(column_types=column_types) if column_types else None
     try:
@@ -95,14 +102,14 @@ def _read_csv(path, column_types=None) -> pa.Table:
         ) from None
 
 
-def _require_columns(table: pa.Table, required, table_name: str) -> None:
+def _require_columns(table: pa.Table, required: Iterable[str], table_name: str) -> None:
     names = set(table.column_names)
     for col in required:
         if col not in names:
             raise InvalidSchemaException(f"Column {col} is not present in schema of table {table_name}")
 
 
-def _cast_columns(table: pa.Table, field_types) -> pa.Table:
+def _cast_columns(table: pa.Table, field_types: dict[str, pa.DataType]) -> pa.Table:
     for i, name in enumerate(table.column_names):
         wanted = field_types.get(name)
         if wanted is None or table.schema.field(i).type == wanted:
@@ -120,57 +127,91 @@ def _micros_to_datetime(micros: int) -> datetime.datetime:
     return _EPOCH + datetime.timedelta(microseconds=micros)
 
 
-def _repeat(value, data_type, n: int) -> pa.Array:
+def _repeat(value: Any, data_type: pa.DataType, n: int) -> pa.Array:
     return pa.repeat(pa.scalar(value, data_type), n)
 
 
 class GribMessage:
     """
-    This class provides the ability to access attributes such as the parameterId
+    A single message of a GRIB file, as returned by iterating a `GribReader`.
 
-    There are two methods available to access the data:
+    It gives access to attributes such as the parameter id (`get_parameter_id`) and to the data:
 
-    getData() - Will return all the data present in the values array for the message even if locations were defined in the reader
-    getDataWithLocations() - Restricts the results which are within the bounds of the coordinates of the message and the locations
-                            defined in the reader class
+    `get_data()` returns all the data present in the values array of the message, even if locations were
+    defined in the reader.
+    `get_data_with_locations()` restricts the results to the locations defined in the reader which are
+    within the bounds of the coordinates of the message.
 
     A message also implements the Arrow PyCapsule protocol (``__arrow_c_stream__``) for the same data as
-    getData(), so ``pyarrow.table(message)`` or ``polars.from_arrow(message)`` work directly.
+    `get_data()`, so ``pyarrow.table(message)`` or ``polars.from_arrow(message)`` work directly.
+
+    The old camelCase names (``getData``, ``getParameterId`` ...) are kept as aliases of the snake_case methods.
     """
 
     __slots__ = ("_core", "_reader")
 
-    def __init__(self, core_message: _core.GribMessage, reader: GribReader):
+    def __init__(self, core_message: _core.GribMessage, reader: GribReader) -> None:
         self._core = core_message
         # keeps the reader (and its file / location caches) alive as long as the message
         self._reader = reader
 
-    def getChronoDate(self) -> datetime.datetime:
-        """Gets the date / time as a python Datetime object"""
+    def get_chrono_date(self) -> datetime.datetime:
+        """
+        Gets the date / time of the message (the forecast / analysis time).
+
+        Returns
+        -------
+        datetime.datetime
+            Naive datetime holding the UTC wall clock fields.
+        """
         return _micros_to_datetime(self._core.getChronoDateMicros())
 
-    def getObsDate(self) -> datetime.datetime:
-        """Gets the Observation date / time as a python Datetime object"""
+    def get_obs_date(self) -> datetime.datetime:
+        """
+        Gets the observation (valid) date / time of the message, i.e. the chrono date plus the step.
+
+        Returns
+        -------
+        datetime.datetime
+            Naive datetime holding the UTC wall clock fields.
+        """
         return _micros_to_datetime(self._core.getObsDateMicros())
 
-    def getPerturbationNumber(self) -> int:
-        """The perturbation Number (same thing as model)"""
+    def get_perturbation_number(self) -> int:
+        """
+        The perturbation number (same thing as the model number).
+
+        Returns
+        -------
+        int
+        """
         return self._core.getModelNumber()
 
-    def getData(self) -> pa.Table:
+    def get_data(self) -> pa.Table:
         """
-        Gets the Data from the message
+        Gets the data from the message.
 
-        Return 3 fields the value and the latitude and longitude or the value
+        Returns
+        -------
+        pyarrow.Table
+            Three columns: the value, the latitude and the longitude of every grid point.
         """
         return _to_table(self._core.getData())
 
-    def __arrow_c_stream__(self, requested_schema=None):
-        """Arrow PyCapsule protocol: the same data as getData(), without needing pyarrow."""
+    def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
+        """Arrow PyCapsule protocol: the same data as `get_data`, without needing pyarrow."""
         return self._core.getData().__arrow_c_stream__(requested_schema)
 
-    def getDataWithLocations(self) -> pa.Table:
-        """Return the values constrained by the locations specified in table to restrict by when passed in the reader"""
+    def get_data_with_locations(self) -> pa.Table:
+        """
+        Gets the values at the locations given to `GribReader.with_locations` which are within the message.
+
+        Returns
+        -------
+        pyarrow.Table
+            The pass through columns of the locations, followed by parameterId, modelNo, forecast_date,
+            datetime, distance, nearestlatitude, nearestlongitude and value.
+        """
         reader = self._reader
         key, data = self._core.getLocationValues()
         nearest = _to_table(data)
@@ -178,6 +219,8 @@ class GribMessage:
 
         passthrough = reader._passthrough.get(key)
         if passthrough is None:
+            if reader._locations is None:  # pragma: no cover - the core only returns keys once locations are set
+                raise ArrowGenericException("No locations have been set on the reader")
             rows = nearest.column("row_index").combine_chunks()
             passthrough = reader._locations.take(rows)
             reader._passthrough[key] = passthrough
@@ -208,99 +251,372 @@ class GribMessage:
             names=names,
         )
 
+    def get_codes_handle_address(self) -> str:
+        """Address of the underlying eccodes handle.
+
+        Returns
+        -------
+        str
+        """
+        return self._core.getCodesHandleAddress()
+
+    def get_object_address(self) -> str:
+        """Address of the underlying message object.
+
+        Returns
+        -------
+        str
+        """
+        return self._core.getObjectAddress()
+
+    def get_parameter_id(self) -> int:
+        """The paramId (parameterId) of the message.
+
+        Returns
+        -------
+        int
+        """
+        return self._core.getParameterId()
+
+    def get_grib_message_id(self) -> int:
+        """The index of the message in the file, e.g. 0 for the first message.
+
+        Returns
+        -------
+        int
+        """
+        return self._core.getGribMessageId()
+
+    def get_model_number(self) -> int:
+        """The model / perturbation number.
+
+        Returns
+        -------
+        int
+        """
+        return self._core.getModelNumber()
+
+    def get_step(self) -> int:
+        """The step interval, e.g. 3 (often useful together with `get_step_units`).
+
+        Returns
+        -------
+        int
+        """
+        return self._core.getStep()
+
+    def get_step_units(self) -> str:
+        """The step units, e.g. h, d, m.
+
+        Returns
+        -------
+        str
+        """
+        return self._core.getStepUnits()
+
+    def get_short_name(self) -> str:
+        """The short name, e.g. tcc (total cloud cover) or tp (total precipitation).
+
+        Returns
+        -------
+        str
+        """
+        return self._core.getShortName()
+
+    def get_date(self) -> str:
+        """The date of the message as a string, e.g. '20240315'.
+
+        If you do not want any conversion use `get_chrono_date`, which returns a datetime.
+
+        Returns
+        -------
+        str
+        """
+        return self._core.getDate()
+
+    def get_data_type(self) -> str:
+        """The dataType of the message as a string, e.g. 'pf'.
+
+        Returns
+        -------
+        str
+        """
+        return self._core.getDataType()
+
+    def get_time(self) -> str:
+        """The time of the message as a string, e.g. '0000'.
+
+        If you do not want any conversion use `get_chrono_date`, which returns a datetime.
+
+        Returns
+        -------
+        str
+        """
+        return self._core.getTime()
+
+    def get_date_numeric(self) -> int:
+        """The date as a number, e.g. 20240315.
+
+        If you do not want any conversion use `get_chrono_date`, which returns a datetime.
+
+        Returns
+        -------
+        int
+        """
+        return self._core.getDateNumeric()
+
+    def get_time_numeric(self) -> int:
+        """The time as a number, e.g. 0 or 1200.
+
+        If you do not want any conversion use `get_chrono_date`, which returns a datetime.
+
+        Returns
+        -------
+        int
+        """
+        return self._core.getTimeNumeric()
+
+    def get_latitude_of_first_point(self) -> float:
+        """The latitude of the first point in the message.
+
+        Returns
+        -------
+        float
+        """
+        return self._core.getLatitudeOfFirstPoint()
+
+    def get_longitude_of_first_point(self) -> float:
+        """The longitude of the first point in the message.
+
+        Returns
+        -------
+        float
+        """
+        return self._core.getLongitudeOfFirstPoint()
+
+    def get_latitude_of_last_point(self) -> float:
+        """The latitude of the last point in the message.
+
+        Returns
+        -------
+        float
+        """
+        return self._core.getLatitudeOfLastPoint()
+
+    def get_longitude_of_last_point(self) -> float:
+        """The longitude of the last point in the message.
+
+        Returns
+        -------
+        float
+        """
+        return self._core.getLongitudeOfLastPoint()
+
+    def get_grid_definition_template_number(self) -> int:
+        """The grid definition template number.
+
+        Returns
+        -------
+        int
+        """
+        return self._core.getGridDefinitionTemplateNumber()
+
+    def i_scans_negatively(self) -> bool:
+        """Whether the i (x) direction scans negatively in the grid.
+
+        Returns
+        -------
+        bool
+        """
+        return self._core.iScansNegatively()
+
+    def j_scans_positively(self) -> bool:
+        """Whether the j (y) direction scans positively in the grid.
+
+        Returns
+        -------
+        bool
+        """
+        return self._core.jScansPositively()
+
+    def get_edition_number(self) -> int:
+        """The GRIB edition, e.g. 1 or 2.
+
+        Returns
+        -------
+        int
+        """
+        return self._core.getEditionNumber()
+
+    def get_numeric_parameter_or_default(self, parameter_name: str, default_value: int = -9999) -> int:
+        """
+        Gets an integer key of the message, or a default if the key is missing.
+
+        Parameters
+        ----------
+        parameter_name : str
+            The eccodes key, e.g. ``"step"``.
+        default_value : int, default -9999
+            Returned when the key is missing.
+
+        Returns
+        -------
+        int
+        """
+        return self._core.getNumericParameterOrDefault(parameter_name, default_value)
+
+    def get_double_parameter_or_default(self, parameter_name: str, default_value: float = math.nan) -> float:
+        """
+        Gets a floating point key of the message, or a default if the key is missing.
+
+        Parameters
+        ----------
+        parameter_name : str
+            The eccodes key, e.g. ``"average"``.
+        default_value : float, default nan
+            Returned when the key is missing.
+
+        Returns
+        -------
+        float
+        """
+        return self._core.getDoubleParameterOrDefault(parameter_name, default_value)
+
+    def get_string_parameter_or_default(self, parameter_name: str, default_value: str = "") -> str:
+        """
+        Gets a key of the message as a string, or a default if the key is missing.
+
+        Parameters
+        ----------
+        parameter_name : str
+            The eccodes key, e.g. ``"gridType"``.
+        default_value : str, default ""
+            Returned when the key is missing.
+
+        Returns
+        -------
+        str
+        """
+        return self._core.getStringParameterOrDefault(parameter_name, default_value)
+
+    def try_get_key(self, parameter_name: str) -> int | float | str | None:
+        """
+        Gets a key of the message with its native type, or None if the key is missing.
+
+        Parameters
+        ----------
+        parameter_name : str
+            The eccodes key, e.g. ``"gridType"``.
+
+        Returns
+        -------
+        int or float or str or None
+        """
+        return self._core.tryGetKey(parameter_name)
+
     def __repr__(self) -> str:
         return f"<GribMessage id={self._core.getGribMessageId()} at {self._core.getObjectAddress()}>"
 
-
-def _delegate(name: str, doc: str):
-    def method(self, *args, **kwargs):
-        return getattr(self._core, name)(*args, **kwargs)
-
-    method.__name__ = name
-    method.__qualname__ = f"GribMessage.{name}"
-    method.__doc__ = doc
-    return method
-
-
-_MESSAGE_METHODS = {
-    "getCodesHandleAddress": "Address of the underlying eccodes handle",
-    "getObjectAddress": "Address of the underlying message object",
-    "getParameterId": "The paramId (parameterId of the message)",
-    "getGribMessageId": "The index of the message in the grib e.g. is this the first message, the 2nd message, the xth message etc..",
-    "getModelNumber": "The model / perturbation Number.",
-    "getStep": "The step interval e.g. 3 (often useful with getStepUnits()) e.g units might be h",
-    "getStepUnits": "The step units e.g. h,d,m etc..",
-    "getShortName": "The shortname e.g. tcc (total cloud cover), tp (total precipitation )",
-    "getDate": "Gets the date of the message as a string\nIf you don't want to apply any conversion then use getChronoDate which will return a datetime object",
-    "getDataType": "Gets the dataType of the message as a string",
-    "getTime": "Gets the time of the message as a string\nIf you don't want to apply any conversion then use getChronoDate which will return a datetime object",
-    "getDateNumeric": "Gets the date as a number / decimal\nIf you don't want to apply any conversion then use getChronoDate which will return a datetime object",
-    "getTimeNumeric": "Gets the time as a number / decimal\nIf you don't want to apply any conversion then use getChronoDate which will return a datetime object",
-    "getLatitudeOfFirstPoint": "Gets the Latitude of the first point in the message",
-    "getLongitudeOfFirstPoint": "Gets the Longitude of the first point in the message",
-    "getLatitudeOfLastPoint": "Gets the Latitude of the last point in the message",
-    "getLongitudeOfLastPoint": "Gets the Longitude of the last point in the message",
-    "getGridDefinitionTemplateNumber": "Gets the grid defintion template number",
-    "iScansNegatively": "Return if the i(s) scan negatively in the grid",
-    "jScansPositively": "Return if the j(s) scan positively in the grid",
-    "getEditionNumber": "Return if the grib version e.g. 1/2",
-    "getNumericParameterOrDefault": "Get the key passed to it or if the key is missing returns the user supplied default value",
-    "getDoubleParameterOrDefault": "Get the key passed to it or if the key is missing returns the user supplied default value",
-    "getStringParameterOrDefault": "Get the key passed to it or if the key is missing returns the user supplied default value",
-    "tryGetKey": "Get the key passed to it or if the key is missing returns None",
-}
-for _name, _doc in _MESSAGE_METHODS.items():
-    setattr(GribMessage, _name, _delegate(_name, _doc))
+    # camelCase aliases (the pre-snake_case API); the same function objects as the snake_case methods
+    getChronoDate = get_chrono_date
+    getObsDate = get_obs_date
+    getPerturbationNumber = get_perturbation_number
+    getData = get_data
+    getDataWithLocations = get_data_with_locations
+    getNumericParameterOrDefault = get_numeric_parameter_or_default
+    getDoubleParameterOrDefault = get_double_parameter_or_default
+    getStringParameterOrDefault = get_string_parameter_or_default
+    tryGetKey = try_get_key
+    getCodesHandleAddress = get_codes_handle_address
+    getObjectAddress = get_object_address
+    getParameterId = get_parameter_id
+    getGribMessageId = get_grib_message_id
+    getModelNumber = get_model_number
+    getStep = get_step
+    getStepUnits = get_step_units
+    getShortName = get_short_name
+    getDate = get_date
+    getDataType = get_data_type
+    getTime = get_time
+    getDateNumeric = get_date_numeric
+    getTimeNumeric = get_time_numeric
+    getLatitudeOfFirstPoint = get_latitude_of_first_point
+    getLongitudeOfFirstPoint = get_longitude_of_first_point
+    getLatitudeOfLastPoint = get_latitude_of_last_point
+    getLongitudeOfLastPoint = get_longitude_of_last_point
+    getGridDefinitionTemplateNumber = get_grid_definition_template_number
+    iScansNegatively = i_scans_negatively
+    jScansPositively = j_scans_positively
+    getEditionNumber = get_edition_number
 
 
 class GribReader:
     """
     Enables the easy conversion of data in the grib format to Apache Arrow.
 
-    The main entry point is a class called GribReader
+    The main entry point is a class called GribReader. Iterate over it to get `GribMessage` objects.
+    The ``with_*`` methods configure the reader and return it, so they can be chained.
+
+    The old camelCase names (``withLocations`` ...) are kept as aliases of the snake_case methods.
     """
 
-    def __init__(self, filepath: str):
+    def __init__(self, filepath: str | os.PathLike[str]) -> None:
         """
         Creates a new Grib reader.
 
         Parameters
         ----------
-        filepath (str): A string containing the full path of the grib file
+        filepath : str or os.PathLike
+            The full path of the grib file.
         """
         self._core = _core.GribReader(os.fspath(filepath))
         self._locations: pa.Table | None = None
         # parameterId -> (pyarrow.compute function, operand)
-        self._conversions: dict[int, tuple] = {}
+        self._conversions: dict[int, tuple[Callable[..., Any], float]] = {}
         # id of a cached nearest point lookup (from the core) -> pass through location columns
         self._passthrough: dict[int, pa.Table] = {}
 
-    def withEnabledStationFiltering(self, enableFiltering: bool) -> GribReader:
+    def with_enabled_station_filtering(self, enable_filtering: bool) -> GribReader:
         """
-        Enables location data filtering to be disabled
+        Enables or disables the filtering of the data by the locations.
 
         Parameters
         ----------
-        bool - If True filtering will be done based on the location data and the coorindates of the message
+        enable_filtering : bool
+            If True filtering will be done based on the location data and the coordinates of the message.
+
+        Returns
+        -------
+        GribReader
+            This reader, so calls can be chained.
         """
-        self._core.withEnabledStationFiltering(bool(enableFiltering))
+        self._core.withEnabledStationFiltering(bool(enable_filtering))
         self._passthrough.clear()
         return self
 
-    def withLocations(self, locations) -> GribReader:
+    def with_locations(self, locations: TableLike) -> GribReader:
         """
         Adds locations which will be filtered in each message.
 
         Parameters
         ----------
-        locations: a path to a csv, or anything Arrow-like (pyarrow Table, polars DataFrame, anything exposing
-                   __arrow_c_stream__) which contains a minimum of 2 columns called lat and lon
+        locations : str, os.PathLike or Arrow-like
+            A path to a csv, or anything Arrow-like (pyarrow Table, polars DataFrame, anything exposing
+            ``__arrow_c_stream__``) which contains a minimum of 2 columns called lat and lon.
 
+        Returns
+        -------
+        GribReader
+            This reader, so calls can be chained.
+
+        Notes
+        -----
         The grib will be filtered by any of the coordinates given by lat and lon which are within the grid of
         the underlying message.
-        Any additional columns passed in the table will be passed through in the results when getDataWithLocations
-        is called on the message. e.g. if you passed a table with the columns "LocationName, Country, lat, lon" then
-        the fields of LocationName and Country would also be present in the results of the message.
+        Any additional columns passed in the table will be passed through in the results when
+        `GribMessage.get_data_with_locations` is called. e.g. if you passed a table with the columns
+        "LocationName, Country, lat, lon" then the fields LocationName and Country would also be present
+        in the results of the message.
         """
         if isinstance(locations, (str, os.PathLike)):
             table = _read_csv(locations)
@@ -321,25 +637,28 @@ class GribReader:
         self._passthrough.clear()
         return self
 
-    def withConversions(self, conversions) -> GribReader:
+    def with_conversions(self, conversions: TableLike) -> GribReader:
         """
         Adds conversions which are applied to each message with a matching parameterId.
 
         Parameters
         ----------
-        conversions: a path to a csv (with a header row and matching column names), or anything Arrow-like
-                     (pyarrow Table, polars DataFrame ...) containing the columns:
-        parameterId: int
-        addition_value: int / float
-        subtraction_value: int / float
-        multiplication_value: int / float
-        division_value: int / float
-        ceiling_value:  int / float
+        conversions : str, os.PathLike or Arrow-like
+            A path to a csv (with a header row and matching column names), or anything Arrow-like
+            (pyarrow Table, polars DataFrame ...) containing the columns parameterId (int) and
+            addition_value, subtraction_value, multiplication_value, division_value, ceiling_value
+            (int / float).
 
-        When the paramterId in the message matches a parameterId in this table the appropriate operation will occur.
+        Returns
+        -------
+        GribReader
+            This reader, so calls can be chained.
 
-        e.g. If you wanted to convert from Kelvin to Celcius you would pass a table which contained the parameterId and
-        contained 273.15 in the column subtraction_value
+        Notes
+        -----
+        When the parameterId of a message matches a parameterId in this table the appropriate operation
+        is applied. e.g. to convert from Kelvin to Celsius pass a table with the parameterId and 273.15 in
+        the column subtraction_value.
         """
         if isinstance(conversions, (str, os.PathLike)):
             table = _read_csv(conversions, _CONVERSION_FIELDS)
@@ -359,8 +678,19 @@ class GribReader:
                     break
         return self
 
-    def withRepeatableIterator(self, repeatable: bool = True) -> GribReader:
-        """Enables the message to be iterated multiple times."""
+    def with_repeatable_iterator(self, repeatable: bool = True) -> GribReader:
+        """
+        Enables the reader to be iterated multiple times.
+
+        Parameters
+        ----------
+        repeatable : bool, default True
+
+        Returns
+        -------
+        GribReader
+            This reader, so calls can be chained.
+        """
         self._core.withRepeatableIterator(bool(repeatable))
         return self
 
@@ -373,3 +703,9 @@ class GribReader:
         if message is None:
             raise StopIteration
         return GribMessage(message, self)
+
+    # camelCase aliases (the pre-snake_case API); the same function objects as the snake_case methods
+    withEnabledStationFiltering = with_enabled_station_filtering
+    withLocations = with_locations
+    withConversions = with_conversions
+    withRepeatableIterator = with_repeatable_iterator
