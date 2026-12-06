@@ -28,6 +28,25 @@ void ensure_blosc_initialized() {
     std::call_once(flag, [] { blosc2_init(); });
 }
 
+// One decompression context per thread: blosc2_decompress / blosc2_getitem go through a process-wide context
+// guarded by a mutex, which would serialise the (GIL-free) worker threads.
+struct ThreadDctx {
+    blosc2_context* ctx = nullptr;
+    ~ThreadDctx() { if (ctx) blosc2_free_ctx(ctx); }
+};
+
+blosc2_context* thread_dctx() {
+    ensure_blosc_initialized();
+    static thread_local ThreadDctx holder;
+    if (!holder.ctx) {
+        blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
+        dp.nthreads = 1;
+        holder.ctx = blosc2_create_dctx(dp);
+        if (!holder.ctx) throw std::runtime_error("blosc: could not create a decompression context");
+    }
+    return holder.ctx;
+}
+
 }  // namespace
 
 uint32_t crc32c(const uint8_t* data, size_t size) {
@@ -35,6 +54,11 @@ uint32_t crc32c(const uint8_t* data, size_t size) {
     uint32_t c = 0xFFFFFFFFu;
     for (size_t i = 0; i < size; i++) c = table[(c ^ data[i]) & 0xFFu] ^ (c >> 8);
     return c ^ 0xFFFFFFFFu;
+}
+
+int blosc_getitem_into(const uint8_t* src, size_t size, int start, int nitems, uint8_t* dest, size_t dest_size) {
+    return blosc2_getitem_ctx(thread_dctx(), src, static_cast<int32_t>(size), start, nitems, dest,
+                              static_cast<int32_t>(dest_size));
 }
 
 int blosc_typesize(const uint8_t* src, size_t size) {
@@ -49,7 +73,7 @@ std::vector<uint8_t> blosc_decompress(const uint8_t* src, size_t size) {
         throw std::runtime_error("blosc: invalid chunk header");
     }
     std::vector<uint8_t> out(static_cast<size_t>(nbytes));
-    int rc = blosc2_decompress(src, static_cast<int32_t>(size), out.data(), nbytes);
+    int rc = blosc2_decompress_ctx(thread_dctx(), src, static_cast<int32_t>(size), out.data(), nbytes);
     if (rc < 0 || rc != nbytes) throw std::runtime_error("blosc: decompression failed (code " + std::to_string(rc) + ")");
     return out;
 }
@@ -68,8 +92,8 @@ std::vector<uint8_t> blosc_getitem(const uint8_t* src, size_t size, int start, i
     }
     std::vector<uint8_t> out(static_cast<size_t>(nitems) * typesize);
     if (nitems == 0) return out;
-    int rc = blosc2_getitem(src, static_cast<int32_t>(size), start, nitems, out.data(),
-                            static_cast<int32_t>(out.size()));
+    int rc = blosc2_getitem_ctx(thread_dctx(), src, static_cast<int32_t>(size), start, nitems, out.data(),
+                                static_cast<int32_t>(out.size()));
     if (rc < 0 || static_cast<size_t>(rc) != out.size()) {
         throw std::runtime_error("blosc: getitem failed (code " + std::to_string(rc) + ")");
     }

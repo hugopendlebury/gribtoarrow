@@ -20,6 +20,7 @@
 #ifdef GRIBTOARROW_WITH_ZARR
 #include <stdexcept>
 #include "zarr/codecs.hpp"
+void bind_zarr(nanobind::module_& m);
 #endif
 
 #include "arrowdata.hpp"
@@ -373,5 +374,6 @@ NB_MODULE(_core, m)
             }
             return nb::bytes(reinterpret_cast<const char*>(out.data()), out.size());
         }, "data"_a, "codec"_a, "size_hint"_a = 0);
+    bind_zarr(m);
 #endif
 }

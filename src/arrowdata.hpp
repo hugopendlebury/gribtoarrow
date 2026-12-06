@@ -31,6 +31,11 @@ class ArrowData
         void addInt64s(std::string name, std::shared_ptr<std::vector<int64_t>> values);
         // `values[i]` is null where it equals `missingValue`
         void addDoublesWithMissing(std::string name, std::shared_ptr<std::vector<double>> values, double missingValue);
+        // A fixed width column of any numeric `type` (INT8..UINT64, FLOAT, DOUBLE) from raw native-endian bytes
+        // (`bytes->size()` must be `numRows() * element size`). `validity` is an optional packed bitmap (1 = valid)
+        // with `nullCount` zero bits.
+        void addRaw(std::string name, ArrowType type, std::shared_ptr<std::vector<uint8_t>> bytes,
+                    std::shared_ptr<std::vector<uint8_t>> validity = nullptr, int64_t nullCount = 0);
 
         // The following all throw ArrowGenericException on failure. `out` must be uninitialised.
         void exportSchema(struct ArrowSchema* out) const;

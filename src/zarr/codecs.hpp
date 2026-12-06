@@ -23,6 +23,9 @@ std::vector<uint8_t> zlib_decompress(const uint8_t* src, size_t size);
 // and the blocks covering the requested items are populated. Returns the decoded bytes.
 std::vector<uint8_t> blosc_getitem(const uint8_t* src, size_t size, int start, int nitems);
 
+// Same, into a caller buffer of `dest_size` bytes. Returns the number of bytes written (negative on error).
+int blosc_getitem_into(const uint8_t* src, size_t size, int start, int nitems, uint8_t* dest, size_t dest_size);
+
 // typesize recorded in a blosc chunk header (byte 3), or -1 if the buffer is too short.
 int blosc_typesize(const uint8_t* src, size_t size);
 

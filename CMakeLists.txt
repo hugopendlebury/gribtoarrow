@@ -97,7 +97,8 @@ target_include_directories(_core PRIVATE src third_party/nanoarrow/include)
 target_link_libraries(_core PRIVATE ${GTA_ECCODES_TARGET})
 
 if(GRIBTOARROW_WITH_ZARR)
-  target_sources(_core PRIVATE src/zarr/codecs.cpp)
+  target_sources(_core PRIVATE src/zarr/codecs.cpp src/zarr/meta.cpp src/zarr/decode.cpp
+    src/zarr/blosc_partial.cpp src/zarr/bindings.cpp)
   target_compile_definitions(_core PRIVATE GRIBTOARROW_WITH_ZARR=1)
   # nlohmann/json is a vendored single header (third_party/nlohmann/include/nlohmann/json.hpp)
   target_include_directories(_core PRIVATE
