@@ -18,6 +18,7 @@ from ._core import (
     NoSuchLocationsFileException,
     UnableToCreateArrowTableReaderException,
 )
+from ._open import open
 from ._parquet import ParquetResult
 from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
@@ -40,5 +41,6 @@ __all__ = [
     "RangeRequestError",
     "UnableToCreateArrowTableReaderException",
     "index",
+    "open",
     "read_index",
 ]
