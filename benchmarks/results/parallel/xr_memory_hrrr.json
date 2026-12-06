@@ -1,0 +1,32 @@
+{
+ "dataset": "hrrr",
+ "rss_start_mb": 111.203125,
+ "fileindex": {
+  "wall_s": 0.3049909159890376,
+  "rss_mb": 170.59375,
+  "paramIds": 84,
+  "messages": null
+ },
+ "variable_datasets": {
+  "wall_s": 18.046962708001956,
+  "rss_mb": 366.609375,
+  "n": 121
+ },
+ "open_datasets_total_second_pass": {
+  "wall_s": 18.15102966700215,
+  "rss_mb": 1115.234375,
+  "n": 47
+ },
+ "hypercubes": {
+  "datasets": 47,
+  "variables": 121,
+  "slices": 158,
+  "coords_2d_latlon_arrays": 242,
+  "coords_2d_latlon_MB": 3517.487503051758,
+  "nan_only_or_invented_slices_estimate": null,
+  "slices_minus_file_messages": -12
+ },
+ "file_messages": 170,
+ "loaded_nbytes_in_dataset_vars_MB": 203.4910125732422,
+ "rss_after_all_mb": 1116.171875
+}

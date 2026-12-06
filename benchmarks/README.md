@@ -16,6 +16,8 @@ Results and analysis: [RESULTS.md](RESULTS.md).
 | `matrix.py` | runs the whole matrix, writes `results/<timestamp>.json` |
 | `verify.py` | the equivalence checks (JSON per scenario in `results/verify_*.json`) |
 | `probe.py` | small targeted probes used in the "Issues found" section |
+| `run_parallel.py`, `tool_parallel.py`, `tool_parallel_xr.py`, `verify_parallel.py`, `report_parallel.py` | the parallel benchmark (1/2/4/8 workers, all three tools) and the xarray chunk experiments, see [Parallel benchmark](#parallel-benchmark) |
+| `probe_gil.py`, `probe_xarray_memory.py` | does eccodes-python release the GIL / where does cfgrib's memory go |
 | `report.py` | markdown tables (`results/tables.md`) and PNG charts |
 | `results/run1/` | run 1 (gribtoarrow `main` before the fixes): raw JSON, verify and probe output; `results/` itself holds run 2 (fixed build) |
 | `tool_gribtoarrow.py`, `tool_eccodes.py`, `tool_xarray.py` | the three implementations of every scenario |
@@ -84,3 +86,27 @@ Scenarios: `metadata`, `decode`, `points`, `filtered`, `cache`. Tools: `gribtoar
   inside the domain; multi-grid sets contain UK-only, US-only, neither and on/near-edge points.
 * Naive eccodes nearest search costs about 6 ms per location per message on a GFS message and 315 ms on an HRRR message
   (it scans the grid); those configurations are capped with `--max-messages` (and extrapolated, flagged) or skipped.
+
+## Parallel benchmark
+
+Compares 1, 2, 4 and 8 workers for gribtoarrow (`GribReader.map`), eccodes-python (process pool, threads) and xarray + cfgrib +
+dask (threads, `distributed` processes); results and method in the "Parallel decoding (1-8 workers)" section of
+[RESULTS.md](RESULTS.md). It needs `dask[distributed]` (in `pyproject.toml`) and the same `ECCODES_DIR` setup as above, ideally
+a libeccodes built with threads (`scripts/build_eccodes.sh`), which is required for eccodes-python threads to be safe.
+
+```bash
+PY=benchmarks/.venv/bin/python
+# one configuration: tool = seq_gta gta_map gta_parts | seq_ecc ecc_proc ecc_thr | seq_xr xr_thr xr_dist
+$PY benchmarks/run_parallel.py run --tool gta_parts --scenario decode --dataset hrrr --workers 4 --verify
+# a whole cell of the matrix (scenario = decode | points (N = 100,000), dataset = gfs | hrrr | multi | mixed), writes
+# results/parallel/<dataset>_<scenario>.json; every output is checked against the same tool's sequential output and deleted
+$PY benchmarks/run_parallel.py matrix --dataset gfs --scenario decode [--ecc-variants kdtree,reuse] [--skip seq_xr,xr_thr,xr_dist]
+# xarray chunk experiments: --variant eager | auto (chunks={}) | permsg | info | dataframe, --sched sync | threads | dist
+$PY benchmarks/run_parallel.py xrc --scenario decode --dataset gfs --variant permsg --sched threads --workers 8
+$PY benchmarks/probe_gil.py; $PY benchmarks/probe_xarray_memory.py --dataset hrrr --trace
+$PY benchmarks/report_parallel.py        # results/parallel/tables.md and results/parallel_speedup.png
+```
+
+Each run is a fresh process tree; the parent samples the RSS of the whole tree every 50 ms (peak = max of the sum over the
+process and all its descendants), takes user+sys CPU from `wait4`, and kills the tree above 12 GB. Outputs go to
+`benchmarks/data/out/` (up to ~800 MB per decode run; keep a few GB free).
