@@ -310,40 +310,37 @@ namespace {
     }
 
     std::variant<long, std::string, double, std::nullptr_t> GribMessage::tryGetKey(string parameterName) {
-
-        auto dblDefault = std::nan("");
-        long maxLong {std::numeric_limits<long>::max()};
-        auto stringDefault = "InTheBlueRidgeMountainsOfViriginaOnTheTrailOfTheLonesomePine";
-
-        auto longResult = getNumericParameterOrDefault(parameterName, maxLong);
-        if (longResult != maxLong) {
-            //we got a result but it's possibly a string
-            if (longResult == 0) {
-                auto stringResult = getStringParameterOrDefault(parameterName, stringDefault);
-                if(stringResult == stringDefault) {
-                    return {longResult};
+        // The key's native type decides what is returned (a numeric key whose value is 0 stays an int, not "0")
+        int type = 0;
+        if (codes_get_native_type(h.get(), parameterName.c_str(), &type) != 0) {
+            return {nullptr};
+        }
+        switch (type) {
+            case GRIB_TYPE_LONG: {
+                long value = 0;
+                if (codes_get_long(h.get(), parameterName.c_str(), &value) == 0) {
+                    return {value};
                 }
-                return {stringResult};
+                break;
             }
-            return {longResult};
-        }
-
-        //it wasn't a long or the key doesn't exist
-        auto doubleResult = getDoubleParameterOrDefault(parameterName, dblDefault);
-        if (!std::isnan(doubleResult)) {
-            //it's a double but it might also be a string key
-            auto stringResult = getStringParameterOrDefault(parameterName, stringDefault);
-            if(stringResult == stringDefault) {
-                return {doubleResult};
+            case GRIB_TYPE_DOUBLE: {
+                double value = 0;
+                if (codes_get_double(h.get(), parameterName.c_str(), &value) == 0) {
+                    return {value};
+                }
+                break;
             }
-            return {stringResult};
+            case GRIB_TYPE_STRING: {
+                const char* none = "\x01<missing>";
+                auto value = getStringParameterOrDefault(parameterName, none);
+                if (value != none) {
+                    return {value};
+                }
+                break;
+            }
+            default:
+                break;
         }
-
-        auto stringResult = getStringParameterOrDefault(parameterName, stringDefault);
-        if (stringResult != stringDefault) {
-            return {stringResult};
-        }
-
         return {nullptr};
     }
 
@@ -1009,7 +1006,10 @@ namespace {
             }
         }
 
-        double missingValue = getDoubleParameterOrDefault("missingValue", 9999.0);
+        // Only a bitmap marks values as missing; without one a value equal to missingValue is genuine data
+        // (NaN never equals a value, so nothing becomes null)
+        const bool hasBitmap = getNumericParameterOrDefault("bitmapPresent", 0) == 1;
+        const double missingValue = hasBitmap ? getDoubleParameterOrDefault("missingValue", 9999.0) : std::nan("");
 
         auto data = std::make_shared<ArrowData>(numberOfPoints);
         data->addInt64s("row_index", location_data->rows);

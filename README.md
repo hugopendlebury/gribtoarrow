@@ -89,12 +89,19 @@ returned.
   How "outside the grid" is decided depends on the grid type:
   - `regular_ll` / `regular_gg`: the location must be inside the grid's lat / lon bounding box.
   - Every other grid type (lambert, polar_stereographic, mercator, rotated_ll, reduced_gg, space_view, ...) has no lat / lon box, so
-    a location is inside the grid if the nearest grid point found by eccodes is close enough. For grids with a spacing in metres
+    a location is inside the grid if its nearest grid point is close enough. The nearest point is found with an exact k-d tree over the
+    grid points (eccodes' own search is brute force, about 0.3 s per location on a 1.9 million point lambert grid), built once per grid.
+    It is the same point as eccodes' (indexes, `nearestlatitude` / `nearestlongitude` and the eccodes `distance` in km), except that
+    a tie between equidistant points goes to the lowest index and reduced grids are exact in the polar cap where eccodes isn't.
+    Rotated grids still use eccodes. For grids with a spacing in metres
     (`DxInMetres` / `DyInMetres`, or `Dx` / `Dy` in GRIB1) the nearest point must be within 0.75 * sqrt(Dx^2 + Dy^2). For other grids
     it must be within 1.5 times the median nearest neighbour spacing, estimated from about 64 grid points. Locations which
     eccodes itself reports as "out of the grid area" are also outside.
   - With filtering disabled, a location outside the grid raises a `GribException` (for every grid type), rather than returning the
     value of a far away grid point.
+
+  Location longitudes may be given as -180..180 or 0..360 (260 and -100 are the same place); the `lon` column you passed is returned unchanged.
+  A value equal to the message's `missingValue` is only returned as null when the message has a bitmap.
 
   The nearest point lookups are cached per grid (identified by `md5GridSection` where eccodes provides it), so messages which
   share a grid, even in a file which mixes grids, only pay for the lookup once. `nearestlongitude` is the longitude eccodes reports
