@@ -46,7 +46,7 @@ test = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pyarrow", specifier = ">=20.0,<21" }]
+requires-dist = [{ name = "pyarrow", specifier = ">=14" }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "ruff", specifier = ">=0.6" }]

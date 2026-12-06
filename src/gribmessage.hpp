@@ -7,12 +7,12 @@
 #include <string>
 #include <variant>
 #include <vector>
-#include <arrow/api.h>
 #include "eccodes.h"
 
 class GribReader;
 class GridArea;
-class GribLocationData;
+struct GribLocationData;
+class ArrowData;
 
 // RAII deleter for codes_handle
 struct CodesHandleDeleter
@@ -80,8 +80,18 @@ class GribMessage
 
         std::variant<long, std::string, double, std::nullptr_t> tryGetKey(std::string parameterName);
 
-        std::shared_ptr<arrow::Table> getData();
-        std::shared_ptr<arrow::Table> getDataWithLocations();
+        // Latitudes, Longitudes and Values of every point in the message
+        std::shared_ptr<ArrowData> getData();
+
+        // The values at the nearest points to the locations set on the reader (restricted to the locations
+        // inside the grid area unless filtering is disabled). Columns: row_index (of the locations),
+        // distance, nearestlatitude, nearestlongitude and value (null for missing values).
+        // Also returns the id of the cached lookup, which identifies the row_index column.
+        std::pair<long, std::shared_ptr<ArrowData>> getLocationValues();
+
+        // UTC microseconds since the epoch
+        int64_t getChronoDateMicros();
+        int64_t getObsDateMicros();
         ~GribMessage() = default;
 
     private:
@@ -89,7 +99,6 @@ class GribMessage
         long getNumericParameter(std::string parameterName);
         double getDoubleParameter(std::string parameterName);
         std::unique_ptr<GridArea> getGridArea();
-        std::vector<double> colToVector(std::shared_ptr<arrow::ChunkedArray> columnArray);
         GribLocationData* getLocationData(const GridArea& gridArea);
         GribReader* _reader;
         std::unique_ptr<codes_handle, CodesHandleDeleter> h;

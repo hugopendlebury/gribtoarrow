@@ -1,10 +1,33 @@
-from importlib.metadata import version, PackageNotFoundError
+from importlib.metadata import PackageNotFoundError, version
 
 try:
     __version__ = version("gribtoarrow")
 except PackageNotFoundError:
     __version__ = "0.0.0+unknown"
 
-# pyarrow must be imported before the extension so its shared libraries are loaded.
-import pyarrow as pa
-from gribtoarrow.gribtoarrow import *
+from ._core import (
+    ArrowGenericException,
+    CodesGetDoubleValuesAsArrayException,
+    GribException,
+    InvalidCSVException,
+    InvalidSchemaException,
+    MemoryAllocationException,
+    NoSuchGribFileException,
+    NoSuchLocationsFileException,
+    UnableToCreateArrowTableReaderException,
+)
+from ._reader import GribMessage, GribReader
+
+__all__ = [
+    "ArrowGenericException",
+    "CodesGetDoubleValuesAsArrayException",
+    "GribException",
+    "GribMessage",
+    "GribReader",
+    "InvalidCSVException",
+    "InvalidSchemaException",
+    "MemoryAllocationException",
+    "NoSuchGribFileException",
+    "NoSuchLocationsFileException",
+    "UnableToCreateArrowTableReaderException",
+]

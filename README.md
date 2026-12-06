@@ -3,7 +3,7 @@
 GribToArrow is a C / C++ project which uses C++17 and creates a python module to simplify working with files in the GRIB Format 
 (GRIdded Binary or General Regularly-distributed Information in Binary form).
 
-Under the hood it uses the ECMWF eccodes library. This is wrapped in C++ and exposed to python via the library pybind11 and Apache Arrow. If
+Under the hood it uses the ECMWF eccodes library. This is wrapped in C++ and exposed to python via nanobind and Apache Arrow (using the Arrow C data interface, so no Arrow C++ library is linked). If
 you want a simple pythonic way to interact with GRIB data then give this module a try.
 
 Having worked with Meteorologic data using the ECMWF tooling for a while I became familar with the structure of Grib files and many of the 
@@ -100,12 +100,25 @@ GribMessage also provides methods to get attribute based fields and the data.
     pip install gribtoarrow
 
 Wheels bundle eccodes (with its definitions embedded) and libaec, so eccodes does not need to be installed.
-pyarrow is a runtime dependency and must be the major version the wheel was built against
-(pinned in the package metadata, currently pyarrow 20).
+pyarrow (>= 14, any newer version) is a runtime dependency but only its Python API is used, so one wheel works with every
+pyarrow release. On CPython >= 3.12 a single `cp312-abi3` wheel covers all Python versions; 3.10 and 3.11 have their own wheels.
+
+### Zero dependency Arrow export
+
+A `GribMessage` implements the [Arrow PyCapsule protocol](https://arrow.apache.org/docs/format/CDataInterfacePyCapsules.html)
+(`__arrow_c_stream__`), so the data of a message (the same as `getData()`) can be handed straight to any consumer:
+
+    pa.table(message)            # pyarrow
+    pl.DataFrame(message)        # polars (pl.from_arrow(message) gives a Series of structs)
+    duckdb.from_arrow(message)   # duckdb
+
+`withLocations` and `withConversions` accept a csv path or anything exposing `__arrow_c_stream__`
+(a pyarrow Table, a polars DataFrame, ...), e.g. `reader.withLocations(polars_df)`.
 
 ## Building from source
 
-The build uses scikit-build-core, CMake, pybind11 and the pyarrow wheel's C++ libraries.
+The build uses scikit-build-core, CMake, nanobind and a vendored copy of nanoarrow (`third_party/nanoarrow`);
+neither Arrow C++ nor pyarrow is needed to build.
 To build from source you need a C++17 compiler, CMake >= 3.26 and an eccodes install
 (`brew install eccodes`, `apt-get install libeccodes-dev`, or build one with `scripts/build_eccodes.sh <prefix>`
 and point CMake at it with `CMAKE_PREFIX_PATH=<prefix>` or `ECCODES_ROOT=<prefix>`).
@@ -119,17 +132,20 @@ If eccodes is installed somewhere unusual, e.g. `CMAKE_PREFIX_PATH=/usr/local uv
 For the CMake option `GRIBTOARROW_SANITIZE` (ASan + UBSan) pass
 `uv sync --config-setting=cmake.define.GRIBTOARROW_SANITIZE=ON`.
 
+The code is split into a compiled core, `gribtoarrow._core` (`src/`, everything that needs eccodes; it builds Arrow data
+with nanoarrow and exposes it through the PyCapsule protocol), and a Python layer (`gribtoarrow/_reader.py`, the public
+`GribReader` / `GribMessage`) which uses pyarrow's Python API for csv reading, casting, conversions and assembling the tables.
+
 ### Release wheels
 
-Relocatable wheels (manylinux_2_28 x86_64/aarch64, macOS arm64/x86_64, CPython 3.10-3.13) are built with
-[cibuildwheel](https://cibuildwheel.pypa.io); configuration lives in `pyproject.toml` and the GitHub Actions workflow in
-`.github/workflows/wheels.yml`. eccodes and libaec are built by `scripts/build_eccodes.sh` and vendored into the wheel by
-auditwheel/delocate; the pyarrow libraries are deliberately excluded and resolved from the installed pyarrow at runtime.
+Relocatable wheels (manylinux_2_28 x86_64/aarch64, macOS arm64/x86_64; CPython 3.10, 3.11 and one abi3 wheel for >= 3.12) are
+built with [cibuildwheel](https://cibuildwheel.pypa.io); configuration lives in `pyproject.toml` and the GitHub Actions
+workflow in `.github/workflows/wheels.yml`. The cp312 build produces the abi3 wheel, which cibuildwheel then re-uses
+(without rebuilding) to run the tests on the newer selected Pythons (3.13, 3.14). eccodes and libaec are built by
+`scripts/build_eccodes.sh` and vendored into the wheel by auditwheel/delocate.
 
     uvx cibuildwheel --platform linux      # needs docker
     uvx cibuildwheel --platform macos
-
-Note it is necessary for pyarrow to be imported before the extension; `import gribtoarrow` does this for you.
 
 ## Documention
 

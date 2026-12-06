@@ -1,0 +1,235 @@
+// The gribtoarrow._core extension module: everything that needs eccodes. Arrow data crosses the
+// boundary through the Arrow C Data / C Stream interfaces (PyCapsule protocol), built with nanoarrow,
+// so no Arrow C++ (or pyarrow) library is linked.
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <nanobind/nanobind.h>
+#include <nanobind/stl/optional.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/unique_ptr.h>
+#include <nanobind/stl/shared_ptr.h>
+
+#include "nanoarrow/nanoarrow.h"
+
+#include "arrowdata.hpp"
+#include "gribmessage.hpp"
+#include "gribreader.hpp"
+#include "exceptions/nosuchgribfileexception.hpp"
+#include "exceptions/nosuchlocationsfileexception.hpp"
+#include "exceptions/arrowtablereadercreationexception.hpp"
+#include "exceptions/arrowgenericexception.hpp"
+#include "exceptions/invalidcsvexception.hpp"
+#include "exceptions/invalidschemaexception.hpp"
+#include "exceptions/gribexception.hpp"
+#include "exceptions/memoryallocationexception.hpp"
+#include "exceptions/codesgetdoublevaluesasarrayexception.hpp"
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+namespace {
+
+// PyCapsule destructors. Consumers move the struct out (setting release to NULL), in which case
+// there is nothing left to release.
+void releaseSchemaCapsule(void* ptr) noexcept {
+    auto* schema = static_cast<ArrowSchema*>(ptr);
+    if (schema->release != nullptr) {
+        schema->release(schema);
+    }
+    delete schema;
+}
+
+void releaseArrayCapsule(void* ptr) noexcept {
+    auto* array = static_cast<ArrowArray*>(ptr);
+    if (array->release != nullptr) {
+        array->release(array);
+    }
+    delete array;
+}
+
+void releaseStreamCapsule(void* ptr) noexcept {
+    auto* stream = static_cast<ArrowArrayStream*>(ptr);
+    if (stream->release != nullptr) {
+        stream->release(stream);
+    }
+    delete stream;
+}
+
+nb::object schemaCapsule(const ArrowData& data) {
+    auto schema = std::make_unique<ArrowSchema>();
+    data.exportSchema(schema.get());
+    return nb::capsule(schema.release(), "arrow_schema", &releaseSchemaCapsule);
+}
+
+nb::object arrayCapsule(const ArrowData& data) {
+    auto array = std::make_unique<ArrowArray>();
+    data.exportArray(array.get());
+    return nb::capsule(array.release(), "arrow_array", &releaseArrayCapsule);
+}
+
+nb::object streamCapsule(const ArrowData& data) {
+    auto stream = std::make_unique<ArrowArrayStream>();
+    data.exportStream(stream.get());
+    return nb::capsule(stream.release(), "arrow_array_stream", &releaseStreamCapsule);
+}
+
+// Reads a float64 Arrow array exposing __arrow_c_array__ (e.g. a pyarrow Array) into a vector.
+// Nulls become NaN.
+std::vector<double> importDoubles(nb::handle obj, const char* what) {
+    if (!nb::hasattr(obj, "__arrow_c_array__")) {
+        throw InvalidSchemaException(std::string(what) + " must be an Arrow array (it has no __arrow_c_array__)");
+    }
+    nb::tuple capsules = nb::cast<nb::tuple>(obj.attr("__arrow_c_array__")());
+    if (capsules.size() != 2) {
+        throw InvalidSchemaException(std::string("Unexpected result from __arrow_c_array__ for ") + what);
+    }
+    auto* schema = static_cast<ArrowSchema*>(PyCapsule_GetPointer(capsules[0].ptr(), "arrow_schema"));
+    auto* array = static_cast<ArrowArray*>(PyCapsule_GetPointer(capsules[1].ptr(), "arrow_array"));
+    if (schema == nullptr || array == nullptr) {
+        throw nb::python_error();
+    }
+
+    ArrowError error;
+    error.message[0] = '\0';
+    ArrowArrayView view;
+    ArrowArrayViewInitFromType(&view, NANOARROW_TYPE_UNINITIALIZED);
+    struct ViewGuard {
+        ArrowArrayView* v;
+        ~ViewGuard() { ArrowArrayViewReset(v); }
+    } guard{&view};
+
+    if (ArrowArrayViewInitFromSchema(&view, schema, &error) != NANOARROW_OK ||
+        ArrowArrayViewSetArray(&view, array, &error) != NANOARROW_OK) {
+        throw ArrowGenericException(std::string("Unable to import ") + what + ": " + error.message);
+    }
+    if (view.storage_type != NANOARROW_TYPE_DOUBLE) {
+        throw InvalidSchemaException(std::string(what) + " must be float64");
+    }
+
+    std::vector<double> result(static_cast<size_t>(view.length));
+    for (int64_t i = 0; i < view.length; ++i) {
+        result[i] = ArrowArrayViewIsNull(&view, i) ? std::nan("") : ArrowArrayViewGetDoubleUnsafe(&view, i);
+    }
+    return result;
+}
+
+}
+
+NB_MODULE(_core, m)
+{
+    nb::exception<InvalidCSVException>(m, "InvalidCSVException");
+    nb::exception<NoSuchGribFileException>(m, "NoSuchGribFileException");
+    nb::exception<NoSuchLocationsFileException>(m, "NoSuchLocationsFileException");
+    nb::exception<UnableToCreateArrowTableReaderException>(m, "UnableToCreateArrowTableReaderException");
+    nb::exception<ArrowGenericException>(m, "ArrowGenericException");
+    nb::exception<InvalidSchemaException>(m, "InvalidSchemaException");
+    nb::exception<GribException>(m, "GribException");
+    nb::exception<MemoryAllocationException>(m, "MemoryAllocationException");
+    nb::exception<CodesGetDoubleValuesAsArrayException>(m, "CodesGetDoubleValuesAsArrayException");
+
+    nb::class_<ArrowData>(m, "ArrowData", R"EOL(
+            An immutable Arrow struct array (one record batch) which implements the Arrow PyCapsule
+            protocol: __arrow_c_stream__, __arrow_c_array__ and __arrow_c_schema__.
+            Pass it to pyarrow.table(), polars.from_arrow(), duckdb etc.
+        )EOL")
+        .def_prop_ro("num_rows", &ArrowData::numRows)
+        .def("__len__", &ArrowData::numRows)
+        .def("__arrow_c_schema__", [](const ArrowData& d) { return schemaCapsule(d); })
+        .def("__arrow_c_array__", [](const ArrowData& d, nb::object /*requested_schema*/) {
+                return nb::make_tuple(schemaCapsule(d), arrayCapsule(d));
+            }, "requested_schema"_a = nb::none())
+        .def("__arrow_c_stream__", [](const ArrowData& d, nb::object /*requested_schema*/) {
+                return streamCapsule(d);
+            }, "requested_schema"_a = nb::none());
+
+    nb::class_<GribReader>(m, "GribReader")
+        .def("__init__", [](GribReader* self, const std::string& path) {
+                new (self) GribReader(path);
+            }, "filepath"_a, nb::call_guard<nb::gil_scoped_release>())
+        .def("setLocations", [](GribReader& r, nb::object lats, nb::object lons) {
+                auto inlats = importDoubles(lats, "lat");
+                auto inlons = importDoubles(lons, "lon");
+                if (inlats.size() != inlons.size()) {
+                    throw InvalidSchemaException("lat and lon must have the same length");
+                }
+                r.setLocations(std::move(inlats), std::move(inlons));
+            }, "lat"_a, "lon"_a)
+        .def("withEnabledStationFiltering", &GribReader::withEnabledStationFiltering, "enableFiltering"_a)
+        .def("withRepeatableIterator", &GribReader::withRepeatableIterator, "repeatable"_a)
+        .def("hasLocations", &GribReader::hasLocations)
+        .def("startIteration", [](GribReader& r) {
+                nb::gil_scoped_release release;
+                r.startIteration();
+            })
+        .def("next", [](GribReader& r) {
+                std::unique_ptr<GribMessage> message;
+                {
+                    nb::gil_scoped_release release;
+                    message = r.next();
+                }
+                // Python owns the message, keep_alive keeps the reader (which the message points back to) alive
+                return message;
+            }, nb::keep_alive<0, 1>())
+        .def("getFilePath", &GribReader::getFilePath);
+
+    nb::class_<GribMessage>(m, "GribMessage")
+        .def("getCodesHandleAddress", &GribMessage::getCodesHandleAddress)
+        .def("getObjectAddress", &GribMessage::getObjectAddress)
+        .def("getParameterId", &GribMessage::getParameterId, nb::call_guard<nb::gil_scoped_release>())
+        .def("getGribMessageId", &GribMessage::getGribMessageId, nb::call_guard<nb::gil_scoped_release>())
+        .def("getModelNumber", &GribMessage::getModelNumber, nb::call_guard<nb::gil_scoped_release>())
+        .def("getStep", &GribMessage::getStep, nb::call_guard<nb::gil_scoped_release>())
+        .def("getStepUnits", &GribMessage::getStepUnits, nb::call_guard<nb::gil_scoped_release>())
+        .def("getShortName", &GribMessage::getShortName, nb::call_guard<nb::gil_scoped_release>())
+        .def("getDate", &GribMessage::getDate, nb::call_guard<nb::gil_scoped_release>())
+        .def("getDataType", &GribMessage::getDataType, nb::call_guard<nb::gil_scoped_release>())
+        .def("getTime", &GribMessage::getTime, nb::call_guard<nb::gil_scoped_release>())
+        .def("getDateNumeric", &GribMessage::getDateNumeric, nb::call_guard<nb::gil_scoped_release>())
+        .def("getTimeNumeric", &GribMessage::getTimeNumeric, nb::call_guard<nb::gil_scoped_release>())
+        .def("getChronoDateMicros", &GribMessage::getChronoDateMicros, nb::call_guard<nb::gil_scoped_release>())
+        .def("getObsDateMicros", &GribMessage::getObsDateMicros, nb::call_guard<nb::gil_scoped_release>())
+        .def("getLatitudeOfFirstPoint", &GribMessage::getLatitudeOfFirstPoint, nb::call_guard<nb::gil_scoped_release>())
+        .def("getLongitudeOfFirstPoint", &GribMessage::getLongitudeOfFirstPoint, nb::call_guard<nb::gil_scoped_release>())
+        .def("getLatitudeOfLastPoint", &GribMessage::getLatitudeOfLastPoint, nb::call_guard<nb::gil_scoped_release>())
+        .def("getLongitudeOfLastPoint", &GribMessage::getLongitudeOfLastPoint, nb::call_guard<nb::gil_scoped_release>())
+        .def("getGridDefinitionTemplateNumber", &GribMessage::getGridDefinitionTemplateNumber, nb::call_guard<nb::gil_scoped_release>())
+        .def("getData", &GribMessage::getData, nb::call_guard<nb::gil_scoped_release>())
+        .def("getLocationValues", [](GribMessage& msg) {
+                std::pair<long, std::shared_ptr<ArrowData>> result;
+                {
+                    nb::gil_scoped_release release;
+                    result = msg.getLocationValues();
+                }
+                return nb::make_tuple(result.first, result.second);
+            })
+        .def("iScansNegatively", &GribMessage::iScansNegatively, nb::call_guard<nb::gil_scoped_release>())
+        .def("jScansPositively", &GribMessage::jScansPositively, nb::call_guard<nb::gil_scoped_release>())
+        .def("getEditionNumber", &GribMessage::getEditionNumber, nb::call_guard<nb::gil_scoped_release>())
+        .def("getNumericParameterOrDefault", &GribMessage::getNumericParameterOrDefault,
+                "parameterName"_a, "defaultValue"_a = -9999, nb::call_guard<nb::gil_scoped_release>())
+        .def("getDoubleParameterOrDefault", &GribMessage::getDoubleParameterOrDefault,
+                "parameterName"_a, "defaultValue"_a = std::nan(""), nb::call_guard<nb::gil_scoped_release>())
+        .def("getStringParameterOrDefault", &GribMessage::getStringParameterOrDefault,
+                "parameterName"_a, "defaultValue"_a = "", nb::call_guard<nb::gil_scoped_release>())
+        .def("tryGetKey", [](GribMessage& msg, const std::string& parameterName) -> nb::object {
+                std::variant<long, std::string, double, std::nullptr_t> result;
+                {
+                    nb::gil_scoped_release release;
+                    result = msg.tryGetKey(parameterName);
+                }
+                if (auto* l = std::get_if<long>(&result)) {
+                    return nb::int_(*l);
+                }
+                if (auto* s = std::get_if<std::string>(&result)) {
+                    return nb::str(s->c_str(), s->size());
+                }
+                if (auto* d = std::get_if<double>(&result)) {
+                    return nb::float_(*d);
+                }
+                return nb::none();
+            }, "parameterName"_a);
+}
