@@ -1,174 +1,330 @@
-## Goal
+# gribtoarrow
 
-GribToArrow is a C / C++ project which uses C++17 and creates a python module to simplify working with files in the GRIB Format 
-(GRIdded Binary or General Regularly-distributed Information in Binary form).
+gribtoarrow is a Python module that reads files in the GRIB format (GRIdded Binary, GRIB1 and GRIB2) and returns the data as
+[Apache Arrow](https://arrow.apache.org) tables.
 
-Under the hood it uses the ECMWF eccodes library. This is wrapped in C++ and exposed to python via nanobind and Apache Arrow (using the Arrow C data interface, so no Arrow C++ library is linked). If
-you want a simple pythonic way to interact with GRIB data then give this module a try.
-
-Having worked with Meteorologic data using the ECMWF tooling for a while I became familar with the structure of Grib files and many of the 
-command line tools provided by ECMWF. However extracting the data was a pain due to having to rely on legacy c code written by someone who
-had left the company a while ago and was poorly structured and lacking in tests. In addition the existing codebase was inflexible and 
-required preprocessing and lots of glue at the shell level, meaning the main logic couldn't be tested particulary well due to
-missing tools on the CI/CD servers and a black box executable program.
-
-GribToArrow was created to overcome these problems. It can be installed using CMAKE or in a more pythonic way using poetry.
-
-GribToArrow aims to abstract away the low level detail and create a python binding which exposes the data in arrow format. The Apache Arrow 
-format is rapidly becoming a key component of most modern data eco-systems. Exposing the Grib data in a modern column based format allows for 
-rapid high level development. Operations such as filtering, calculations, joining, aggregating, renaming, projecting, transposing and 
-saving to files / databases becomes a breeze via the ease of integrating with high level libraries such as polars, pandas and duckdb. 
-Additionally due to the way Apache Arrow is created the integration is typically known as zero copy meaning data can be passed between 
-any tool which can read Apache Arrow at zero cost.
-
-What does this mean in reality ? It means you can mix and match tools. If you start using this library with polars but find some functionality
-is missing such as geospatial functions you can keep the existing logic in polars and pass the dataframe to a tool such as duckdb to perform
-the geospatial elements of your processing and then pass this back to polars if required (At the time of writing geoparquet is a work in 
-progress and once this is completed work on geopolars will commence. However duckdb has integrated many of the geospatial functions from postGIS).
-
-
-The python module is comprised of the following:
-
-gribtoarrow (Class)
-    This class is equivalent to a reader object it implements an iterator to simplify data access.
-    A fluent API is provided to allow for functionality such as adding locations of interest based on latitude / longitude. 
-
-gribmessage (Class)
-    This is an object which will be returned by each iteration of the iterator.
-    This exposes methods such as getData(), getDataWithLocations() and many methods to get attribute values such as paramId, shortName etc..
-
-
-A sample usage of the Library in python is given below. In this code a config CSV is read with polars.
-The CSV contains a list of latitude / longitudes where we want to know the nearest equivalent values for those locations in the Grib file.
-e.g. This might be a list of all the major world cities.
-The polars table is converted to arrow and passed to the GribToArrow method which returns our reader / iterator object.
-Next a simple list comprehension is used to extract all the details from every message and the results are saved to a parquet file.
-As can been seen a lot of work was accomplished in just 14 lines of python. In addition to the low amount of code required
-we also benefit from quick performance. 
+Under the hood it uses the ECMWF [eccodes](https://confluence.ecmwf.int/display/ECC) library. eccodes is wrapped in C++17 and
+exposed to Python with [nanobind](https://github.com/wjakob/nanobind). The data is built with a vendored copy of
+[nanoarrow](https://arrow.apache.org/nanoarrow/) and handed over through the Arrow C data interface, so no Arrow C++ library is
+linked and any pyarrow >= 14 works.
 
 ```python
-import polars as pl
-from gribtoarrow import GribToArrow
+from gribtoarrow import GribReader
 
-locations = (
-    pl.read_csv("/Users/hugo/Development/cpp/grib_to_arrow/locations.csv", has_header=False)
-    .with_columns([pl.col('column_7').alias('lat'),pl.col('column_8').alias('lon')]
-).to_arrow()
-
-reader = ( 
-    GribToArrow("/Users/hugo/Development/cpp/grib_to_arrow/big.grib")
-        .withLocations(locations)
-)
-data = [pl.from_arrow(message.getDataWithLocations()) for message in reader]
-df = pl.concat(data)
-print(f"done all data extracted {len(df)} rows from grib")
-df.write_parquet("/Users/hugo/Development/cpp/grib_to_arrow/output.parquet")
+for message in GribReader("forecast.grib2"):
+    print(message.getShortName(), message.getStep(), message.getData().num_rows)
 ```
 
-## Performance
-The module is fast since it operates entirely in memory. In addition it releases the GIL to allow python threading. Currently it doesn't 
-use threading in the C++ layer, this is because the author created the project using OSX and the default compiler on OSX doesn't include OMP, 
-this can be done if required although for the reasons detailed below may not be needed. 
-Since the main usage is from python it is anticipated that just releasing the GIL will be sufficient.
-In addition since everything is extracted in memory and made available to arrow and hence the vast ecosystem of tools such as polars,
-pandas and duckdb then multiprocessing and partitioning of files parquet can be utilised to also achieve a high degree of parallism.
-A test on a 2023 MacBook Pro extracted 230 million rows from a concatenated grib and wrote this to a parquet file in 6 seconds.
+## Why
 
-## Core functionality
+Having worked with meteorological data using the ECMWF tooling for a while I became familiar with the structure of GRIB files
+and many of the command line tools provided by ECMWF. However extracting the data was a pain. It relied on legacy C code,
+written by someone who had left the company, which was poorly structured and lacked tests. The codebase was inflexible and
+needed preprocessing and a lot of glue at the shell level. Because of missing tools on the CI/CD servers and a black box
+executable, the main logic couldn't be tested well.
 
-The main entry point is the GribReader class, which takes a string path to a grib file in the constructor.
-
-In addition GribReader has a fluent API which includes the following methods :-
-
-- withLocations -> Pass an arrow table to this function which includes the columns "lat" and "lon" and the results will be filtered to the 
-nearest location based on the provided co-ordinates. e.g. You might have a grib file at 0.5 resolution for every location of earth. Logically a lot
-of those locations will be at sea, so you could use this facility and specify a list of latitutdes and longitudes to restricte the amount of results
-returned.
-
-  Locations outside a message's grid are dropped (the default "station filtering"; `withEnabledStationFiltering(False)` turns this off).
-  How "outside the grid" is decided depends on the grid type:
-  - `regular_ll` / `regular_gg`: the location must be inside the grid's lat / lon bounding box.
-  - Every other grid type (lambert, polar_stereographic, mercator, rotated_ll, reduced_gg, space_view, ...) has no lat / lon box, so
-    a location is inside the grid if its nearest grid point is close enough. The nearest point is found with an exact k-d tree over the
-    grid points (eccodes' own search is brute force, about 0.3 s per location on a 1.9 million point lambert grid), built once per grid.
-    It is the same point as eccodes' (indexes, `nearestlatitude` / `nearestlongitude` and the eccodes `distance` in km), except that
-    a tie between equidistant points goes to the lowest index and reduced grids are exact in the polar cap where eccodes isn't.
-    Rotated grids still use eccodes. For grids with a spacing in metres
-    (`DxInMetres` / `DyInMetres`, or `Dx` / `Dy` in GRIB1) the nearest point must be within 0.75 * sqrt(Dx^2 + Dy^2). For other grids
-    it must be within 1.5 times the median nearest neighbour spacing, estimated from about 64 grid points. Locations which
-    eccodes itself reports as "out of the grid area" are also outside.
-  - With filtering disabled, a location outside the grid raises a `GribException` (for every grid type), rather than returning the
-    value of a far away grid point.
-
-  Location longitudes may be given as -180..180 or 0..360 (260 and -100 are the same place); the `lon` column you passed is returned unchanged.
-  A value equal to the message's `missingValue` is only returned as null when the message has a bitmap.
-
-  The nearest point lookups are cached per grid (identified by `md5GridSection` where eccodes provides it), so messages which
-  share a grid, even in a file which mixes grids, only pay for the lookup once. `nearestlongitude` is the longitude eccodes reports
-  for the grid point (0..360 for most GRIB2 grids, -180..180 for GRIB1 and some grids).
-
-- withConversions -> Pass an arrow table with columns "parameterId", "addition_value", "subtraction_value", "multiplication_value", "division_value".
-The values will be used to perform computations on the data. e.g. The underlying grib might contain a parameter where the data is in Kelvin but 
-you want the values to be in Celcius. Passing a config table with these values will enable the conversions to be performed early in the data 
-pipeline using the Apache Arrow Compute Kernel / module. See the tests folder for examples.
-
-Grib reader is iterable so can be used in any for loop / generator / list comprehension etc..
-Each iteratation of the reader will return a GribMessage. 
-
-GribMessage also provides methods to get attribute based fields and the data.
+gribtoarrow was created to overcome these problems. It abstracts away the low level detail and exposes the data in Arrow format.
+Arrow is a key component of most modern data ecosystems. With a column based, zero copy format, filtering, calculations,
+joining, aggregating and saving to files or databases are a few lines of polars, pandas, duckdb or pyarrow. You can mix and
+match tools. For example, keep most of the logic in polars and hand the same data to duckdb for its geospatial functions,
+without copying it.
 
 ## Installing
 
-    pip install gribtoarrow
+    pip install gribtoarrow      # or: uv add gribtoarrow
 
-Wheels bundle eccodes (with its definitions embedded) and libaec, so eccodes does not need to be installed.
-pyarrow (>= 14, any newer version) is a runtime dependency but only its Python API is used, so one wheel works with every
-pyarrow release. On CPython >= 3.12 a single `cp312-abi3` wheel covers all Python versions; 3.10 and 3.11 have their own wheels.
+The wheels bundle eccodes 2.41 (with its definitions embedded) and libaec, so eccodes does not need to be installed.
 
-### Zero dependency Arrow export
+| | |
+|---|---|
+| Platforms | manylinux_2_28 x86_64 and aarch64 (glibc >= 2.28), macOS arm64 and x86_64 |
+| Python | 3.10, 3.11, and a single `cp312-abi3` wheel that covers every CPython >= 3.12 |
+| Runtime dependency | `pyarrow>=14`. Only its Python API is used, so any newer pyarrow works |
+
+## Examples
+
+### Read every message
+
+```python
+from gribtoarrow import GribReader
+
+for message in GribReader("gfs.t00z.pgrb2.0p25.f000"):
+    table = message.getData()   # pyarrow Table: Latitudes, Longitudes, Values (float64)
+    print(
+        message.getGribMessageId(), message.getEditionNumber(), message.getShortName(),
+        message.getParameterId(), message.getStep(), message.getChronoDate(), table.num_rows,
+    )
+```
+
+A message has getters for its common keys, plus generic access to any eccodes key:
+
+```python
+message.tryGetKey("typeOfLevel")                    # 'surface'  (None if the key doesn't exist)
+message.tryGetKey("level")                          # 0          (int, float or str: the key's native type)
+message.getNumericParameterOrDefault("bitmapPresent", 0)
+message.getStringParameterOrDefault("gridType", "unknown")
+```
+
+### Hand a message to polars, duckdb or pyarrow (zero copy)
 
 A `GribMessage` implements the [Arrow PyCapsule protocol](https://arrow.apache.org/docs/format/CDataInterfacePyCapsules.html)
-(`__arrow_c_stream__`), so the data of a message (the same as `getData()`) can be handed straight to any consumer:
+(`__arrow_c_stream__`), so the data of a message (the same as `getData()`) can be given directly to any Arrow consumer:
 
-    pa.table(message)            # pyarrow
-    pl.DataFrame(message)        # polars (pl.from_arrow(message) gives a Series of structs)
-    duckdb.from_arrow(message)   # duckdb
+```python
+import duckdb
+import polars as pl
+import pyarrow as pa
 
-`withLocations` and `withConversions` accept a csv path or anything exposing `__arrow_c_stream__`
-(a pyarrow Table, a polars DataFrame, ...), e.g. `reader.withLocations(polars_df)`.
+pa.table(message)
+pl.DataFrame(message)
+duckdb.sql("select avg(Values) from message")
+```
+
+### Filter by key before decoding
+
+Only `getData()` / `getDataWithLocations()` decode the values. Reading keys is cheap, so filter on keys first:
+
+```python
+two_metre_temperature = [
+    m.getData() for m in GribReader("gfs.grib2")
+    if m.getShortName() == "2t" and m.getStep() <= 24
+]
+```
+
+### Values at locations (nearest grid point)
+
+Pass a table with `lat` and `lon` columns: a pyarrow table, a polars DataFrame, anything exposing `__arrow_c_stream__`, or a
+path to a CSV file. Any extra columns (here `name`) are passed through to the output.
+
+```python
+import polars as pl
+from gribtoarrow import GribReader
+
+locations = pl.DataFrame({
+    "name": ["London", "Houston", "Denver"],
+    "lat": [51.51, 29.76, 39.74],
+    "lon": [-0.13, -95.37, 255.01],   # -180..180 or 0..360, both work
+})
+
+reader = GribReader("hrrr.t00z.wrfsfcf00.grib2").withLocations(locations)
+df = pl.concat(pl.from_arrow(m.getDataWithLocations()) for m in reader)
+```
+
+Each row has the location's own columns (plus a `surrogate_key`), then `parameterId`, `modelNo`, `forecast_date`, `datetime`,
+the `distance` (km) to the chosen grid point, `nearestlatitude`, `nearestlongitude` and `value`. On the HRRR file above, London
+is outside the HRRR grid, so it is dropped.
+
+### Unit conversions
+
+```python
+import pyarrow as pa
+
+conversions = pa.table({
+    "parameterId":          [167,    228],     # 2 m temperature, total precipitation
+    "addition_value":       [None,   None],
+    "subtraction_value":    [273.15, None],    # Kelvin -> Celsius
+    "multiplication_value": [None,   1000.0],  # m -> mm
+    "division_value":       [None,   None],
+    "ceiling_value":        [None,   None],
+})
+reader = GribReader("era5.grib").withConversions(conversions)
+```
+
+The first non-null operation in a row is applied to every message with that `parameterId`.
+
+### Export a whole file to Parquet with low memory use
+
+Every message is a separate table, so you can stream a file of any size to Parquet. Only one message is held in memory at a
+time:
+
+```python
+import pyarrow as pa
+import pyarrow.parquet as pq
+from gribtoarrow import GribReader
+
+schema = pa.schema([
+    ("shortName", pa.string()), ("step", pa.int64()),
+    ("Latitudes", pa.float64()), ("Longitudes", pa.float64()), ("Values", pa.float64()),
+])
+
+with pq.ParquetWriter("hrrr.parquet", schema, compression="zstd") as writer:
+    for m in GribReader("hrrr.t00z.wrfsfcf00.grib2"):
+        data = m.getData()
+        n = data.num_rows
+        writer.write_table(pa.table({
+            "shortName": pa.repeat(m.getShortName(), n),   # or pa.DictionaryArray to save space
+            "step": pa.repeat(m.getStep(), n),
+            **{name: data[name] for name in data.column_names},
+        }, schema=schema))
+```
+
+The same pattern works with `getDataWithLocations()`. In the benchmarks below, extracting 100,000 locations from all 170
+messages of a 1.9 million point HRRR file and writing 17 million rows to Parquet peaks at **388 MB**. xarray + cfgrib needs
+**1.7 GB** for the same job. On a file that mixes a regular lat/lon grid and a Lambert grid, the figures are **333 MB vs 5.3 GB**.
+
+## Benchmarks
+
+gribtoarrow was compared with eccodes-python (the official ECMWF bindings) and xarray + cfgrib on high resolution NOAA data:
+
+- **GFS:** 0.25°, 1 million points, 154 messages.
+- **HRRR:** Lambert conformal, 1.9 million points, 170 messages.
+- **Multi-grid:** a derived file with 714 messages on 5 different US and European grids, mixing GRIB1 and GRIB2.
+- **Mixed:** a derived file that interleaves regular lat/lon and Lambert messages.
+
+Every result was checked at grid point level against eccodes and against a brute force nearest neighbour search, because
+xarray aggregates messages into hypercubes. gribtoarrow's decoded values are bit identical to eccodes-python on about
+180 million values, and it picks the same nearest grid point on about 64 million (message, location) rows.
+
+Setup:
+- Apple M2 Pro, warm OS cache, all three tools on libeccodes 2.41.
+- Median of 3 runs, each in a fresh process.
+- Times are for the whole process, including writing Parquet.
+
+The full report, with methodology, equivalence checks and the issues found, is in
+[benchmarks/RESULTS.md](benchmarks/RESULTS.md).
+
+### Nearest grid point for N locations, all messages, to Parquet (seconds / peak memory)
+
+| file | N | gribtoarrow | eccodes-python ¹ | xarray + cfgrib ² |
+|---|---|---|---|---|
+| GFS 0.25° | 1,000 | **1.7 s** / 156 MB | 7.8 s / 146 MB | 3.7 s / 488 MB |
+| GFS 0.25° | 100,000 | **6.5 s** / 230 MB | 620 s / 224 MB | 10.7 s / 1,154 MB |
+| HRRR Lambert | 1,000 | **2.9 s** / 314 MB | 317 s / 303 MB | 22.4 s / 1,392 MB |
+| HRRR Lambert | 100,000 | **8.3 s** / 388 MB | > 8 h (estimate) | 42.9 s / 1,702 MB |
+| multi-grid GRIB1 + GRIB2 | 100,000 | **10.6 s** / 218 MB | 12.6 s / 225 MB | 34.7 s / 745 MB |
+| regular + Lambert mixed | 1,000 | **1.2 s** / 282 MB | 339 s / 267 MB | 112 s / 5,543 MB |
+| regular + Lambert mixed | 100,000 | **2.1 s** / 333 MB | not run | 115 s / 5,310 MB |
+
+¹ Hand-written loop that builds eccodes' nearest index once per grid and reuses it; the simple one-call-per-message loop is far slower.
+² `xr.open_dataset(engine="cfgrib")` + `.sel(method="nearest")`; HRRR uses a KD-tree over its 2-D coordinates.
+
+### Full decode and other scenarios
+
+| scenario | gribtoarrow | eccodes-python | xarray + cfgrib |
+|---|---|---|---|
+| Scan all message metadata, HRRR | **0.78 s** | 0.77 s | 19.0 s |
+| Scan all message metadata, mixed | **0.49 s** | 0.48 s | 111 s / 5 GB |
+| Decode HRRR (49.5 M rows) to Parquet | **11.4 s** / 633 MB | 13.1 s / 594 MB | 28.4 s / 1,581 MB |
+| Decode multi-grid (27.8 M rows) to Parquet | **6.3 s** / 178 MB | 6.5 s / 175 MB | 26.8 s / 238 MB |
+| One parameter (2 m temperature) from HRRR | **1.1 s** | 1.1 s | 19.4 s |
+
+### How much faster?
+
+| compared with | locations (nearest point) | full decode / metadata |
+|---|---|---|
+| xarray + cfgrib | **1.6x** (GFS) to **55x** (mixed grids) faster at 100,000 locations, using **3–16x less memory** | **2.5–10x** faster decoding and **24–226x** faster metadata scans; cfgrib must index the whole file first |
+| eccodes-python (index reused) | **4.5x** faster at 1,000 GFS locations, **95x** at 100,000 and **110–270x** on Lambert grids | the same speed (±15 %); both are bound by eccodes decoding and the Parquet write |
+
+These ratios are for the whole process. At 100,000 locations, writing Parquet takes about half of gribtoarrow's time.
+Excluding the write, GFS extraction takes 2.8 s with gribtoarrow and 617 s with eccodes-python.
+
+Where gribtoarrow is not faster:
+- At 10 locations on GFS, eccodes-python with a reused index is level (1.6 s each).
+- On the small multi-grid crops, the hand-written eccodes-python loop is about 10 % faster at 10 and 1,000 locations.
+- Peak memory is within a few percent of eccodes-python. Most of the memory is the decoded field, which both tools hold.
+
+The benchmarks also found that cfgrib silently drops messages that share the same keys:
+- 5 precipitation messages on GFS, and 12 on HRRR.
+- On the mixed file, it invents 15 all-NaN messages.
+
+`sel(method="nearest")` also picks the wrong point near longitude 0 on 0..360 grids. gribtoarrow returns exactly one result for
+each message in the file.
+
+## How it works
+
+The main entry point is `GribReader(path)`. It is iterable and yields one `GribMessage` per message, and a message keeps its
+eccodes handle alive for as long as you hold it. Fluent methods configure the reader:
+
+- **`withLocations(table_or_csv)`** returns, for each location, the value at the nearest grid point.
+  - The nearest point lookups are cached per grid, identified by `md5GridSection` where eccodes provides it. So messages that
+    share a grid only pay for the lookup once, even in a file that mixes grids and GRIB editions.
+  - **Regular grids** (`regular_ll` / `regular_gg`): a location must be inside the grid's lat/lon bounding box. The nearest point
+    comes from eccodes' own search, run on a simple-packed copy of the message. Without the copy, eccodes would re-decode the field
+    for every location.
+  - **Other grids** (lambert, polar_stereographic, mercator, reduced_gg, space_view, ...) have no lat/lon box.
+    - The nearest point is found with an exact k-d tree over the grid points, built once per grid. eccodes' own search on these
+      grids is brute force: about 0.3 s per location on a 1.9 million point Lambert grid.
+    - The result is the same point as eccodes gives, with the same indexes, `nearestlatitude` / `nearestlongitude` and `distance`
+      in km on the message's earth radius. Equidistant ties go to the lowest index.
+    - A location is inside the grid if its nearest point is close enough. For grids with a spacing in metres (`DxInMetres` /
+      `DyInMetres`, or `Dx` / `Dy` in GRIB1) that means within 0.75 · √(Dx² + Dy²); for other grids, within 1.5 times the median
+      grid spacing.
+    - Rotated grids still use eccodes' search.
+  - Locations outside a message's grid are dropped. `withEnabledStationFiltering(False)` turns this off, and a location outside
+    the grid then raises a `GribException` instead of returning the value of a far away grid point.
+  - Longitudes may be given as -180..180 or 0..360; the `lon` you passed is returned unchanged. `nearestlongitude` is the
+    longitude eccodes reports for the grid point (0..360 for most GRIB2 grids, -180..180 for GRIB1 and some grids).
+  - A value equal to the message's `missingValue` is returned as null only when the message has a bitmap.
+- **`withConversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
+- **`withRepeatableIterator()`** allows the reader to be iterated more than once.
+
+Release wheels and `pip install` builds release the GIL while decoding, so a thread pool reading several files in parallel scales.
+A single reader is not thread safe: use one reader per thread.
 
 ## Building from source
 
-The build uses scikit-build-core, CMake, nanobind and a vendored copy of nanoarrow (`third_party/nanoarrow`);
-neither Arrow C++ nor pyarrow is needed to build.
-To build from source you need a C++17 compiler, CMake >= 3.26 and an eccodes install
-(`brew install eccodes`, `apt-get install libeccodes-dev`, or build one with `scripts/build_eccodes.sh <prefix>`
-and point CMake at it with `CMAKE_PREFIX_PATH=<prefix>` or `ECCODES_ROOT=<prefix>`).
+The build uses scikit-build-core, CMake, nanobind and the vendored nanoarrow (`third_party/nanoarrow`). Neither Arrow C++
+nor pyarrow is needed to build. You need:
+- A C++17 compiler.
+- CMake >= 3.26.
+- An eccodes install: `brew install eccodes`, `apt-get install libeccodes-dev`, or build one with
+  `scripts/build_eccodes.sh <prefix>` and point CMake at it with `CMAKE_PREFIX_PATH=<prefix>` or `ECCODES_ROOT=<prefix>`.
+  eccodes >= 2.41 is recommended; older versions have a GRIB1 nearest-point bug on negative longitude grids.
 
-    uv sync            # builds the extension into .venv (editable-style install) and installs dev/test deps
-    uv run pytest      # run the test suite
-    uv build           # build an sdist and a wheel into dist/ (not relocatable on its own)
+Then:
 
-If eccodes is installed somewhere unusual, e.g. `CMAKE_PREFIX_PATH=/usr/local uv sync`.
+    uv sync            # builds the extension into .venv and installs the dev/test dependencies
+    uv run pytest      # runs the test suite
+    uv build           # builds an sdist and a wheel into dist/ (the wheel is not relocatable on its own)
 
-For the CMake option `GRIBTOARROW_SANITIZE` (ASan + UBSan) pass
+If eccodes is installed somewhere unusual, pass its prefix, e.g. `CMAKE_PREFIX_PATH=/usr/local uv sync`.
+
+To build with AddressSanitizer and UBSan (the CMake option `GRIBTOARROW_SANITIZE`), run
 `uv sync --config-setting=cmake.define.GRIBTOARROW_SANITIZE=ON`.
 
-The code is split into a compiled core, `gribtoarrow._core` (`src/`, everything that needs eccodes; it builds Arrow data
-with nanoarrow and exposes it through the PyCapsule protocol), and a Python layer (`gribtoarrow/_reader.py`, the public
-`GribReader` / `GribMessage`) which uses pyarrow's Python API for csv reading, casting, conversions and assembling the tables.
+The code is in two parts:
+- **The compiled core, `gribtoarrow._core`** (`src/`): everything that needs eccodes. It builds the Arrow data with nanoarrow and
+  exposes it through the PyCapsule protocol.
+- **The Python layer** (`gribtoarrow/_reader.py`): the public `GribReader` / `GribMessage`. It uses pyarrow's Python API to read
+  CSVs, cast types, apply conversions and assemble the tables.
 
 ### Release wheels
 
-Relocatable wheels (manylinux_2_28 x86_64/aarch64, macOS arm64/x86_64; CPython 3.10, 3.11 and one abi3 wheel for >= 3.12) are
-built with [cibuildwheel](https://cibuildwheel.pypa.io); configuration lives in `pyproject.toml` and the GitHub Actions
-workflow in `.github/workflows/wheels.yml`. The cp312 build produces the abi3 wheel, which cibuildwheel then re-uses
-(without rebuilding) to run the tests on the newer selected Pythons (3.13, 3.14). eccodes and libaec are built by
-`scripts/build_eccodes.sh` and vendored into the wheel by auditwheel/delocate.
+Relocatable wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io). The configuration is in `pyproject.toml` and
+the GitHub Actions workflow is `.github/workflows/wheels.yml`. `scripts/build_eccodes.sh` builds eccodes and libaec, which
+auditwheel (Linux) or delocate (macOS) vendor into the wheel. Pushing a `v*` tag publishes to PyPI with trusted publishing.
 
     uvx cibuildwheel --platform linux      # needs docker
     uvx cibuildwheel --platform macos
 
-## Documention
+## What changed in 0.3
 
-    Doc string have been added to grib_to_arrow and it should be possible to generate documents using Sphinx.
+0.3 is a rewrite of the internals; the Python API (camelCase methods) is unchanged.
+
+- **Build and packaging:**
+  - Poetry, `setup.py` and `build.py` are replaced by uv + scikit-build-core.
+  - pybind11 is replaced by nanobind with the stable ABI.
+  - Arrow C++ is replaced by nanoarrow and the PyCapsule protocol.
+  - The result is wheels for Linux and macOS on both CPU architectures, one wheel for every Python >= 3.12, and support for any
+    pyarrow >= 14. Before, a wheel only worked with one CPU, one Python version, one libc and one pyarrow build.
+- **Memory and lifetime:** all manual `malloc` / `new` are now RAII. This fixes leaks in `getData()`, `getDataWithLocations()`,
+  the string getters and the reader's file handle. Messages stay valid after iteration, and `break` mid-loop is safe.
+- **Correctness:**
+  - eccodes errors raise Python exceptions instead of exiting the process.
+  - Dates are timezone independent.
+  - Longitude handling and multi-chunk location tables are fixed.
+  - The 65,535 location limit is removed.
+  - The first matching conversion now wins.
+  - Missing values come from eccodes' bitmap instead of a hard-coded 9999.
+- **Locations:**
+  - Every grid type is supported, with a fast exact nearest search on non-regular grids.
+  - Results are cached per grid, so files mixing grids and GRIB editions are handled correctly.
+  - Nearest-point extraction is up to 95x faster on large location sets.
+  - 0..360 longitudes are accepted.
+  - `tryGetKey` returns the key's native type.
+- **CI:** GitHub Actions runs the tests on Linux and macOS, builds every wheel and publishes on tags.
+
+## Documentation
+
+The public classes and methods have docstrings (`help(GribReader)`), and the `tests/` and `pythonApi/` folders contain more
+examples.
