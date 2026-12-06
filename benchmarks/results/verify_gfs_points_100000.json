@@ -1,0 +1,454 @@
+{
+ "scenario": "points",
+ "dataset": "gfs",
+ "n": 100000,
+ "tools": [
+  "gribtoarrow",
+  "eccodes_reuse",
+  "xarray"
+ ],
+ "counts": {
+  "xarray_keys_relinked_level_representation": 0,
+  "file_messages": 154,
+  "gribtoarrow_rows_compared": 15400000,
+  "gribtoarrow_chosen_point_not_on_grid": 0,
+  "gribtoarrow_nearest_same_point": 15378132,
+  "gribtoarrow_nearest_tie": 21868,
+  "gribtoarrow_nearest_wrong": 0,
+  "gribtoarrow_distance_compared": 15400000,
+  "gribtoarrow_distance_within_1e-6km": 15400000,
+  "gribtoarrow_distance_within_1e-3km": 15400000,
+  "gribtoarrow_distance_max_abs_diff_km_x1e9": 15246,
+  "gribtoarrow_missing_mismatch": 0,
+  "gribtoarrow_values_compared": 15400000,
+  "gribtoarrow_values_bit_identical": 15400000,
+  "gribtoarrow_values_mismatch": 0,
+  "gribtoarrow_messages_compared": 154,
+  "eccodes_reuse_rows_compared": 15400000,
+  "eccodes_reuse_chosen_point_not_on_grid": 0,
+  "eccodes_reuse_nearest_same_point": 15378132,
+  "eccodes_reuse_nearest_tie": 21868,
+  "eccodes_reuse_nearest_wrong": 0,
+  "eccodes_reuse_distance_compared": 15400000,
+  "eccodes_reuse_distance_within_1e-6km": 15400000,
+  "eccodes_reuse_distance_within_1e-3km": 15400000,
+  "eccodes_reuse_distance_max_abs_diff_km_x1e9": 15246,
+  "eccodes_reuse_missing_mismatch": 0,
+  "eccodes_reuse_values_compared": 15400000,
+  "eccodes_reuse_values_bit_identical": 15400000,
+  "eccodes_reuse_values_mismatch": 0,
+  "eccodes_reuse_messages_compared": 154,
+  "xarray_messages_matched": 144,
+  "xarray_rows_compared": 14400000,
+  "xarray_chosen_point_not_on_grid": 0,
+  "xarray_nearest_same_point": 14373648,
+  "xarray_nearest_tie": 21456,
+  "xarray_nearest_wrong": 4896,
+  "xarray_distance_compared": 14400000,
+  "xarray_distance_within_1e-6km": 14400000,
+  "xarray_distance_within_1e-3km": 14400000,
+  "xarray_distance_max_abs_diff_km_x1e9": 0,
+  "xarray_missing_mismatch": 0,
+  "xarray_values_compared": 14400000,
+  "xarray_values_bit_identical": 14400000,
+  "xarray_values_mismatch": 0,
+  "xarray_messages_compared": 144,
+  "xarray_messages_with_problems": 144,
+  "xarray_mismatch_keys": 5,
+  "xarray_rows_compared_in_failed_xarray_message": 500000,
+  "xarray_chosen_point_not_on_grid_in_failed_xarray_message": 0,
+  "xarray_nearest_same_point_in_failed_xarray_message": 499085,
+  "xarray_nearest_tie_in_failed_xarray_message": 745,
+  "xarray_nearest_wrong_in_failed_xarray_message": 170,
+  "xarray_distance_compared_in_failed_xarray_message": 500000,
+  "xarray_distance_within_1e-6km_in_failed_xarray_message": 500000,
+  "xarray_distance_within_1e-3km_in_failed_xarray_message": 500000,
+  "xarray_distance_max_abs_diff_km_x1e9_in_failed_xarray_message": 0,
+  "xarray_missing_mismatch_in_failed_xarray_message": 0,
+  "xarray_values_compared_in_failed_xarray_message": 500000,
+  "xarray_values_bit_identical_in_failed_xarray_message": 500000,
+  "xarray_values_mismatch_in_failed_xarray_message": 0,
+  "gribtoarrow_vs_eccodes_reuse_same_chosen_point": 15400000,
+  "gribtoarrow_vs_eccodes_reuse_different_chosen_point": 0,
+  "gribtoarrow_vs_xarray_same_chosen_point": 14381856,
+  "gribtoarrow_vs_xarray_different_chosen_point": 18144
+ },
+ "examples": {
+  "xarray_relinked": [],
+  "xarray_wrong_nearest": [
+   {
+    "msg_index": 0,
+    "loc": 3,
+    "lat": -33.9,
+    "lon": -0.11,
+    "tool_pt": [
+     -34.0,
+     359.75
+    ],
+    "tool_km": 17.041752042803157,
+    "best_pt": [
+     -34.0,
+     0.0
+    ],
+    "best_km": 15.053455848666507,
+    "n_wrong_in_message": 34
+   },
+   {
+    "msg_index": 1,
+    "loc": 3,
+    "lat": -33.9,
+    "lon": -0.11,
+    "tool_pt": [
+     -34.0,
+     359.75
+    ],
+    "tool_km": 17.041752042803157,
+    "best_pt": [
+     -34.0,
+     0.0
+    ],
+    "best_km": 15.053455848666507,
+    "n_wrong_in_message": 34
+   },
+   {
+    "msg_index": 2,
+    "loc": 3,
+    "lat": -33.9,
+    "lon": -0.11,
+    "tool_pt": [
+     -34.0,
+     359.75
+    ],
+    "tool_km": 17.041752042803157,
+    "best_pt": [
+     -34.0,
+     0.0
+    ],
+    "best_km": 15.053455848666507,
+    "n_wrong_in_message": 34
+   },
+   {
+    "msg_index": 3,
+    "loc": 3,
+    "lat": -33.9,
+    "lon": -0.11,
+    "tool_pt": [
+     -34.0,
+     359.75
+    ],
+    "tool_km": 17.041752042803157,
+    "best_pt": [
+     -34.0,
+     0.0
+    ],
+    "best_km": 15.053455848666507,
+    "n_wrong_in_message": 34
+   },
+   {
+    "msg_index": 4,
+    "loc": 3,
+    "lat": -33.9,
+    "lon": -0.11,
+    "tool_pt": [
+     -34.0,
+     359.75
+    ],
+    "tool_km": 17.041752042803157,
+    "best_pt": [
+     -34.0,
+     0.0
+    ],
+    "best_km": 15.053455848666507,
+    "n_wrong_in_message": 34
+   },
+   {
+    "msg_index": 5,
+    "loc": 3,
+    "lat": -33.9,
+    "lon": -0.11,
+    "tool_pt": [
+     -34.0,
+     359.75
+    ],
+    "tool_km": 17.041752042803157,
+    "best_pt": [
+     -34.0,
+     0.0
+    ],
+    "best_km": 15.053455848666507,
+    "n_wrong_in_message": 34
+   },
+   {
+    "msg_index": 6,
+    "loc": 3,
+    "lat": -33.9,
+    "lon": -0.11,
+    "tool_pt": [
+     -34.0,
+     359.75
+    ],
+    "tool_km": 17.041752042803157,
+    "best_pt": [
+     -34.0,
+     0.0
+    ],
+    "best_km": 15.053455848666507,
+    "n_wrong_in_message": 34
+   },
+   {
+    "msg_index": 7,
+    "loc": 3,
+    "lat": -33.9,
+    "lon": -0.11,
+    "tool_pt": [
+     -34.0,
+     359.75
+    ],
+    "tool_km": 17.041752042803157,
+    "best_pt": [
+     -34.0,
+     0.0
+    ],
+    "best_km": 15.053455848666507,
+    "n_wrong_in_message": 34
+   }
+  ],
+  "xarray_mismatch": [
+   {
+    "msg_index": 48,
+    "key": [
+     2,
+     "1440x721",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     3
+    ],
+    "stats": {
+     "xarray_rows_compared": 100000,
+     "xarray_chosen_point_not_on_grid": 0,
+     "xarray_nearest_same_point": 99817,
+     "xarray_nearest_tie": 149,
+     "xarray_nearest_wrong": 34,
+     "xarray_distance_compared": 100000,
+     "xarray_distance_within_1e-6km": 100000,
+     "xarray_distance_within_1e-3km": 100000,
+     "xarray_distance_max_abs_diff_km_x1e9": 0,
+     "xarray_missing_mismatch": 0,
+     "xarray_values_compared": 100000,
+     "xarray_values_bit_identical": 100000,
+     "xarray_values_mismatch": 0
+    },
+    "examples": {
+     "xarray_wrong_nearest": [
+      {
+       "loc": 3,
+       "lat": -33.9,
+       "lon": -0.11,
+       "tool_pt": [
+        -34.0,
+        359.75
+       ],
+       "tool_km": 17.041752042803157,
+       "best_pt": [
+        -34.0,
+        0.0
+       ],
+       "best_km": 15.053455848666507,
+       "n_wrong_in_message": 34
+      }
+     ]
+    }
+   },
+   {
+    "msg_index": 74,
+    "key": [
+     2,
+     "1440x721",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     6
+    ],
+    "stats": {
+     "xarray_rows_compared": 100000,
+     "xarray_chosen_point_not_on_grid": 0,
+     "xarray_nearest_same_point": 99817,
+     "xarray_nearest_tie": 149,
+     "xarray_nearest_wrong": 34,
+     "xarray_distance_compared": 100000,
+     "xarray_distance_within_1e-6km": 100000,
+     "xarray_distance_within_1e-3km": 100000,
+     "xarray_distance_max_abs_diff_km_x1e9": 0,
+     "xarray_missing_mismatch": 0,
+     "xarray_values_compared": 100000,
+     "xarray_values_bit_identical": 100000,
+     "xarray_values_mismatch": 0
+    },
+    "examples": {
+     "xarray_wrong_nearest": [
+      {
+       "loc": 3,
+       "lat": -33.9,
+       "lon": -0.11,
+       "tool_pt": [
+        -34.0,
+        359.75
+       ],
+       "tool_km": 17.041752042803157,
+       "best_pt": [
+        -34.0,
+        0.0
+       ],
+       "best_km": 15.053455848666507,
+       "n_wrong_in_message": 34
+      }
+     ]
+    }
+   },
+   {
+    "msg_index": 100,
+    "key": [
+     2,
+     "1440x721",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     12
+    ],
+    "stats": {
+     "xarray_rows_compared": 100000,
+     "xarray_chosen_point_not_on_grid": 0,
+     "xarray_nearest_same_point": 99817,
+     "xarray_nearest_tie": 149,
+     "xarray_nearest_wrong": 34,
+     "xarray_distance_compared": 100000,
+     "xarray_distance_within_1e-6km": 100000,
+     "xarray_distance_within_1e-3km": 100000,
+     "xarray_distance_max_abs_diff_km_x1e9": 0,
+     "xarray_missing_mismatch": 0,
+     "xarray_values_compared": 100000,
+     "xarray_values_bit_identical": 100000,
+     "xarray_values_mismatch": 0
+    },
+    "examples": {
+     "xarray_wrong_nearest": [
+      {
+       "loc": 3,
+       "lat": -33.9,
+       "lon": -0.11,
+       "tool_pt": [
+        -34.0,
+        359.75
+       ],
+       "tool_km": 17.041752042803157,
+       "best_pt": [
+        -34.0,
+        0.0
+       ],
+       "best_km": 15.053455848666507,
+       "n_wrong_in_message": 34
+      }
+     ]
+    }
+   },
+   {
+    "msg_index": 126,
+    "key": [
+     2,
+     "1440x721",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     18
+    ],
+    "stats": {
+     "xarray_rows_compared": 100000,
+     "xarray_chosen_point_not_on_grid": 0,
+     "xarray_nearest_same_point": 99817,
+     "xarray_nearest_tie": 149,
+     "xarray_nearest_wrong": 34,
+     "xarray_distance_compared": 100000,
+     "xarray_distance_within_1e-6km": 100000,
+     "xarray_distance_within_1e-3km": 100000,
+     "xarray_distance_max_abs_diff_km_x1e9": 0,
+     "xarray_missing_mismatch": 0,
+     "xarray_values_compared": 100000,
+     "xarray_values_bit_identical": 100000,
+     "xarray_values_mismatch": 0
+    },
+    "examples": {
+     "xarray_wrong_nearest": [
+      {
+       "loc": 3,
+       "lat": -33.9,
+       "lon": -0.11,
+       "tool_pt": [
+        -34.0,
+        359.75
+       ],
+       "tool_km": 17.041752042803157,
+       "best_pt": [
+        -34.0,
+        0.0
+       ],
+       "best_km": 15.053455848666507,
+       "n_wrong_in_message": 34
+      }
+     ]
+    }
+   },
+   {
+    "msg_index": 152,
+    "key": [
+     2,
+     "1440x721",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     24
+    ],
+    "stats": {
+     "xarray_rows_compared": 100000,
+     "xarray_chosen_point_not_on_grid": 0,
+     "xarray_nearest_same_point": 99817,
+     "xarray_nearest_tie": 149,
+     "xarray_nearest_wrong": 34,
+     "xarray_distance_compared": 100000,
+     "xarray_distance_within_1e-6km": 100000,
+     "xarray_distance_within_1e-3km": 100000,
+     "xarray_distance_max_abs_diff_km_x1e9": 0,
+     "xarray_missing_mismatch": 0,
+     "xarray_values_compared": 100000,
+     "xarray_values_bit_identical": 100000,
+     "xarray_values_mismatch": 0
+    },
+    "examples": {
+     "xarray_wrong_nearest": [
+      {
+       "loc": 3,
+       "lat": -33.9,
+       "lon": -0.11,
+       "tool_pt": [
+        -34.0,
+        359.75
+       ],
+       "tool_km": 17.041752042803157,
+       "best_pt": [
+        -34.0,
+        0.0
+       ],
+       "best_km": 15.053455848666507,
+       "n_wrong_in_message": 34
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdio>
 #include <numeric>
 #include <sstream>
@@ -123,7 +124,16 @@ std::vector<int64_t> GribReader::getLocationsInArea(const GridArea& ga) const {
 
     for (int64_t i = 0; i < n; ++i) {
         const double lat = locationLats[i];
-        const double lon = locationLons[i];
+        // 260 and -100 are the same place: compare in -180..180 like the grid's (standardised) longitudes
+        double lon = locationLons[i];
+        if (std::isfinite(lon) && (lon > 180.0 || lon < -180.0)) {
+            lon = std::fmod(lon, 360.0);
+            if (lon > 180.0) {
+                lon -= 360.0;
+            } else if (lon < -180.0) {
+                lon += 360.0;
+            }
+        }
 
         // NaN (null) coordinates fail every comparison so are never in the area
         const bool latOk = latPositive ? (lat >= latFirst && lat <= latLast)
@@ -161,4 +171,11 @@ const std::vector<double>& GribReader::locationLongitudes() const {
 
 std::string GribReader::getFilePath() {
     return filepath;
+}
+
+std::vector<double>& GribReader::scratchValues(size_t size) {
+    if (scratch.size() < size) {
+        scratch.resize(size);
+    }
+    return scratch;
 }

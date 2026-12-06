@@ -27,6 +27,11 @@ class GridArea
         const double m_rawLongitudeOfFirstPoint;
         const double m_rawLongitudeOfLastPoint;
         const std::string m_gridType;
+        // Robust identity of the grid (md5 of the grid section, or the grid defining keys). Part of the cache key.
+        const std::string m_gridId;
+        // True if the corner fields above describe a lat/lon bounding box (regular_ll / regular_gg). Other
+        // grids are tested for being inside the domain with the nearest point distance instead.
+        const bool m_isBoundingBox;
         friend std::ostream& operator<<(std::ostream &os, const GridArea& a);
 
 
@@ -41,7 +46,9 @@ class GridArea
                 const long edition = 0,
                 const double rawLongitudeOfFirstPoint = 0.0,
                 const double rawLongitudeOfLastPoint = 0.0,
-                const std::string gridType = "") : m_latitudeOfFirstPoint(latitudeOfFirstPoint),
+                const std::string gridType = "",
+                const std::string gridId = "",
+                const bool isBoundingBox = true) : m_latitudeOfFirstPoint(latitudeOfFirstPoint),
                                              m_longitudeOfFirstPoint(longitudeOfFirstPoint),
                                              m_latitudeOfLastPoint(latitudeOfLastPoint),
                                              m_longitudeOfLastPoint(longitudeOfLastPoint),
@@ -52,7 +59,9 @@ class GridArea
                                              m_edition(edition),
                                              m_rawLongitudeOfFirstPoint(rawLongitudeOfFirstPoint),
                                              m_rawLongitudeOfLastPoint(rawLongitudeOfLastPoint),
-                                             m_gridType(gridType) {}
+                                             m_gridType(gridType),
+                                             m_gridId(gridId),
+                                             m_isBoundingBox(isBoundingBox) {}
 
         // Match all fields incase of collision
         bool operator==(const GridArea& other) const
@@ -68,7 +77,9 @@ class GridArea
                     && m_edition == other.m_edition
                     && m_rawLongitudeOfFirstPoint == other.m_rawLongitudeOfFirstPoint
                     && m_rawLongitudeOfLastPoint == other.m_rawLongitudeOfLastPoint
-                    && m_gridType == other.m_gridType;
+                    && m_gridType == other.m_gridType
+                    && m_gridId == other.m_gridId
+                    && m_isBoundingBox == other.m_isBoundingBox;
         }
 
 };
@@ -98,6 +109,8 @@ struct hash<GridArea>
         combine(hd(ga.m_rawLongitudeOfFirstPoint));
         combine(hd(ga.m_rawLongitudeOfLastPoint));
         combine(std::hash<std::string>()(ga.m_gridType));
+        combine(std::hash<std::string>()(ga.m_gridId));
+        combine(hl(ga.m_isBoundingBox ? 1 : 0));
         return seed;
     }
 };

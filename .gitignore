@@ -41,3 +41,6 @@ tests/outputrust
 tests/rule
 tests/test_conversions.csv
 tests__TEST__MISSING_CONVERSION_COL.csv
+benchmarks/data/
+benchmarks/results/tmp/
+benchmarks/.venv/
