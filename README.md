@@ -135,6 +135,62 @@ reader = GribReader("era5.grib").with_conversions(conversions)
 
 The first non-null operation in a row is applied to every message with that `parameterId`.
 
+### Read GRIB from memory
+
+`GribReader.from_bytes` takes `bytes`, a `bytearray`, a `memoryview` or anything else with the buffer protocol: one or
+several concatenated GRIB1 / GRIB2 messages. It behaves exactly like a reader of a file (locations, conversions, repeatable
+iteration, Arrow export). The bytes are copied, so the source can be changed or freed straight away. Empty or non-GRIB
+bytes raise `GribException`.
+
+```python
+from gribtoarrow import GribReader
+
+for message in GribReader.from_bytes(response.content):
+    print(message.get_short_name(), message.get_data().num_rows)
+```
+
+### Read part of a remote file (byte ranges)
+
+NOAA (GFS, HRRR, NAM ... on AWS open data) publishes a wgrib2 `.idx` next to every GRIB file, and ECMWF open data a
+`.index`. They list the byte range of every message, so you can download just what you need. This reads 2 m temperature
+from a 500 MB GFS file by fetching a single message of about 1 MB:
+
+```python
+from gribtoarrow import GribReader
+
+url = "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261201/00/atmos/gfs.t00z.pgrb2.0p25.f000"
+
+# where: a regex on the raw .idx line (like `wgrib2 -match`) ...
+reader = GribReader.from_url(url, where=r":TMP:2 m above ground:")
+message = next(iter(reader))
+print(message.get_short_name())          # 2t
+table = message.get_data()               # Latitudes, Longitudes, Values
+
+# ... a dict of column -> value or list of values ...
+GribReader.from_url(url, where={"variable": ["UGRD", "VGRD"], "level": "10 m above ground"})
+
+# ... or a function of the row
+GribReader.from_url(url, where=lambda row: row["variable"] == "APCP" and row["level"] == "surface")
+```
+
+- `from_url(url, index=None, where=None, *, max_workers=8)` reads `url + ".idx"` by default. Pass `index=` (a URL, a path or
+  the table from `gribtoarrow.read_index`) to use another one, such as an ECMWF `.index` file. Index rows are `message`,
+  `offset`, `length`, `date`, `variable`, `level`, `forecast`, `extra` and `line` for wgrib2, and `offset`, `length` plus
+  every JSON key (`param`, `levtype`, `step`, ...) for ECMWF.
+- Selected ranges that touch are merged into one request, the rest are fetched concurrently, and the messages keep the
+  index order. The transfer uses `urllib` with `Range` headers, so the server must answer `206 Partial Content`
+  (anything else is a `RangeRequestError`).
+- `GribReader.from_ranges(source, [(offset, length), ...])` is the lower level call. `source` is a URL, a local path or a
+  seekable file object. Other schemes (`s3://` anonymous by default, `gs://`) work when the optional `fsspec` package is
+  installed. It is never required.
+
+```python
+from gribtoarrow import read_index
+
+index = read_index("https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261201/conus/hrrr.t00z.wrfsfcf00.grib2.idx")
+print(index.select(["message", "offset", "length", "variable", "level"]).slice(0, 3).to_pylist())
+```
+
 ### Export a whole file to Parquet with low memory use
 
 Every message is a separate table, so you can stream a file of any size to Parquet. Only one message is held in memory at a
@@ -329,6 +385,8 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel. Pushing a `v*` tag
   - Nearest-point extraction is up to 95x faster on large location sets.
   - 0..360 longitudes are accepted.
   - `try_get_key` returns the key's native type.
+- **Memory and remote reads:** `GribReader.from_bytes` reads GRIB from memory, and `GribReader.from_url` / `from_ranges` download only
+  the messages you select through a wgrib2 `.idx` or ECMWF `.index` file (`gribtoarrow.read_index`).
 - **CI:** GitHub Actions runs the tests on Linux and macOS, builds every wheel and publishes on tags.
 
 ## Documentation
