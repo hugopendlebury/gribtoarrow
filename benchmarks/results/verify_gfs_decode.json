@@ -1,0 +1,45 @@
+{
+ "scenario": "decode",
+ "dataset": "gfs",
+ "counts": {
+  "xarray_keys_relinked_level_representation": 0,
+  "gribtoarrow_messages": 50,
+  "gta_vs_eccodes_metadata_columns_identical_messages": 50,
+  "gta_vs_eccodes_messages_same_order": 50,
+  "gta_vs_eccodes_coords_compared": 51912000,
+  "gta_vs_eccodes_coords_bit_equal": 51912000,
+  "gta_vs_eccodes_missing_ref": 0,
+  "gta_vs_eccodes_missing_mismatch": 0,
+  "gta_vs_eccodes_values_compared": 51912000,
+  "gta_vs_eccodes_values_bit_identical": 51912000,
+  "xarray_messages_same_order": 49,
+  "xarray_coords_compared": 50873760,
+  "xarray_coords_bit_equal": 50873760,
+  "xarray_missing_ref": 0,
+  "xarray_missing_mismatch": 0,
+  "xarray_values_compared": 50873760,
+  "xarray_values_bit_identical": 50873760,
+  "xarray_messages_matched": 49,
+  "xarray_dropped_duplicate_key": 1,
+  "xarray_extra_keys": 0
+ },
+ "examples": {
+  "xarray_relinked": [],
+  "xarray_dropped": [
+   {
+    "msg_index": 49,
+    "key": [
+     2,
+     "1440x721",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     3
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   }
+  ]
+ },
+ "dropped_by_cfgrib": 1
+}

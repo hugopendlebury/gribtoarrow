@@ -1,0 +1,26 @@
+# Separate uv project so the benchmark-only dependencies (eccodes, cfgrib, xarray, scipy, ...) never leak into
+# the library's own pyproject / lockfile.  The library is a path dependency built from the repo root, so build it
+# with CMAKE_PREFIX_PATH=<eccodes prefix>:   CMAKE_PREFIX_PATH=<prefix> uv sync --project benchmarks
+[project]
+name = "gribtoarrow-benchmarks"
+version = "0"
+requires-python = ">=3.10"
+dependencies = [
+    "gribtoarrow",
+    "eccodes==2.41.0",
+    "cfgrib>=0.9.14",
+    "xarray",
+    "pandas",
+    "pyarrow",
+    "polars",
+    "scipy",
+    "psutil",
+    "matplotlib",
+    "numpy",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+gribtoarrow = { path = "..", editable = false }

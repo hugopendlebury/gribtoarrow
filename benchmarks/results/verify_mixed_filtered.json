@@ -1,0 +1,29 @@
+{
+ "scenario": "filtered",
+ "dataset": "mixed",
+ "counts": {
+  "xarray_keys_relinked_level_representation": 0,
+  "gribtoarrow_messages": 2,
+  "gta_vs_eccodes_metadata_columns_identical_messages": 2,
+  "gta_vs_eccodes_messages_same_order": 2,
+  "gta_vs_eccodes_coords_compared": 1944518,
+  "gta_vs_eccodes_coords_bit_equal": 1944518,
+  "gta_vs_eccodes_missing_ref": 0,
+  "gta_vs_eccodes_missing_mismatch": 0,
+  "gta_vs_eccodes_values_compared": 1944518,
+  "gta_vs_eccodes_values_bit_identical": 1944518,
+  "xarray_messages_same_order": 2,
+  "xarray_coords_compared": 1944518,
+  "xarray_coords_bit_equal": 1944518,
+  "xarray_missing_ref": 0,
+  "xarray_missing_mismatch": 0,
+  "xarray_values_compared": 1944518,
+  "xarray_values_bit_identical": 1944518,
+  "xarray_messages_matched": 2,
+  "xarray_extra_keys": 0
+ },
+ "examples": {
+  "xarray_relinked": []
+ },
+ "dropped_by_cfgrib": 0
+}

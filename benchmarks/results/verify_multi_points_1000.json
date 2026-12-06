@@ -1,0 +1,188 @@
+{
+ "scenario": "points",
+ "dataset": "multi",
+ "n": 1000,
+ "tools": [
+  "gribtoarrow",
+  "eccodes",
+  "eccodes_reuse",
+  "xarray"
+ ],
+ "counts": {
+  "xarray_keys_relinked_level_representation": 0,
+  "file_messages": 714,
+  "gribtoarrow_rows_compared": 295820,
+  "gribtoarrow_chosen_point_not_on_grid": 0,
+  "gribtoarrow_nearest_same_point": 295820,
+  "gribtoarrow_nearest_tie": 0,
+  "gribtoarrow_nearest_wrong": 0,
+  "gribtoarrow_distance_compared": 295820,
+  "gribtoarrow_distance_within_1e-6km": 295820,
+  "gribtoarrow_distance_within_1e-3km": 295820,
+  "gribtoarrow_distance_max_abs_diff_km_x1e9": 2394,
+  "gribtoarrow_missing_mismatch": 0,
+  "gribtoarrow_values_compared": 295820,
+  "gribtoarrow_values_bit_identical": 295820,
+  "gribtoarrow_values_mismatch": 0,
+  "gribtoarrow_messages_compared": 714,
+  "eccodes_rows_compared": 295820,
+  "eccodes_chosen_point_not_on_grid": 0,
+  "eccodes_nearest_same_point": 295820,
+  "eccodes_nearest_tie": 0,
+  "eccodes_nearest_wrong": 0,
+  "eccodes_distance_compared": 295820,
+  "eccodes_distance_within_1e-6km": 295820,
+  "eccodes_distance_within_1e-3km": 295820,
+  "eccodes_distance_max_abs_diff_km_x1e9": 2394,
+  "eccodes_missing_mismatch": 0,
+  "eccodes_values_compared": 295820,
+  "eccodes_values_bit_identical": 295820,
+  "eccodes_values_mismatch": 0,
+  "eccodes_messages_compared": 714,
+  "eccodes_reuse_rows_compared": 295820,
+  "eccodes_reuse_chosen_point_not_on_grid": 0,
+  "eccodes_reuse_nearest_same_point": 295820,
+  "eccodes_reuse_nearest_tie": 0,
+  "eccodes_reuse_nearest_wrong": 0,
+  "eccodes_reuse_distance_compared": 295820,
+  "eccodes_reuse_distance_within_1e-6km": 295820,
+  "eccodes_reuse_distance_within_1e-3km": 295820,
+  "eccodes_reuse_distance_max_abs_diff_km_x1e9": 2394,
+  "eccodes_reuse_missing_mismatch": 0,
+  "eccodes_reuse_values_compared": 295820,
+  "eccodes_reuse_values_bit_identical": 295820,
+  "eccodes_reuse_values_mismatch": 0,
+  "eccodes_reuse_messages_compared": 714,
+  "xarray_messages_matched": 699,
+  "xarray_rows_compared": 289615,
+  "xarray_chosen_point_not_on_grid": 0,
+  "xarray_nearest_same_point": 289615,
+  "xarray_nearest_tie": 0,
+  "xarray_nearest_wrong": 0,
+  "xarray_distance_compared": 289615,
+  "xarray_distance_within_1e-6km": 289615,
+  "xarray_distance_within_1e-3km": 289615,
+  "xarray_distance_max_abs_diff_km_x1e9": 0,
+  "xarray_missing_mismatch": 0,
+  "xarray_values_compared": 289615,
+  "xarray_values_bit_identical": 289615,
+  "xarray_values_mismatch": 0,
+  "xarray_messages_compared": 699,
+  "xarray_dropped_duplicate_key": 15,
+  "gribtoarrow_vs_eccodes_same_chosen_point": 295820,
+  "gribtoarrow_vs_eccodes_different_chosen_point": 0,
+  "gribtoarrow_vs_eccodes_reuse_same_chosen_point": 295820,
+  "gribtoarrow_vs_eccodes_reuse_different_chosen_point": 0,
+  "gribtoarrow_vs_xarray_same_chosen_point": 289615,
+  "gribtoarrow_vs_xarray_different_chosen_point": 0
+ },
+ "examples": {
+  "xarray_relinked": [],
+  "xarray_dropped": [
+   {
+    "msg_index": 231,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     3
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 232,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     3
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 233,
+    "key": [
+     2,
+     "117x85",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     3
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 351,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     6
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 352,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     6
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 353,
+    "key": [
+     2,
+     "117x85",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     6
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 471,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     12
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 472,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     12
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   }
+  ]
+ }
+}

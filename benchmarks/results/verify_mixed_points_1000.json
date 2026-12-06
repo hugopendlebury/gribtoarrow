@@ -1,0 +1,369 @@
+{
+ "scenario": "points",
+ "dataset": "mixed",
+ "n": 1000,
+ "tools": [
+  "gribtoarrow",
+  "eccodes_reuse",
+  "xarray"
+ ],
+ "counts": {
+  "xarray_keys_relinked_level_representation": 0,
+  "file_messages": 52,
+  "gribtoarrow_messages_expected_empty_ok": 26,
+  "eccodes_reuse_messages_expected_empty_ok": 26,
+  "xarray_messages_expected_empty_ok": 26,
+  "non_regular_locations_outside_domain": 52,
+  "non_regular_locations_within_1m_of_domain_threshold": 0,
+  "gribtoarrow_rows_compared": 25948,
+  "gribtoarrow_chosen_point_not_on_grid": 0,
+  "gribtoarrow_nearest_same_point": 25948,
+  "gribtoarrow_nearest_tie": 0,
+  "gribtoarrow_nearest_wrong": 0,
+  "gribtoarrow_distance_compared": 25948,
+  "gribtoarrow_distance_within_1e-6km": 25948,
+  "gribtoarrow_distance_within_1e-3km": 25948,
+  "gribtoarrow_distance_max_abs_diff_km_x1e9": 3770,
+  "gribtoarrow_missing_mismatch": 0,
+  "gribtoarrow_values_compared": 25948,
+  "gribtoarrow_values_bit_identical": 25948,
+  "gribtoarrow_values_mismatch": 0,
+  "gribtoarrow_messages_compared": 26,
+  "eccodes_reuse_locations_missing": 0,
+  "eccodes_reuse_locations_extra": 52,
+  "eccodes_reuse_messages_location_set_differs": 26,
+  "eccodes_reuse_rows_compared": 25948,
+  "eccodes_reuse_chosen_point_not_on_grid": 0,
+  "eccodes_reuse_nearest_same_point": 25948,
+  "eccodes_reuse_nearest_tie": 0,
+  "eccodes_reuse_nearest_wrong": 0,
+  "eccodes_reuse_distance_compared": 25948,
+  "eccodes_reuse_distance_within_1e-6km": 25948,
+  "eccodes_reuse_distance_within_1e-3km": 25948,
+  "eccodes_reuse_distance_max_abs_diff_km_x1e9": 3770,
+  "eccodes_reuse_missing_mismatch": 0,
+  "eccodes_reuse_values_compared": 25948,
+  "eccodes_reuse_values_bit_identical": 25948,
+  "eccodes_reuse_values_mismatch": 0,
+  "eccodes_reuse_messages_compared": 26,
+  "eccodes_reuse_messages_with_problems": 26,
+  "xarray_messages_matched": 26,
+  "xarray_locations_missing": 0,
+  "xarray_locations_extra": 52,
+  "xarray_messages_location_set_differs": 26,
+  "xarray_rows_compared": 25948,
+  "xarray_chosen_point_not_on_grid": 0,
+  "xarray_nearest_same_point": 25948,
+  "xarray_nearest_tie": 0,
+  "xarray_nearest_wrong": 0,
+  "xarray_distance_compared": 25948,
+  "xarray_distance_within_1e-6km": 25948,
+  "xarray_distance_within_1e-3km": 25948,
+  "xarray_distance_max_abs_diff_km_x1e9": 0,
+  "xarray_missing_mismatch": 0,
+  "xarray_values_compared": 25948,
+  "xarray_values_bit_identical": 25948,
+  "xarray_values_mismatch": 0,
+  "xarray_messages_compared": 26,
+  "xarray_messages_with_problems": 26,
+  "gribtoarrow_vs_eccodes_reuse_same_chosen_point": 25948,
+  "gribtoarrow_vs_eccodes_reuse_different_chosen_point": 0,
+  "gribtoarrow_vs_xarray_same_chosen_point": 25948,
+  "gribtoarrow_vs_xarray_different_chosen_point": 0
+ },
+ "examples": {
+  "xarray_relinked": [],
+  "eccodes_reuse_location_set": [
+   {
+    "msg_index": 1,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 3,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 5,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 7,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 9,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 11,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 13,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 15,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   }
+  ],
+  "xarray_location_set": [
+   {
+    "msg_index": 1,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 3,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 5,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 7,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 9,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 11,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 13,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   },
+   {
+    "msg_index": 15,
+    "missing": 0,
+    "extra": 2,
+    "missing_examples": [],
+    "extra_examples": [
+     [
+      577,
+      25.98145241825327,
+      -70.3492175113801
+     ],
+     [
+      645,
+      26.641573452783057,
+      -70.44286984171443
+     ]
+    ]
+   }
+  ]
+ }
+}
