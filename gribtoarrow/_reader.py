@@ -794,6 +794,10 @@ class _BaseReader(Generic[_F]):
         """The value of a format specific key of ``field`` (None if it has none)."""
         raise NotImplementedError
 
+    def _field_id(self, field: _F) -> int:
+        """A number which identifies the field within the source (the ``message_id`` of `to_table`)."""
+        raise NotImplementedError
+
     def with_locations(self: _R, locations: TableLike) -> _R:
         """
         Adds locations which will be filtered in each message.
@@ -1201,6 +1205,9 @@ class GribReader(_BaseReader[GribMessage]):
 
     def _raw_key(self, field: GribMessage, name: str) -> Any:
         return field.try_get_key(name)
+
+    def _field_id(self, field: GribMessage) -> int:
+        return field.get_grib_message_id()
 
     @classmethod
     def from_bytes(cls, data: bytes | bytearray | memoryview | Any) -> GribReader:
