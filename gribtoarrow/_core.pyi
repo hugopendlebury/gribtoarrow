@@ -46,6 +46,30 @@ class ArrowData:
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
 
+class NearestIndex:
+    """
+    Exact nearest point search over a set of grid points given by their latitudes and longitudes
+    (degrees; any grid, including curvilinear 2-D ones flattened to 1-D). Points with a NaN / null
+    coordinate or |lat| > 90 are never returned. Distances are great circle distances in km (the
+    spherical law of cosines, as eccodes reports them) on a sphere of the given radius. Ties are
+    broken by the lowest point index. `max_distance` (km) is the in-domain test: if the nearest
+    point is farther away the index is -1 (the distance is still reported).
+    """
+
+    def __init__(self, lats: Any, lons: Any, radius: float = 6371.229, max_distance: float | None = None) -> None: ...
+
+    def __len__(self) -> int: ...
+
+    @property
+    def radius(self) -> float: ...
+
+    @property
+    def max_distance(self) -> float | None: ...
+
+    def query(self, lat: float, lon: float) -> tuple[int, float]: ...
+
+    def query_many(self, lats: Any, lons: Any) -> ArrowData: ...
+
 class GribReader:
     @overload
     def __init__(self, filepath: str) -> None: ...
