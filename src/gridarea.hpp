@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <functional>
 #include <ostream>
+#include <string>
 
 class GridArea
 {
@@ -20,6 +21,12 @@ class GridArea
         const long m_numberOfPoints;
         // True if the grid covers all longitudes (first / last longitude are then not a bounding box)
         const bool m_globalLongitude;
+        // Cache-key fields that stop grids from different editions / representations sharing
+        // cached nearest-point indexes (raw longitudes are un-normalised, as stored in the message)
+        const long m_edition;
+        const double m_rawLongitudeOfFirstPoint;
+        const double m_rawLongitudeOfLastPoint;
+        const std::string m_gridType;
         friend std::ostream& operator<<(std::ostream &os, const GridArea& a);
 
 
@@ -30,14 +37,22 @@ class GridArea
                 const bool iScansNegatively,
                 const bool jScansPositively,
                 const long numberOfPoints,
-                const bool globalLongitude = false) : m_latitudeOfFirstPoint(latitudeOfFirstPoint),
+                const bool globalLongitude = false,
+                const long edition = 0,
+                const double rawLongitudeOfFirstPoint = 0.0,
+                const double rawLongitudeOfLastPoint = 0.0,
+                const std::string gridType = "") : m_latitudeOfFirstPoint(latitudeOfFirstPoint),
                                              m_longitudeOfFirstPoint(longitudeOfFirstPoint),
                                              m_latitudeOfLastPoint(latitudeOfLastPoint),
                                              m_longitudeOfLastPoint(longitudeOfLastPoint),
                                              m_iScansNegatively(iScansNegatively),
                                              m_jScansPositively(jScansPositively),
                                              m_numberOfPoints(numberOfPoints),
-                                             m_globalLongitude(globalLongitude) {}
+                                             m_globalLongitude(globalLongitude),
+                                             m_edition(edition),
+                                             m_rawLongitudeOfFirstPoint(rawLongitudeOfFirstPoint),
+                                             m_rawLongitudeOfLastPoint(rawLongitudeOfLastPoint),
+                                             m_gridType(gridType) {}
 
         // Match all fields incase of collision
         bool operator==(const GridArea& other) const
@@ -49,7 +64,11 @@ class GridArea
                     && m_iScansNegatively == other.m_iScansNegatively
                     && m_jScansPositively == other.m_jScansPositively
                     && m_numberOfPoints == other.m_numberOfPoints
-                    && m_globalLongitude == other.m_globalLongitude;
+                    && m_globalLongitude == other.m_globalLongitude
+                    && m_edition == other.m_edition
+                    && m_rawLongitudeOfFirstPoint == other.m_rawLongitudeOfFirstPoint
+                    && m_rawLongitudeOfLastPoint == other.m_rawLongitudeOfLastPoint
+                    && m_gridType == other.m_gridType;
         }
 
 };
@@ -75,6 +94,10 @@ struct hash<GridArea>
         combine(hl(ga.m_iScansNegatively ? 1 : 0));
         combine(hl(ga.m_jScansPositively ? 1 : 0));
         combine(hl(ga.m_globalLongitude ? 1 : 0));
+        combine(hl(ga.m_edition));
+        combine(hd(ga.m_rawLongitudeOfFirstPoint));
+        combine(hd(ga.m_rawLongitudeOfLastPoint));
+        combine(std::hash<std::string>()(ga.m_gridType));
         return seed;
     }
 };

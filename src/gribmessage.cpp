@@ -379,7 +379,9 @@ namespace {
         bool isGlobal = span >= 359.0 || (span + dx) >= 359.999;
 
         return std::make_unique<GridArea>(lat1, normaliseLongitude(rawLon1), lat2, normaliseLongitude(rawLon2),
-                                          iDirection, jDirection, numPoints, isGlobal);
+                                          iDirection, jDirection, numPoints, isGlobal,
+                                          getEditionNumber(), rawLon1, rawLon2,
+                                          getStringParameterOrDefault("gridType", ""));
     }
 
     std::vector<double> GribMessage::colToVector(std::shared_ptr<arrow::ChunkedArray> columnArray) {
