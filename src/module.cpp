@@ -159,6 +159,21 @@ NB_MODULE(_core, m)
         .def("__init__", [](GribReader* self, const std::string& path) {
                 new (self) GribReader(path);
             }, "filepath"_a, nb::call_guard<nb::gil_scoped_release>())
+        // Reads from an in-memory copy of any object supporting the buffer protocol (bytes, bytearray, memoryview ...)
+        .def("__init__", [](GribReader* self, nb::object data) {
+                Py_buffer view;
+                if (PyObject_GetBuffer(data.ptr(), &view, PyBUF_SIMPLE) != 0) {
+                    throw nb::python_error();
+                }
+                try {
+                    // the constructor copies the bytes so the buffer is released straight away
+                    new (self) GribReader(static_cast<const unsigned char*>(view.buf), static_cast<size_t>(view.len));
+                } catch (...) {
+                    PyBuffer_Release(&view);
+                    throw;
+                }
+                PyBuffer_Release(&view);
+            }, "data"_a)
         .def("setLocations", [](GribReader& r, nb::object lats, nb::object lons) {
                 auto inlats = importDoubles(lats, "lat");
                 auto inlons = importDoubles(lons, "lon");

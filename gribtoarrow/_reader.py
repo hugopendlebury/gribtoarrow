@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime
 import math
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Union
 
 import pyarrow as pa
@@ -24,6 +24,8 @@ from ._core import (
     InvalidSchemaException,
     NoSuchLocationsFileException,
 )
+from ._remote import ByteRange, RangeSource, fetch_ranges
+from .index import Where, read_index, select_rows
 
 #: Anything that can be read as a table of locations / conversions: a path to a csv, or an Arrow-like object
 #: (pyarrow Table / RecordBatch, polars DataFrame, anything exposing ``__arrow_c_stream__``).
@@ -594,11 +596,162 @@ class GribReader:
             The full path of the grib file.
         """
         self._core = _core.GribReader(os.fspath(filepath))
+        self._init_state()
+
+    def _init_state(self) -> None:
         self._locations: pa.Table | None = None
         # parameterId -> (pyarrow.compute function, operand)
         self._conversions: dict[int, tuple[Callable[..., Any], float]] = {}
         # id of a cached nearest point lookup (from the core) -> pass through location columns
         self._passthrough: dict[int, pa.Table] = {}
+
+    @classmethod
+    def from_bytes(cls, data: bytes | bytearray | memoryview | Any) -> GribReader:
+        """
+        Creates a reader over GRIB data held in memory.
+
+        Parameters
+        ----------
+        data : bytes, bytearray, memoryview or any object supporting the buffer protocol
+            One or several concatenated GRIB messages, GRIB1 and / or GRIB2.
+
+        Returns
+        -------
+        GribReader
+            Behaves exactly like a reader of a file: iteration, ``with_locations``, ``with_conversions``,
+            ``with_repeatable_iterator`` and the Arrow stream all work.
+
+        Raises
+        ------
+        GribException
+            If ``data`` is empty or holds no GRIB message.
+
+        Notes
+        -----
+        The bytes are **copied** when the reader is created. The reader and the messages it hands out never refer
+        to your buffer, so you can modify, resize or free it straight away. (The copy keeps the lifetime rules
+        simple and costs one memcpy, small next to decoding.) Needs ``fmemopen``, so Linux and macOS.
+        """
+        reader = cls.__new__(cls)
+        reader._core = _core.GribReader(memoryview(data))
+        reader._init_state()
+        return reader
+
+    @classmethod
+    def from_ranges(
+        cls,
+        source: RangeSource,
+        ranges: Sequence[ByteRange],
+        *,
+        max_workers: int = 8,
+        timeout: float = 30.0,
+        storage_options: dict[str, Any] | None = None,
+    ) -> GribReader:
+        """
+        Creates a reader over only the given byte ranges of a (remote) GRIB file.
+
+        Parameters
+        ----------
+        source : str, os.PathLike or seekable binary file object
+            A path, an ``http://`` / ``https://`` URL (the server must support ``Range`` requests), or, when
+            ``fsspec`` is installed, any URL it understands (``s3://`` is anonymous by default, ``gs://`` ...).
+        ranges : sequence of (offset, length)
+            Byte ranges of the file, normally whole GRIB messages. A length of None reads to the end of the file.
+            The messages are read in the order given.
+        max_workers : int, default 8
+            Threads used to fetch ranges concurrently.
+        timeout : float, default 30
+            Seconds, per HTTP request.
+        storage_options : dict, optional
+            Passed to ``fsspec`` for non http(s) URLs.
+
+        Returns
+        -------
+        GribReader
+            ``from_bytes`` of the concatenated ranges. Ranges which touch or overlap are fetched with one request.
+
+        Raises
+        ------
+        RangeRequestError
+            If a range can't be fetched (e.g. the server answers 200 instead of 206, or 404).
+        """
+        data = fetch_ranges(source, ranges, max_workers=max_workers, timeout=timeout, storage_options=storage_options)
+        return cls.from_bytes(data)
+
+    @classmethod
+    def from_url(
+        cls,
+        url: str | os.PathLike[str],
+        index: str | os.PathLike[str] | pa.Table | None = None,
+        where: Where | None = None,
+        *,
+        max_workers: int = 8,
+        timeout: float = 30.0,
+        storage_options: dict[str, Any] | None = None,
+    ) -> GribReader:
+        """
+        Creates a reader over the messages of a remote GRIB file selected through its index, downloading only those.
+
+        Parameters
+        ----------
+        url : str or os.PathLike
+            The GRIB file: an http(s) URL (e.g. NOAA GFS / HRRR on AWS), a local path, or an fsspec URL.
+        index : str, os.PathLike or pyarrow.Table, optional
+            The index: a URL or path, or a table from `gribtoarrow.index.read_index`. By default ``url + ".idx"``
+            (wgrib2 style) and, if that does not exist, ``.index`` in place of the extension (ECMWF open data).
+        where : callable, dict or str, optional
+            Selects index rows, see `gribtoarrow.index.filter_index`: a callable ``row(dict) -> bool``, a dict of
+            column to value or list of values (``{"variable": ["TMP", "UGRD"], "level": "2 m above ground"}``),
+            or a regular expression searched in the raw wgrib2 line (``r":TMP:2 m above ground:"``).
+            Without it every message is read.
+        max_workers : int, default 8
+            Threads used to fetch ranges concurrently.
+        timeout : float, default 30
+            Seconds, per HTTP request.
+        storage_options : dict, optional
+            Passed to ``fsspec`` for non http(s) URLs.
+
+        Returns
+        -------
+        GribReader
+            Over the selected messages in index order. Adjacent byte ranges are merged into one request.
+
+        Raises
+        ------
+        ValueError
+            If no index row matches ``where``.
+        RangeRequestError
+            If the index or a byte range can't be fetched.
+        """
+        location = os.fspath(url)
+        table: pa.Table | None
+        if isinstance(index, pa.Table):
+            table = index
+        elif index is not None:
+            table = read_index(index, timeout=timeout)
+        else:
+            table = None
+            errors: list[str] = []
+            for candidate in (location + ".idx", location.rsplit(".", 1)[0] + ".index"):
+                try:
+                    table = read_index(candidate, timeout=timeout)
+                    break
+                except (OSError, ImportError, ValueError) as e:
+                    errors.append(f"{candidate}: {e}")
+            if table is None:
+                raise OSError("Unable to find an index for " + location + ", tried " + "; ".join(errors))
+        rows = select_rows(table, where)
+        if not rows:
+            raise ValueError("No index row matches the where selection")
+        offsets = table.column("offset").to_pylist()
+        lengths = table.column("length").to_pylist()
+        return cls.from_ranges(
+            location,
+            [(offsets[i], lengths[i]) for i in rows],
+            max_workers=max_workers,
+            timeout=timeout,
+            storage_options=storage_options,
+        )
 
     def with_enabled_station_filtering(self, enable_filtering: bool) -> GribReader:
         """

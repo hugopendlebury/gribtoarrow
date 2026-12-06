@@ -5,6 +5,7 @@ try:
 except PackageNotFoundError:
     __version__ = "0.0.0+unknown"
 
+from . import index
 from ._core import (
     ArrowGenericException,
     CodesGetDoubleValuesAsArrayException,
@@ -17,6 +18,8 @@ from ._core import (
     UnableToCreateArrowTableReaderException,
 )
 from ._reader import GribMessage, GribReader
+from ._remote import RangeRequestError
+from .index import read_index
 
 __all__ = [
     "ArrowGenericException",
@@ -29,5 +32,8 @@ __all__ = [
     "MemoryAllocationException",
     "NoSuchGribFileException",
     "NoSuchLocationsFileException",
+    "RangeRequestError",
     "UnableToCreateArrowTableReaderException",
+    "index",
+    "read_index",
 ]
