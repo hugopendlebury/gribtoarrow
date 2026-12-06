@@ -4,7 +4,7 @@
 [project]
 name = "gribtoarrow-benchmarks"
 version = "0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "gribtoarrow",
     "eccodes==2.41.0",
@@ -19,6 +19,13 @@ dependencies = [
     "herbie-data",
     "numpy",
     "dask[distributed]",
+    # Zarr benchmarks (benchmarks/zarr/)
+    "zarr>=3.1",
+    "fsspec",
+    "aiohttp",
+    "requests",
+    "tensorstore",
+    "zarrs",
 ]
 
 [tool.uv]
