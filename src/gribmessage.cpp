@@ -13,6 +13,7 @@
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
 #include "griblocationdata.hpp"
+#include "kdtree.hpp"
 #include "gridarea.hpp"
 #include "arrowdata.hpp"
 #include "exceptions/gribexception.hpp"
@@ -500,10 +501,186 @@ namespace {
     namespace {
         std::atomic<ValueExtractionMode> valueExtractionMode{ValueExtractionMode::Auto};
         std::atomic<bool> nearestRepackEnabled{true};
+        // 0 = k-d tree (auto), 1 = always eccodes
+        std::atomic<int> nonRegularNearestMode{0};
     }
 
     void setValueExtractionMode(ValueExtractionMode mode) { valueExtractionMode.store(mode); }
     void setNearestRepackEnabled(bool enabled) { nearestRepackEnabled.store(enabled); }
+    void setNonRegularNearestMode(int mode) { nonRegularNearestMode.store(mode); }
+
+    namespace {
+        // The radius (km) eccodes uses for its nearest distances (grib_nearest_get_radius): the "radius" key, or
+        // the mean of the earth's major and minor axes. False if it can't be determined.
+        bool getNearestRadiusKm(codes_handle* h, double& radiusKm) {
+            long radiusMetres = 0;
+            int err = 0;
+            if (codes_get_long(h, "radius", &radiusMetres) == 0) {
+                if (codes_is_missing(h, "radius", &err) || radiusMetres == GRIB_MISSING_LONG) {
+                    return false;
+                }
+                radiusKm = static_cast<double>(radiusMetres) / 1000.0;
+                return true;
+            }
+            double minor = 0, major = 0;
+            if (codes_get_double(h, "earthMinorAxisInMetres", &minor) != 0 ||
+                codes_get_double(h, "earthMajorAxisInMetres", &major) != 0 ||
+                codes_is_missing(h, "earthMinorAxisInMetres", &err) || codes_is_missing(h, "earthMajorAxisInMetres", &err)) {
+                return false;
+            }
+            radiusKm = (major + minor) / 2.0 / 1000.0;
+            return true;
+        }
+
+        // eccodes' geographic_distance_spherical (spherical law of cosines), radius in km, angles in degrees
+        double eccodesDistanceKm(double radius, double lon1, double lat1, double lon2, double lat2) {
+            const double rad = std::acos(0.0) / 90.0;
+            if (lat1 == lat2 && lon1 == lon2) {
+                return 0.0;
+            }
+            if (lon1 >= 360) lon1 -= 360.0;
+            if (lon2 >= 360) lon2 -= 360.0;
+            const double rlat1 = lat1 * rad, rlat2 = lat2 * rad;
+            const double rlon1 = lon1 * rad, rlon2 = lon2 * rad;
+            double a = std::sin(rlat1) * std::sin(rlat2) + std::cos(rlat1) * std::cos(rlat2) * std::cos(rlon2 - rlon1);
+            if (a > 1.0) a = 1.0;
+            if (a < -1.0) a = -1.0;
+            return radius * std::acos(a);
+        }
+
+        // eccodes' normalise_longitude_in_degrees (0..360)
+        double eccodesNormaliseLongitude(double lon) {
+            while (lon < 0) lon += 360;
+            while (lon > 360) lon -= 360;
+            return lon;
+        }
+    }
+
+    // The eccodes iterator (used by the nearest search, getData and the codes_grib_nearest_* functions) returns the
+    // points of lambert, polar stereographic, mercator and lambert azimuthal grids in a canonical order (+i, +j
+    // starting at the first grid point) and re-orders the values to match (transform_iterator_data), so iterator
+    // position k holds values[perm[k]] when the scanning mode isn't +i +j. Returns perm, or an empty vector when
+    // the iterator order is the order of the "values" array.
+    std::vector<int> GribMessage::iteratorToValuesPermutation() {
+        const string gridType = getStringParameterOrDefault("gridType", "");
+        if (gridType != "lambert" && gridType != "polar_stereographic" && gridType != "mercator" &&
+            gridType != "lambert_azimuthal_equal_area") {
+            return {};
+        }
+        const long iNeg = getNumericParameterOrDefault("iScansNegatively", 0);
+        const long jPos = getNumericParameterOrDefault("jScansPositively", 0);
+        const long jConsecutive = getNumericParameterOrDefault("jPointsAreConsecutive", 0);
+        const long altRows = getNumericParameterOrDefault("alternativeRowScanning", 0);
+        if (!iNeg && jPos && !jConsecutive && !altRows) {
+            return {};
+        }
+        long nx = getNumericParameterOrDefault("Nx", -1);
+        long ny = getNumericParameterOrDefault("Ny", -1);
+        if (nx < 1 || ny < 1) {
+            nx = getNumericParameterOrDefault("Ni", -1);
+            ny = getNumericParameterOrDefault("Nj", -1);
+        }
+        if (nx < 1 || ny < 1 || nx * ny > std::numeric_limits<int>::max()) {
+            return {};
+        }
+        // mirrors pointer_to_data (eccodes grib_iterator_class_gen.cc)
+        std::vector<int> perm(static_cast<size_t>(nx * ny));
+        size_t k = 0;
+        for (long iy = 0; iy < ny; ++iy) {
+            for (long ix = 0; ix < nx; ++ix) {
+                long j = jPos ? iy : ny - 1 - iy;
+                long i = (altRows && (j % 2 == 1)) ? nx - 1 - ix : ix;
+                i = iNeg ? nx - 1 - i : i;
+                perm[k++] = static_cast<int>(jConsecutive ? j + i * ny : i + nx * j);
+            }
+        }
+        return perm;
+    }
+
+    // Exact nearest grid point of every location with a k-d tree over the grid points (eccodes searches every grid
+    // point for every location). Same outputs as codes_grib_nearest_find_multiple for the generic nearest search:
+    // the index is the position of the point in the "values" array (the order of the grid iterator), the nearest
+    // latitude / longitude are the iterator's and the distance is eccodes' (law of cosines, km). Returns false
+    // (nothing written) if the grid can't be indexed this way, and the caller then uses eccodes.
+    bool GribMessage::findNearestWithKdTree(const std::vector<double>& inlats, const std::vector<double>& inlons,
+                                            std::vector<double>& outlats, std::vector<double>& outlons,
+                                            std::vector<double>& distances, std::vector<int>& indexes) {
+        double radiusKm = 0;
+        size_t valuesSize = 0;
+        if (!getNearestRadiusKm(h.get(), radiusKm) || codes_get_size(h.get(), "values", &valuesSize) != 0 ||
+            valuesSize == 0 || valuesSize > static_cast<size_t>(std::numeric_limits<int>::max())) {
+            return false;
+        }
+        int err = 0;
+        std::unique_ptr<codes_iterator, int (*)(codes_iterator*)> it(codes_grib_iterator_new(h.get(), 0, &err),
+                                                                     codes_grib_iterator_delete);
+        if (!it || err != 0) {
+            return false;
+        }
+        std::vector<double> gridLats, gridLons, iteratorValues;
+        gridLats.reserve(valuesSize);
+        gridLons.reserve(valuesSize);
+        iteratorValues.reserve(valuesSize);
+        double lat, lon, value;
+        while (codes_grib_iterator_next(it.get(), &lat, &lon, &value) > 0) {
+            gridLats.push_back(lat);
+            gridLons.push_back(lon);
+            iteratorValues.push_back(value);
+        }
+        it.reset();
+        if (gridLats.size() != valuesSize) {
+            return false;
+        }
+        // Position of each iterator point in the "values" array. Checked against the decoded values (the iterator
+        // carries the values re-ordered to match its points), so an unexpected order is never used silently.
+        std::vector<int> perm = iteratorToValuesPermutation();
+        {
+            std::vector<double> decoded(valuesSize);
+            size_t size = valuesSize;
+            if (codes_get_double_array(h.get(), "values", decoded.data(), &size) != 0 || size != valuesSize) {
+                return false;
+            }
+            auto matches = [&](const std::vector<int>& p) {
+                for (size_t k = 0; k < valuesSize; ++k) {
+                    const double expected = decoded[p.empty() ? k : p[k]];
+                    if (!(iteratorValues[k] == expected) && !(std::isnan(expected) && std::isnan(iteratorValues[k]))) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            if (!perm.empty() && perm.size() != valuesSize) {
+                perm.clear();
+            }
+            if (!matches(perm)) {
+                perm.clear();
+                if (!matches(perm)) {
+                    return false;
+                }
+            }
+        }
+        iteratorValues.clear();
+        iteratorValues.shrink_to_fit();
+        const size_t n = inlats.size();
+        outlats.assign(n, 0.0);
+        outlons.assign(n, 0.0);
+        distances.assign(n, 0.0);
+        indexes.assign(n, 0);
+        // the tree only lives for this search, the nearest points are cached by the caller
+        SphereKdTree tree(gridLats.data(), gridLons.data(), gridLats.size());
+        for (size_t i = 0; i < n; ++i) {
+            const int64_t idx = tree.nearest(inlats[i], inlons[i]);
+            if (idx < 0) {
+                return false;
+            }
+            indexes[i] = perm.empty() ? static_cast<int>(idx) : perm[idx];
+            outlats[i] = gridLats[idx];
+            outlons[i] = gridLons[idx];
+            distances[i] = eccodesDistanceKm(radiusKm, eccodesNormaliseLongitude(inlons[i]), inlats[i],
+                                             gridLons[idx], gridLats[idx]);
+        }
+        return true;
+    }
 
     std::unique_ptr<codes_handle, CodesHandleDeleter> GribMessage::makeNearestSearchHandle() {
         if (!nearestRepackEnabled.load()) {
@@ -630,12 +807,27 @@ namespace {
         std::vector<double> outlats, outlons, outvalues, distances;
         std::vector<int> indexes;
 
+        // k-d tree search (exact, fast). Rotated grids keep eccodes: their nearest search works in the rotated
+        // frame and reports locations outside the grid as GRIB_OUT_OF_AREA, which is handled below.
+        const string gridType = getStringParameterOrDefault("gridType", "");
+        const bool rotated = gridType.compare(0, 7, "rotated") == 0;
+        bool done = false;
+        if (nonRegularNearestMode.load() == 0 && !rotated && !inlats.empty()) {
+            done = findNearestWithKdTree(inlats, inlons, outlats, outlons, distances, indexes);
+        }
+
         // eccodes decodes the whole field per searched location unless the message is simple packed, so search a
         // cheaply decodable copy where possible (see makeNearestSearchHandle)
-        auto searchCopy = makeNearestSearchHandle();
+        std::unique_ptr<codes_handle, CodesHandleDeleter> searchCopy;
+        if (!done) {
+            searchCopy = makeNearestSearchHandle();
+        }
         codes_handle* search = searchCopy ? searchCopy.get() : h.get();
 
         auto findNearest = [&]() {
+            if (done) {
+                return 0;
+            }
             const size_t n = inlats.size();
             outlats = allocateVector<double>(n, "nearest latitudes");
             outlons = allocateVector<double>(n, "nearest longitudes");
@@ -651,6 +843,17 @@ namespace {
         };
 
         auto err = findNearest();
+        if (err == 0 && !done) {
+            // eccodes' indexes are iterator positions, convert them to positions in the values array
+            const auto perm = iteratorToValuesPermutation();
+            if (!perm.empty()) {
+                for (auto& index : indexes) {
+                    if (index >= 0 && static_cast<size_t>(index) < perm.size()) {
+                        index = perm[index];
+                    }
+                }
+            }
+        }
         if (err == GRIB_OUT_OF_AREA) {
             // Some grids (e.g. rotated lat / lon) report a location outside the grid as an error for the whole
             // search. Find out which locations they are (a slow path, taken once per grid) and drop them.

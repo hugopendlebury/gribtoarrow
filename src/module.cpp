@@ -152,6 +152,8 @@ NB_MODULE(_core, m)
                                    : mode == 2 ? ValueExtractionMode::FullDecode : ValueExtractionMode::Auto);
         }, "mode"_a);
     m.def("_setNearestRepack", &setNearestRepackEnabled, "enabled"_a);
+    // Test hook: 0 = k-d tree (auto), 1 = eccodes nearest search for grids without a bounding box
+    m.def("_setNonRegularNearestMode", &setNonRegularNearestMode, "mode"_a);
 
     nb::class_<GribReader>(m, "GribReader")
         .def("__init__", [](GribReader* self, const std::string& path) {

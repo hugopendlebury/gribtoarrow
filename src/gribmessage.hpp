@@ -19,6 +19,8 @@ enum class ValueExtractionMode { Auto, Elements, FullDecode };
 void setValueExtractionMode(ValueExtractionMode mode);
 // Whether the nearest point search uses a simple packed copy of non simple packed messages
 void setNearestRepackEnabled(bool enabled);
+// How grids without a lat / lon bounding box find their nearest points: 0 = k-d tree (default), 1 = eccodes
+void setNonRegularNearestMode(int mode);
 
 // RAII deleter for codes_handle
 struct CodesHandleDeleter
@@ -108,6 +110,10 @@ class GribMessage
         GribLocationData* getLocationData(const GridArea& gridArea);
         // A simple packed copy of the message (cheap to search), or nullptr to use the message itself
         std::unique_ptr<codes_handle, CodesHandleDeleter> makeNearestSearchHandle();
+        std::vector<int> iteratorToValuesPermutation();
+        bool findNearestWithKdTree(const std::vector<double>& inlats, const std::vector<double>& inlons,
+                                   std::vector<double>& outlats, std::vector<double>& outlons,
+                                   std::vector<double>& distances, std::vector<int>& indexes);
         GribLocationData* getNonBoundingBoxLocationData(const GridArea& gridArea);
         std::string getGridIdentity();
         double getDomainToleranceKm();
