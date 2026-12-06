@@ -1,0 +1,222 @@
+{
+ "scenario": "metadata",
+ "dataset": "multi",
+ "messages": {
+  "gribtoarrow": 714,
+  "eccodes": 714,
+  "xarray": 699
+ },
+ "gribtoarrow_vs_eccodes": {
+  "compared": 714,
+  "identical": 714,
+  "mismatches": 0,
+  "examples": []
+ },
+ "xarray": {
+  "keys_in_file": 699,
+  "matched_keys": 699,
+  "valid_time_equal_keys": 699,
+  "valid_time_mismatches": [],
+  "extra_in_cfgrib": [],
+  "extra_in_cfgrib_count": 0,
+  "relinked_level_representation": [],
+  "dropped_messages": 15,
+  "dropped": [
+   {
+    "msg_index": 231,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0,
+     3
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 232,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0,
+     3
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 233,
+    "key": [
+     2,
+     "117x85",
+     "tp",
+     228228,
+     "surface",
+     0,
+     3
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 351,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0,
+     6
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 352,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0,
+     6
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 353,
+    "key": [
+     2,
+     "117x85",
+     "tp",
+     228228,
+     "surface",
+     0,
+     6
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 471,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0,
+     12
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 472,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0,
+     12
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 473,
+    "key": [
+     2,
+     "117x85",
+     "tp",
+     228228,
+     "surface",
+     0,
+     12
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 591,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0,
+     18
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 592,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0,
+     18
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 593,
+    "key": [
+     2,
+     "117x85",
+     "tp",
+     228228,
+     "surface",
+     0,
+     18
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 711,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0,
+     24
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 712,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0,
+     24
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 713,
+    "key": [
+     2,
+     "117x85",
+     "tp",
+     228228,
+     "surface",
+     0,
+     24
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   }
+  ]
+ }
+}

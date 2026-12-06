@@ -1,0 +1,224 @@
+{
+ "scenario": "metadata",
+ "dataset": "hrrr",
+ "messages": {
+  "gribtoarrow": 170,
+  "eccodes": 170,
+  "xarray": 158
+ },
+ "gribtoarrow_vs_eccodes": {
+  "compared": 170,
+  "identical": 170,
+  "mismatches": 0,
+  "examples": []
+ },
+ "xarray": {
+  "keys_in_file": 151,
+  "matched_keys": 151,
+  "valid_time_equal_keys": 151,
+  "valid_time_mismatches": [],
+  "extra_in_cfgrib": [],
+  "extra_in_cfgrib_count": 0,
+  "relinked_level_representation": [
+   {
+    "eccodes_key": [
+     2,
+     "1799x1059",
+     "wz",
+     260238,
+     "sigmaLayer",
+     1,
+     0
+    ],
+    "cfgrib_key": [
+     2,
+     "1799x1059",
+     "wz",
+     260238,
+     "sigmaLayer",
+     0.5,
+     0
+    ]
+   },
+   {
+    "eccodes_key": [
+     2,
+     "1799x1059",
+     "hail",
+     260027,
+     "sigma",
+     0,
+     0
+    ],
+    "cfgrib_key": [
+     2,
+     "1799x1059",
+     "hail",
+     260027,
+     "sigma",
+     0.1,
+     0
+    ]
+   }
+  ],
+  "dropped_messages": 12,
+  "dropped": [
+   {
+    "msg_index": 109,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "atmosphere",
+     0,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 4"
+   },
+   {
+    "msg_index": 110,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "atmosphere",
+     0,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 4"
+   },
+   {
+    "msg_index": 163,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "atmosphere",
+     0,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 4"
+   },
+   {
+    "msg_index": 38,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "pressureFromGroundLayer",
+     10000,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 98,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "surface",
+     0,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 2 of 5"
+   },
+   {
+    "msg_index": 99,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "surface",
+     0,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 2 of 5"
+   },
+   {
+    "msg_index": 159,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "surface",
+     0,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 2 of 5"
+   },
+   {
+    "msg_index": 80,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "heightAboveGround",
+     10,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 129,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "nominalTop",
+     0,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 136,
+    "key": [
+     2,
+     "1799x1059",
+     "vucsh",
+     3045,
+     "heightAboveGroundLayer",
+     0,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 137,
+    "key": [
+     2,
+     "1799x1059",
+     "vvcsh",
+     3046,
+     "heightAboveGroundLayer",
+     0,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   },
+   {
+    "msg_index": 162,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "heightAboveGroundLayer",
+     0,
+     0
+    ],
+    "why": "ambiguous key: cfgrib keeps 1 of 2"
+   }
+  ]
+ }
+}

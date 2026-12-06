@@ -1,0 +1,136 @@
+{
+ "scenario": "decode",
+ "dataset": "multi",
+ "counts": {
+  "xarray_keys_relinked_level_representation": 0,
+  "gribtoarrow_messages": 714,
+  "gta_vs_eccodes_metadata_columns_identical_messages": 714,
+  "gta_vs_eccodes_messages_same_order": 714,
+  "gta_vs_eccodes_coords_compared": 27811770,
+  "gta_vs_eccodes_coords_bit_equal": 27811770,
+  "gta_vs_eccodes_missing_ref": 0,
+  "gta_vs_eccodes_missing_mismatch": 0,
+  "gta_vs_eccodes_values_compared": 27811770,
+  "gta_vs_eccodes_values_bit_identical": 27811770,
+  "xarray_messages_same_order": 699,
+  "xarray_coords_compared": 27292755,
+  "xarray_coords_bit_equal": 27292755,
+  "xarray_missing_ref": 0,
+  "xarray_missing_mismatch": 0,
+  "xarray_values_compared": 27292755,
+  "xarray_values_bit_identical": 27292755,
+  "xarray_messages_matched": 699,
+  "xarray_dropped_duplicate_key": 15,
+  "xarray_extra_keys": 0
+ },
+ "examples": {
+  "xarray_relinked": [],
+  "xarray_dropped": [
+   {
+    "msg_index": 231,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     3
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 232,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     3
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 233,
+    "key": [
+     2,
+     "117x85",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     3
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 351,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     6
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 352,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     6
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 353,
+    "key": [
+     2,
+     "117x85",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     6
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 471,
+    "key": [
+     2,
+     "233x169",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     12
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 472,
+    "key": [
+     2,
+     "301x181",
+     "tp",
+     228228,
+     "surface",
+     0.0,
+     12
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   }
+  ]
+ },
+ "dropped_by_cfgrib": 15
+}
