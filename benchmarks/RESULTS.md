@@ -691,3 +691,128 @@ S5 4.4 s vs 10.7 s for gribtoarrow vs Herbie: the same direction, smaller gribto
   stopped run had failures and is kept only for its first, complete repetition.
 * Not measured: a thread pool around `from_url` for S3, cold DNS / TLS per request, `fsspec` / `s3://` access, other cycles
   or forecast hours, other regions.
+
+
+## Parallel Parquet writing
+
+`GribReader.to_parquet` (branch `parquet-write`) against the loop it replaces. Script: `benchmarks/parquet_write.py`
+(`matrix`, one fresh process per run, median of 3, wall time of the whole export, peak RSS from `getrusage`), raw numbers in
+`results/parquet_write.json`. Apple M2 Pro, 10 cores, pyarrow 20.0.0, an otherwise idle machine, outputs written to the local
+disk and deleted after each run.
+
+**What is measured.** These are the *whole files* with the `to_table` columns (message id columns, `Latitudes`,
+`Longitudes`, `Values`, long format): HRRR is all 170 messages / 323.9 M rows (not the 26-message subset of the earlier
+scenarios), GFS subset 123 MB, multi-grid 714 messages / 27.8 M rows, mixed types 52 messages / 50.6 M rows. "Baseline" is the
+code this feature replaces: iterate the reader, build each message's table, `ParquetWriter.write_table` (zstd 3, pyarrow's
+default encodings, one row group per message). Everything else uses `to_parquet` with its defaults (zstd, default level,
+default encodings) unless named.
+
+### Why one writer is the ceiling
+
+* pyarrow 20 has no multi-threaded column encoding for the writer (`write_table` / `ParquetWriter` take no `use_threads`; the
+  `use_threads` in `_parquet.pyx` is for reading). A single `ParquetWriter` is serial.
+* Writing does release the GIL (4 simultaneous 300k-row `write_table` calls took 0.02 s against 0.06 s one after another), so
+  separate writers in separate threads do scale.
+* `single_file=True` decodes in parallel but still writes through one writer: it plateaus at the write time, whatever the
+  number of workers (HRRR 26.2-26.7 s at 1 to 8 workers, from 33.5 s).
+
+### Scaling (wall time, 1 / 2 / 4 / 8 workers)
+**hrrr_f00.grib2** (baseline 33.47 s)
+
+| Variant | 1 | 2 | 4 | 8 | Speedup at 8 | Output | Peak RSS at 8 |
+|---|---|---|---|---|---|---|---|
+| sequential loop + one ParquetWriter (before) | 33.47 s | | | | 1.0x | 4,987 MB | 437 MB |
+| `to_parquet(single_file=True)` | 26.24 s | 26.31 s | 26.71 s | 26.26 s | 1.3x | 5,006 MB | 2,149 MB |
+| `to_parquet` (file per worker) | 32.85 s | 16.67 s | 8.85 s | 5.53 s | 6.1x | 5,006 MB | 1,584 MB |
+| `to_parquet(layout="normalized")` | 27.75 s | 14.12 s | 7.47 s | 4.64 s | 7.2x | 233 MB | 1,493 MB |
+
+**gfs_subset.grib2** (baseline 15.72 s)
+
+| Variant | 1 | 2 | 4 | 8 | Speedup at 8 | Output | Peak RSS at 8 |
+|---|---|---|---|---|---|---|---|
+| sequential loop + one ParquetWriter (before) | 15.72 s | | | | 1.0x | 248 MB | 253 MB |
+| `to_parquet(single_file=True)` | 11.71 s | 11.66 s | 11.67 s | 11.69 s | 1.3x | 251 MB | 1,135 MB |
+| `to_parquet` (file per worker) | 15.01 s | 7.96 s | 4.13 s | 2.56 s | 6.1x | 251 MB | 765 MB |
+| `to_parquet(layout="normalized")` | 14.39 s | 7.43 s | 3.93 s | 2.47 s | 6.4x | 250 MB | 839 MB |
+
+**multi_grid_mixed.grib2** (baseline 3.43 s)
+
+| Variant | 1 | 2 | 4 | 8 | Speedup at 8 | Output | Peak RSS at 8 |
+|---|---|---|---|---|---|---|---|
+| sequential loop + one ParquetWriter (before) | 3.43 s | | | | 1.0x | 56 MB | 106 MB |
+| `to_parquet(single_file=True)` | 2.64 s | 2.64 s | 2.65 s | 2.66 s | 1.3x | 56 MB | 167 MB |
+| `to_parquet` (file per worker) | 3.27 s | 1.75 s | 1.02 s | 0.73 s | 4.7x | 56 MB | 183 MB |
+| `to_parquet(layout="normalized")` | 3.14 s | 1.70 s | 0.99 s | 0.75 s | 4.6x | 54 MB | 199 MB |
+
+**mixed_types.grib** (baseline 5.63 s)
+
+| Variant | 1 | 2 | 4 | 8 | Speedup at 8 | Output | Peak RSS at 8 |
+|---|---|---|---|---|---|---|---|
+| sequential loop + one ParquetWriter (before) | 5.63 s | | | | 1.0x | 777 MB | 299 MB |
+| `to_parquet(single_file=True)` | 5.32 s | 4.41 s | 4.40 s | 4.43 s | 1.3x | 785 MB | 1,462 MB |
+| `to_parquet` (file per worker) | 5.44 s | 2.86 s | 1.65 s | 1.16 s | 4.8x | 785 MB | 1,415 MB |
+| `to_parquet(layout="normalized")` | 4.80 s | 2.60 s | 1.59 s | 1.12 s | 5.0x | 79 MB | 1,406 MB |
+
+### Options at 8 workers (wall time / output size)
+
+| Variant (8 workers) | hrrr | gfs | multi_grid | mixed |
+|---|---|---|---|---|
+| par | 5.53 s / 5,006 MB | 2.56 s / 251 MB | 0.73 s / 56 MB | 1.16 s / 785 MB |
+| par_bss | 4.94 s / 3,552 MB | 2.36 s / 621 MB | 0.69 s / 112 MB | 1.07 s / 544 MB |
+| par_zstd1 | 5.50 s / 5,006 MB | 2.52 s / 251 MB | 0.74 s / 56 MB | 1.17 s / 785 MB |
+| par_lz4 | 4.94 s / 5,516 MB | 2.50 s / 266 MB | 0.73 s / 65 MB | 1.09 s / 865 MB |
+| par_snappy | 4.98 s / 5,501 MB | 2.49 s / 284 MB | 0.73 s / 67 MB | 1.06 s / 864 MB |
+| par_f32 | 5.56 s / 5,006 MB | 2.51 s / 252 MB | 0.75 s / 58 MB | 1.18 s / 785 MB |
+| part | 5.54 s / 5,006 MB | 2.52 s / 251 MB | 0.84 s / 57 MB | 1.19 s / 785 MB |
+| single_bss | 23.18 s / 3,552 MB | 10.83 s / 621 MB | 2.29 s / 112 MB | 3.84 s / 544 MB |
+
+* `par_bss` = `byte_stream_split=True`, `par_zstd1` = `compression_level=1`, `par_f32` = `float32=True`, `part` =
+  `partition_by=["shortName","typeOfLevel","level"]` (one file per message), `single_bss` = one file with BSS.
+* Differences of about 0.1 s on the small files and 0.05 s on HRRR between `par`, `par_zstd1`, `par_f32` and `part` are within the
+  run-to-run spread of 3 repetitions; do not read anything into them.
+
+### What the numbers say
+
+* **File per worker scales; one file does not.** At 8 workers the speedup over the baseline is 6.1x on HRRR and GFS, 4.7-4.8x on
+  the two smaller files. One file (`single_file=True`) gives 1.3x at every worker count, because decoding was only 20-25 % of the
+  baseline (HRRR: 33.5 s baseline, about 26 s of it the write).
+* **The scaling stops short of 8x** because the file is still read and split into messages in one thread (and a worker's
+  first message pays for opening its file); we did not profile the remainder. HRRR 33.5 s to 5.5 s at 8 workers is 6.1x of an ideal 8x.
+* **`byte_stream_split` is data dependent, so it stays off by default.** It cut HRRR from 5,006 to 3,552 MB (-29 %) and mixed from
+  785 to 544 MB (-31 %) and was 8-11 % faster there, but made GFS 2.5x larger (251 to 621 MB) and multi-grid 2x larger (56 to
+  112 MB): on regular grids the dictionary encoding of coordinates is far better.
+* **Codecs.** lz4 and snappy are about 10 % faster on HRRR (4.9-5.0 s against 5.5 s) and 10 % larger on HRRR (5.5 GB against
+  5.0 GB), 6-13 % larger on GFS and 16-20 % larger on multi-grid. zstd level 1 is the same size and speed as the default level.
+  At 8 workers the export is limited by decoding and by the serial read, not by the codec.
+* **float32 `Values` saves nothing here.** The sizes are the same (or 1-3 % larger) because the values of these files are
+  quantised and already compress to a small part of the output; the coordinates are what take the space. It is kept as an opt-in
+  because it can matter for other data, but it did not help in any of these files.
+* **Normalized layout: much smaller on some files, faster at the same time.** HRRR: 233 MB against 5,006 MB (21x smaller;
+  `Latitudes` and `Longitudes` were most of the long file), mixed types 79 against 785 MB (10x). GFS and multi-grid are no
+  smaller (250 vs 251 MB, 54 vs 56 MB) because their coordinates already compress to almost nothing in the long layout.
+  Time at 8 workers is the same or better than the long layout (HRRR 4.6 s against 5.5 s, the rest within 0.1 s): it writes much less. The price is a
+  join on `grid_id` and `point` to get the long table.
+* **Memory** is bounded by the in-flight messages (`prefetch`, default 2 x workers): 1.5 GB at 8 workers on HRRR against 0.4 GB for the baseline's single message.
+  Peak RSS grows with the workers; use `prefetch` to limit it.
+
+### Read-back check (`verify_parquet_write.py`)
+
+The long dataset, the single file and the normalized dataset (joined back on `grid_id`/`point`) were compared message by message
+(on `message_id`) with the message's own table: mixed types (52 messages, 50.6 M rows) and multi-grid (714 messages, 27.8 M rows)
+all messages; HRRR (170 messages, 323.9 M rows) every 10th message (17) plus the total row count. All equal.
+
+### Bug found while measuring
+
+The first normalized run held every message's coordinate arrays (`combine_chunks` copies even a single chunk, which defeated the
+buffer-address lookup), peaking at 6.6 GB on HRRR. Fixed in `_parquet.py` (the table above is the re-run after the fix).
+
+### Caveats
+
+* Single machine, local SSD, median of 3 (the individual runs are in the JSON).
+* The baseline here includes building the identity columns of `to_table` for each message, as `to_parquet` does.
+  A cross-tool benchmark that measured a GFS long-format run at 9.9 s sequential of which 7.4 s was the write, with a single
+  writer plateau of 8.3 s and 3.9-4.5x for part files at 8 workers, is the same pattern with other absolute numbers. Here the
+  baseline is 15.7 s with a single writer plateau of 11.7 s (1.3x) and part files at 6.1x. We did not establish why the figures
+  differ; possible reasons are a different row selection or columns, a different compression setting or file layout of the part
+  files, and the load on the machine (not checked). The qualitative result (a single writer plateaus at the write time, files per worker
+  scale) agrees.

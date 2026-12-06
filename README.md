@@ -341,8 +341,22 @@ table = pq.read_table("hrrr_parquet/", partitioning=None).sort_by("message_id")
   and renamed to `path` only when everything succeeded, so a failure never leaves a half written dataset that looks complete
   (a hard kill can leave the `.name.tmp-*` directory behind).
 
-TODO(phase 2): measured wall time / size at 1 / 2 / 4 / 8 workers on HRRR, GFS subset and the multi-grid file, long vs normalized,
-codecs and `byte_stream_split`.
+Measured on a 10 core M2 Pro, whole files, wall time (median of 3), the output being the `to_table` columns. "Before" is the loop
+above: one `ParquetWriter`, zstd 3, decode in the same thread.
+
+| File | Before | `single_file=True` at 8 | `to_parquet` 1 | 2 | 4 | 8 | Speedup at 8 | Normalized at 8 |
+|---|---|---|---|---|---|---|---|---|
+| HRRR, 170 messages, 324 M rows (5.0 GB) | 33.5 s | 26.3 s | 32.9 s | 16.7 s | 8.9 s | 5.5 s | 6.1x | 4.6 s (233 MB) |
+| GFS subset (251 MB) | 15.7 s | 11.7 s | 15.0 s | 8.0 s | 4.1 s | 2.6 s | 6.1x | 2.5 s (250 MB) |
+| Multi-grid, 714 messages, 27.8 M rows (56 MB) | 3.4 s | 2.7 s | 3.3 s | 1.8 s | 1.0 s | 0.7 s | 4.7x | 0.75 s (54 MB) |
+| Mixed types, 52 messages, 50.6 M rows (785 MB) | 5.6 s | 4.4 s | 5.4 s | 2.9 s | 1.7 s | 1.2 s | 4.8x | 1.1 s (79 MB) |
+
+- One file cannot be written in parallel: `single_file=True` plateaus at the time of the write (HRRR 26 s at 1 to 8 workers).
+  A file per worker does scale. Peak memory grows with the workers (HRRR: 0.4 GB before, 1.6 GB at 8 workers); `prefetch` limits it.
+- The normalized layout writes the coordinates once: HRRR shrinks from 5.0 GB to 233 MB and mixed types from 785 to 79 MB.
+  On files whose coordinates already compress well (GFS, multi-grid) it is no smaller.
+- `byte_stream_split` is off by default: it made HRRR 29 % smaller but GFS 2.5x and multi-grid 2x larger. lz4 / snappy were about
+  10 % faster and 6-20 % larger than zstd; `float32` saved nothing on these files. See `benchmarks/RESULTS.md`.
 
 ## Benchmarks
 
