@@ -416,7 +416,17 @@ def verify_points(ds, n, tools):
                                     g("longitudeOfFirstGridPointInDegrees"), g("longitudeOfLastGridPointInDegrees"),
                                     g("iDirectionIncrementInDegrees"))
             else:
-                mask = np.ones(len(lat), bool)
+                # non-regular grids (gribtoarrow >= bacf2a4): in-domain rule = distance to the nearest grid point
+                # <= 0.75 * sqrt(Dx^2 + Dy^2) (Dx, Dy in metres; Lambert / polar / mercator)
+                try:
+                    thr_km = 0.75 * float(np.hypot(g("DxInMetres"), g("DyInMetres"))) / 1000.0
+                except Exception:  # noqa: BLE001
+                    thr_km = float("inf")
+                _, i_all = tree.query(xyz(lat, norm_lon(lon)))
+                d_all = haversine_km(lat, lon, glat[i_all], glon[i_all], g("radius") / 1000.0)
+                mask = d_all <= thr_km
+                st["non_regular_locations_outside_domain"] += int((~mask).sum())
+                st["non_regular_locations_within_1m_of_domain_threshold"] += int((np.abs(d_all - thr_km) < 1e-3).sum())
             exp_locs = np.nonzero(mask)[0]
             _, idx = tree.query(xyz(lat[exp_locs], norm_lon(lon[exp_locs])))
             truth = dict(R=g("radius") / 1000.0, exp_locs=exp_locs, tree=tree, idx=idx, glat=glat, glon=glon, values=vals,

@@ -17,6 +17,7 @@ Results and analysis: [RESULTS.md](RESULTS.md).
 | `verify.py` | the equivalence checks (JSON per scenario in `results/verify_*.json`) |
 | `probe.py` | small targeted probes used in the "Issues found" section |
 | `report.py` | markdown tables (`results/tables.md`) and PNG charts |
+| `results/run1/` | run 1 (gribtoarrow `main` before the fixes): raw JSON, verify and probe output; `results/` itself holds run 2 (fixed build) |
 | `tool_gribtoarrow.py`, `tool_eccodes.py`, `tool_xarray.py` | the three implementations of every scenario |
 
 ## Reproduce
@@ -27,6 +28,12 @@ export PREFIX=/path/to/eccodes-prefix
 
 # 1. build gribtoarrow + the benchmark environment (benchmarks/.venv)
 CMAKE_PREFIX_PATH=$PREFIX uv sync --project benchmarks
+
+#    To benchmark a different gribtoarrow checkout (e.g. a fix branch) without touching the lock file, reinstall it
+#    into the benchmark venv (uv.lock keeps pointing at the relative path ".."):
+#      CMAKE_PREFIX_PATH=$PREFIX uv pip install --python benchmarks/.venv/bin/python \
+#          --reinstall-package gribtoarrow /path/to/gribtoarrow-checkout
+#    and record its commit in the results:  export GTA_COMMIT=$(git -C /path/to/checkout rev-parse HEAD)
 
 # 2. make eccodes-python / cfgrib load the SAME libeccodes as gribtoarrow
 export ECCODES_DIR=$PREFIX            # run.py also sets ECCODES_PYTHON_USE_FINDLIBS=1
@@ -39,13 +46,17 @@ $PY benchmarks/make_derived.py
 # 4. one configuration ...
 $PY benchmarks/run.py --dataset gfs --scenario points --n 1000 --tool gribtoarrow
 # ... or the matrix (about 1.5 h on an M2 Pro, dominated by eccodes' nearest search on 100k locations)
-$PY benchmarks/matrix.py
+$PY benchmarks/matrix.py                  # run 1 plan (the first, pre-fix run)
+$PY benchmarks/matrix.py --plan run2      # run 2 plan: everything gribtoarrow does + eccodes/xarray where feasible
 
 # 5. equivalence checks, charts, tables
 $PY benchmarks/verify.py --all
 $PY benchmarks/probe.py
-$PY benchmarks/report.py
+$PY benchmarks/report.py results/<run2>.json --carry=results/20261206-021045.json   # rows missing from run 2 come from run 1 (dagger)
 ```
+
+ALWAYS export `ECCODES_DIR` before running anything: without it eccodes-python/cfgrib load the system libeccodes
+(2.32.1 on the benchmark machine) and the comparison is no longer "same library" (the scripts print a warning).
 
 Run the scripts as scripts (`python benchmarks/run.py`), not with `-m` from the repo root: the repository root contains the
 source package `gribtoarrow/` (without the compiled module), which would shadow the build installed in the venv.
@@ -66,7 +77,8 @@ Scenarios: `metadata`, `decode`, `points`, `filtered`, `cache`. Tools: `gribtoar
   pointed at the prefix with `ECCODES_PYTHON_USE_FINDLIBS=1` + `ECCODES_DIR`; cfgrib uses eccodes-python. Each result JSON
   records the libeccodes files actually mapped into the worker (`lsof`).
 * cfgrib is opened with `open_datasets`, `values_dtype=float64`, `indexpath=""`.
-* Missing values: gribtoarrow marks `value == missingValue` as null; the eccodes tool does the same; cfgrib yields NaN.
+* Missing values: values equal to `missingValue` are null only where the message has a bitmap (`bitmapPresent=1`), for
+  gribtoarrow (current main) and the eccodes tool alike; cfgrib yields NaN.
   `verify.py` aligns null / NaN.
 * Locations: seeded; GFS includes antimeridian, pole and 0-meridian seam points and negative longitudes; HRRR points are
   inside the domain; multi-grid sets contain UK-only, US-only, neither and on/near-edge points.

@@ -109,6 +109,38 @@ for i, msg in enumerate(reader):
     ids.setdefault((msg.getEditionNumber(), msg.tryGetKey("Ni"), msg.tryGetKey("Nj")), set()).add(key)
 res["cache_ids_per_(edition,Ni,Nj)_over_first_240_messages"] = {str(k): sorted(v) for k, v in ids.items()}
 
+# 6. (run 2) 0..360 location longitudes: the same place given as lon and lon+360 must give the same rows (regional grids
+#    and non-regular grids), and the original passthrough lon must be kept
+def _rows(path, lats, lons, take):
+    out = {}
+    for i, msg in enumerate(GribReader(path).withLocations(pa.table({"lat": lats, "lon": lons}))):
+        if i in take:
+            t = msg.getDataWithLocations()
+            out[i] = dict(n=t.num_rows, lon=t["lon"].to_pylist(), nlat=[round(x, 6) for x in t["nearestlatitude"].to_pylist()],
+                          nlon=[round(x, 6) for x in t["nearestlongitude"].to_pylist()], v=t["value"].to_pylist())
+        if i >= max(take):
+            break
+    return out
+chk = {}
+for name, path, take, lat0, lon0 in (("multi_US25_g2_and_g1", multi, (1, 7), 40.0, -100.0), ("multi_EU25_g2_and_g1", multi, (0, 6), 51.5, -0.06),
+                                      ("hrrr_lambert", str(DATA / "hrrr_f00.grib2"), (0,), 40.0, -100.0),
+                                      ("gfs_global", str(DATA / "gfs_subset.grib2"), (0,), 40.0, -100.0)):
+    r = _rows(path, [lat0, lat0], [lon0, lon0 + 360.0], take)
+    chk[name] = {str(i): dict(rows=d["n"], passthrough_lon=d["lon"], same_nearest_point=(d["nlat"][0] == d["nlat"][-1] and
+                                                                                    d["nlon"][0] % 360 == d["nlon"][-1] % 360),
+                              same_value=d["v"][0] == d["v"][-1]) for i, d in r.items()}
+res["lon_0_360_same_place_as_negative_lon(lon,lon+360)"] = chk
+
+# 7. (run 2) in-domain rule on the Lambert grid: points far outside the CONUS domain produce no rows, points inside do
+hr = str(DATA / "hrrr_f00.grib2")
+probe_pts = [(40.0, -100.0, "inside CONUS"), (50.0, 10.0, "Europe"), (-33.9, 151.2, "Sydney"), (21.5, -122.0, "SW part of the domain"),
+             (60.0, -100.0, "Canada north of domain"), (25.0, -80.0, "Florida"), (35.0, -140.0, "Pacific")]
+msg0 = next(iter(GribReader(hr).withLocations(pa.table({"lat": [p[0] for p in probe_pts], "lon": [p[1] for p in probe_pts]}))))
+t = msg0.getDataWithLocations()
+got = {int(k): (round(d, 3)) for k, d in zip(t["surrogate_key"].to_pylist(), t["distance"].to_pylist())}
+res["hrrr_in_domain_rule(location -> distance_km to nearest grid point, absent = dropped)"] = {
+    f"{p[2]} ({p[0]},{p[1]})": got.get(i, "dropped") for i, p in enumerate(probe_pts)}
+
 RESULTS.mkdir(exist_ok=True)
 (RESULTS / "probe.json").write_text(json.dumps(res, indent=1, default=str))
 print(json.dumps(res, indent=1, default=str))

@@ -47,8 +47,36 @@ def plan():
     return P + slow
 
 
+def plan_run2():
+    """Run 2: gribtoarrow rebuilt from the fixed branch.  Everything gribtoarrow does is re-run; eccodes / xarray
+    are re-run in the same session wherever that is feasible.  Left out (carried over from run 1, see RESULTS.md):
+    naive eccodes points/cache, xarray on the mixed file, and the two multi-minute eccodes_reuse points runs."""
+    P = []
+    for ds in ("gfs", "hrrr", "multi", "mixed"):
+        for sc in ("metadata", "decode", "filtered"):
+            for tool in ("gribtoarrow", "eccodes") + (() if ds == "mixed" else ("xarray",)):
+                P.append((ds, sc, tool, 0, 0))
+    pts = {"gfs": (10, 1000, 100000), "hrrr": (10, 1000, 100000), "multi": (10, 1000, 100000), "mixed": (10, 1000, 100000)}
+    skip_reuse = {("gfs", 100000), ("hrrr", 1000), ("hrrr", 100000), ("mixed", 100000)}
+    for ds, ns in pts.items():
+        for n in ns:
+            P.append((ds, "points", "gribtoarrow", n, 0))
+            if (ds, n) not in skip_reuse:
+                P.append((ds, "points", "eccodes_reuse", n, 0))
+            if ds != "mixed":
+                P.append((ds, "points", "xarray", n, 0))
+    for ds, n in (("gfs", 1000), ("hrrr", 10), ("multi", 1000)):
+        for tool in ("gribtoarrow", "eccodes_reuse"):
+            P.append((ds, "cache", tool, n, 0))
+    for n in (10, 1000, 100000):
+        P.append(("mixed", "points", "xarray", n, 0))   # slow (cfgrib opens the mixed file in ~110 s, 5 GB): last
+    return P
+
+
 def machine():
+    import os
     info = dict(platform=platform.platform(), python=sys.version, machine=platform.machine())
+    info["gribtoarrow_commit"] = os.environ.get("GTA_COMMIT")
     try:
         info["cpu"] = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip()
         info["cores"] = int(subprocess.run(["sysctl", "-n", "hw.ncpu"], capture_output=True, text=True).stdout)
@@ -66,12 +94,13 @@ def main():
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--warmup", type=int, default=1)
     ap.add_argument("--slow-limit", type=float, default=120.0)
+    ap.add_argument("--plan", default="run1", choices=("run1", "run2"))
     a = ap.parse_args()
     path = Path(a.resume) if a.resume else HERE / "results" / (time.strftime("%Y%m%d-%H%M%S") + ".json")
     doc = json.loads(path.read_text()) if a.resume else dict(machine=machine(), started=time.ctime(), entries=[])
     done = {(e["dataset"], e["scenario"], e["tool"], e["n"] or 0) for e in doc["entries"] if e["status"] == "ok"}
     only = set(a.only.split(",")) if a.only else None
-    for ds, sc, tool, n, mm in plan():
+    for ds, sc, tool, n, mm in (plan_run2() if a.plan == "run2" else plan()):
         if only and ds not in only:
             continue
         if (ds, sc, tool, n) in done:
