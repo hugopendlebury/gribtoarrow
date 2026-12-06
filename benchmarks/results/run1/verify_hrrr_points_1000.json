@@ -1,0 +1,193 @@
+{
+ "scenario": "points",
+ "dataset": "hrrr",
+ "n": 1000,
+ "tools": [
+  "eccodes_reuse",
+  "xarray"
+ ],
+ "counts": {
+  "xarray_keys_relinked_level_representation": 2,
+  "file_messages": 170,
+  "eccodes_reuse_rows_compared": 170000,
+  "eccodes_reuse_chosen_point_not_on_grid": 0,
+  "eccodes_reuse_nearest_same_point": 170000,
+  "eccodes_reuse_nearest_tie": 0,
+  "eccodes_reuse_nearest_wrong": 0,
+  "eccodes_reuse_distance_compared": 170000,
+  "eccodes_reuse_distance_within_1e-6km": 170000,
+  "eccodes_reuse_distance_within_1e-3km": 170000,
+  "eccodes_reuse_distance_max_abs_diff_km_x1e9": 7480,
+  "eccodes_reuse_missing_mismatch": 0,
+  "eccodes_reuse_values_compared": 166733,
+  "eccodes_reuse_values_bit_identical": 166733,
+  "eccodes_reuse_values_mismatch": 0,
+  "eccodes_reuse_messages_compared": 170,
+  "xarray_messages_matched": 151,
+  "xarray_rows_compared": 151000,
+  "xarray_chosen_point_not_on_grid": 0,
+  "xarray_nearest_same_point": 151000,
+  "xarray_nearest_tie": 0,
+  "xarray_nearest_wrong": 0,
+  "xarray_distance_compared": 151000,
+  "xarray_distance_within_1e-6km": 151000,
+  "xarray_distance_within_1e-3km": 151000,
+  "xarray_distance_max_abs_diff_km_x1e9": 0,
+  "xarray_missing_mismatch": 0,
+  "xarray_values_compared": 147733,
+  "xarray_values_bit_identical": 147733,
+  "xarray_values_mismatch": 0,
+  "xarray_messages_compared": 151,
+  "xarray_dropped_duplicate_key": 19
+ },
+ "examples": {
+  "xarray_relinked": [
+   {
+    "eccodes_key": [
+     2,
+     "1799x1059",
+     "wz",
+     260238,
+     "sigmaLayer",
+     1,
+     0
+    ],
+    "cfgrib_key": [
+     2,
+     "1799x1059",
+     "wz",
+     260238,
+     "sigmaLayer",
+     0.5,
+     0
+    ]
+   },
+   {
+    "eccodes_key": [
+     2,
+     "1799x1059",
+     "hail",
+     260027,
+     "sigma",
+     0,
+     0
+    ],
+    "cfgrib_key": [
+     2,
+     "1799x1059",
+     "hail",
+     260027,
+     "sigma",
+     0.1,
+     0
+    ]
+   }
+  ],
+  "xarray_dropped": [
+   {
+    "msg_index": 38,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "pressureFromGroundLayer",
+     10000.0,
+     0
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 43,
+    "key": [
+     2,
+     "1799x1059",
+     "refd",
+     260389,
+     "isothermal",
+     263.0,
+     0
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 45,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "heightAboveGroundLayer",
+     5000.0,
+     0
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 47,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "heightAboveGroundLayer",
+     2000.0,
+     0
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 49,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "heightAboveGroundLayer",
+     3000.0,
+     0
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 80,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "heightAboveGround",
+     10.0,
+     0
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 84,
+    "key": [
+     2,
+     "1799x1059",
+     "sdwe",
+     260056,
+     "surface",
+     0.0,
+     0
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   },
+   {
+    "msg_index": 85,
+    "key": [
+     2,
+     "1799x1059",
+     "unknown",
+     0,
+     "surface",
+     0.0,
+     0
+    ],
+    "why": "ambiguous key, cfgrib kept another message"
+   }
+  ]
+ }
+}

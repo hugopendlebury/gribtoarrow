@@ -3,6 +3,7 @@
  "dataset": "hrrr",
  "n": 10,
  "tools": [
+  "gribtoarrow",
   "eccodes",
   "eccodes_reuse",
   "xarray"
@@ -10,6 +11,20 @@
  "counts": {
   "xarray_keys_relinked_level_representation": 2,
   "file_messages": 170,
+  "gribtoarrow_rows_compared": 1700,
+  "gribtoarrow_chosen_point_not_on_grid": 0,
+  "gribtoarrow_nearest_same_point": 1700,
+  "gribtoarrow_nearest_tie": 0,
+  "gribtoarrow_nearest_wrong": 0,
+  "gribtoarrow_distance_compared": 1700,
+  "gribtoarrow_distance_within_1e-6km": 1700,
+  "gribtoarrow_distance_within_1e-3km": 1700,
+  "gribtoarrow_distance_max_abs_diff_km_x1e9": 510,
+  "gribtoarrow_missing_mismatch": 0,
+  "gribtoarrow_values_compared": 1662,
+  "gribtoarrow_values_bit_identical": 1662,
+  "gribtoarrow_values_mismatch": 0,
+  "gribtoarrow_messages_compared": 170,
   "eccodes_rows_compared": 30,
   "eccodes_chosen_point_not_on_grid": 0,
   "eccodes_nearest_same_point": 30,
@@ -54,30 +69,16 @@
   "xarray_values_mismatch": 0,
   "xarray_messages_compared": 151,
   "eccodes_message_missing": 167,
-  "xarray_dropped_duplicate_key": 19
+  "xarray_dropped_duplicate_key": 19,
+  "gribtoarrow_vs_eccodes_same_chosen_point": 30,
+  "gribtoarrow_vs_eccodes_different_chosen_point": 0,
+  "gribtoarrow_vs_eccodes_reuse_same_chosen_point": 1700,
+  "gribtoarrow_vs_eccodes_reuse_different_chosen_point": 0,
+  "gribtoarrow_vs_xarray_same_chosen_point": 1510,
+  "gribtoarrow_vs_xarray_different_chosen_point": 0
  },
  "examples": {
   "xarray_relinked": [
-   {
-    "eccodes_key": [
-     2,
-     "1799x1059",
-     "wz",
-     260238,
-     "sigmaLayer",
-     1,
-     0
-    ],
-    "cfgrib_key": [
-     2,
-     "1799x1059",
-     "wz",
-     260238,
-     "sigmaLayer",
-     0.5,
-     0
-    ]
-   },
    {
     "eccodes_key": [
      2,
@@ -95,6 +96,26 @@
      260027,
      "sigma",
      0.1,
+     0
+    ]
+   },
+   {
+    "eccodes_key": [
+     2,
+     "1799x1059",
+     "wz",
+     260238,
+     "sigmaLayer",
+     1,
+     0
+    ],
+    "cfgrib_key": [
+     2,
+     "1799x1059",
+     "wz",
+     260238,
+     "sigmaLayer",
+     0.5,
      0
     ]
    }

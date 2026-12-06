@@ -3,11 +3,28 @@
  "dataset": "hrrr",
  "n": 100000,
  "tools": [
+  "gribtoarrow",
   "xarray"
  ],
  "counts": {
   "xarray_keys_relinked_level_representation": 2,
+  "non_regular_locations_outside_domain": 0,
+  "non_regular_locations_within_1m_of_domain_threshold": 0,
   "file_messages": 170,
+  "gribtoarrow_rows_compared": 17000000,
+  "gribtoarrow_chosen_point_not_on_grid": 0,
+  "gribtoarrow_nearest_same_point": 17000000,
+  "gribtoarrow_nearest_tie": 0,
+  "gribtoarrow_nearest_wrong": 0,
+  "gribtoarrow_distance_compared": 17000000,
+  "gribtoarrow_distance_within_1e-6km": 17000000,
+  "gribtoarrow_distance_within_1e-3km": 17000000,
+  "gribtoarrow_distance_max_abs_diff_km_x1e9": 57120,
+  "gribtoarrow_missing_mismatch": 0,
+  "gribtoarrow_values_compared": 16675850,
+  "gribtoarrow_values_bit_identical": 16675850,
+  "gribtoarrow_values_mismatch": 0,
+  "gribtoarrow_messages_compared": 170,
   "xarray_messages_matched": 151,
   "xarray_rows_compared": 15100000,
   "xarray_chosen_point_not_on_grid": 0,
@@ -23,7 +40,9 @@
   "xarray_values_bit_identical": 14775850,
   "xarray_values_mismatch": 0,
   "xarray_messages_compared": 151,
-  "xarray_dropped_duplicate_key": 19
+  "xarray_dropped_duplicate_key": 19,
+  "gribtoarrow_vs_xarray_same_chosen_point": 15100000,
+  "gribtoarrow_vs_xarray_different_chosen_point": 0
  },
  "examples": {
   "xarray_relinked": [

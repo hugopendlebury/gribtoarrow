@@ -1,15 +1,17 @@
 {
- "tryGetKey_level_of_msl_message(level==0)": "'0'",
+ "tryGetKey_level_of_msl_message(level==0)": "0",
  "tryGetKey_level_of_isobaric_250_message": "250",
  "us_grid_location_lon_-100_and_260(same place)_returned_surrogate_keys": {
   "msg1_edition2": [
-   0
+   0,
+   1
   ],
   "msg7_edition1": [
-   0
+   0,
+   1
   ]
  },
- "hrrr_getDataWithLocations": "GribException: Exception Error calling codes_get_long got error code -10 Whilst trying to get key latitudeOfLastGridPointInDegrees in message id 0 whilst processing file /Users/hugo/Development/cpp/grib_to_arrow/.claude/worktrees/agent-a3e59324d27ba1139/benchmarks/data/hrrr_f00.grib2",
+ "hrrr_getDataWithLocations": "ok",
  "hrrr_keys_latitudeOfLastGridPointInDegrees_defined": false,
  "hrrr_gridType": "lambert",
  "value_9999_message": {
@@ -24,7 +26,7 @@
   "bitmapPresent": 0
  },
  "value_9999_getData_value": 9999.0,
- "value_9999_getDataWithLocations_value": null,
+ "value_9999_getDataWithLocations_value": 9999.0,
  "eccodes_nearest_outside_grid(EU25 g2, -60N 100E)": "raises OutOfAreaError: The point is out of the grid area",
  "eccodes_nearest_US25_g1_negative_lon(40N,-100E)": {
   "lat": 40.0,
@@ -48,5 +50,78 @@
   "(1, 301, 181)": [
    4
   ]
+ },
+ "lon_0_360_same_place_as_negative_lon(lon,lon+360)": {
+  "multi_US25_g2_and_g1": {
+   "1": {
+    "rows": 2,
+    "passthrough_lon": [
+     -100.0,
+     260.0
+    ],
+    "same_nearest_point": true,
+    "same_value": true
+   },
+   "7": {
+    "rows": 2,
+    "passthrough_lon": [
+     -100.0,
+     260.0
+    ],
+    "same_nearest_point": true,
+    "same_value": true
+   }
+  },
+  "multi_EU25_g2_and_g1": {
+   "0": {
+    "rows": 2,
+    "passthrough_lon": [
+     -0.06,
+     359.94
+    ],
+    "same_nearest_point": true,
+    "same_value": true
+   },
+   "6": {
+    "rows": 2,
+    "passthrough_lon": [
+     -0.06,
+     359.94
+    ],
+    "same_nearest_point": true,
+    "same_value": true
+   }
+  },
+  "hrrr_lambert": {
+   "0": {
+    "rows": 2,
+    "passthrough_lon": [
+     -100.0,
+     260.0
+    ],
+    "same_nearest_point": true,
+    "same_value": true
+   }
+  },
+  "gfs_global": {
+   "0": {
+    "rows": 2,
+    "passthrough_lon": [
+     -100.0,
+     260.0
+    ],
+    "same_nearest_point": true,
+    "same_value": true
+   }
+  }
+ },
+ "hrrr_in_domain_rule(location -> distance_km to nearest grid point, absent = dropped)": {
+  "inside CONUS (40.0,-100.0)": 1.109,
+  "Europe (50.0,10.0)": "dropped",
+  "Sydney (-33.9,151.2)": "dropped",
+  "SW part of the domain (21.5,-122.0)": 1.479,
+  "Canada north of domain (60.0,-100.0)": "dropped",
+  "Florida (25.0,-80.0)": 1.367,
+  "Pacific (35.0,-140.0)": "dropped"
  }
 }

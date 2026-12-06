@@ -1,0 +1,99 @@
+{
+ "scenario": "metadata",
+ "dataset": "mixed",
+ "messages": {
+  "gribtoarrow": 52,
+  "eccodes": 52,
+  "xarray": 67
+ },
+ "gribtoarrow_vs_eccodes": {
+  "compared": 52,
+  "identical": 52,
+  "mismatches": 0,
+  "examples": []
+ },
+ "xarray": {
+  "keys_in_file": 52,
+  "matched_keys": 52,
+  "valid_time_equal_keys": 52,
+  "valid_time_mismatches": [],
+  "extra_in_cfgrib": [
+   [
+    2,
+    "233x169",
+    "t",
+    130,
+    "isobaricInhPa",
+    1000.0,
+    3
+   ],
+   [
+    2,
+    "233x169",
+    "t",
+    130,
+    "isobaricInhPa",
+    850.0,
+    3
+   ],
+   [
+    2,
+    "233x169",
+    "t",
+    130,
+    "isobaricInhPa",
+    700.0,
+    3
+   ],
+   [
+    2,
+    "233x169",
+    "t",
+    130,
+    "isobaricInhPa",
+    500.0,
+    3
+   ],
+   [
+    2,
+    "233x169",
+    "u",
+    131,
+    "isobaricInhPa",
+    1000.0,
+    3
+   ],
+   [
+    2,
+    "233x169",
+    "u",
+    131,
+    "isobaricInhPa",
+    850.0,
+    3
+   ],
+   [
+    2,
+    "233x169",
+    "u",
+    131,
+    "isobaricInhPa",
+    700.0,
+    3
+   ],
+   [
+    2,
+    "233x169",
+    "u",
+    131,
+    "isobaricInhPa",
+    500.0,
+    3
+   ]
+  ],
+  "extra_in_cfgrib_count": 15,
+  "relinked_level_representation": [],
+  "dropped_messages": 0,
+  "dropped": []
+ }
+}

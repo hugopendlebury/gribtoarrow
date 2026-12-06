@@ -3,6 +3,7 @@
  "dataset": "mixed",
  "n": 10,
  "tools": [
+  "gribtoarrow",
   "eccodes",
   "eccodes_reuse",
   "xarray"
@@ -10,9 +11,26 @@
  "counts": {
   "xarray_keys_relinked_level_representation": 0,
   "file_messages": 52,
+  "gribtoarrow_messages_expected_empty_ok": 26,
   "eccodes_messages_expected_empty_ok": 26,
   "eccodes_reuse_messages_expected_empty_ok": 26,
   "xarray_messages_expected_empty_ok": 26,
+  "non_regular_locations_outside_domain": 0,
+  "non_regular_locations_within_1m_of_domain_threshold": 0,
+  "gribtoarrow_rows_compared": 260,
+  "gribtoarrow_chosen_point_not_on_grid": 0,
+  "gribtoarrow_nearest_same_point": 260,
+  "gribtoarrow_nearest_tie": 0,
+  "gribtoarrow_nearest_wrong": 0,
+  "gribtoarrow_distance_compared": 260,
+  "gribtoarrow_distance_within_1e-6km": 260,
+  "gribtoarrow_distance_within_1e-3km": 260,
+  "gribtoarrow_distance_max_abs_diff_km_x1e9": 78,
+  "gribtoarrow_missing_mismatch": 0,
+  "gribtoarrow_values_compared": 260,
+  "gribtoarrow_values_bit_identical": 260,
+  "gribtoarrow_values_mismatch": 0,
+  "gribtoarrow_messages_compared": 26,
   "eccodes_rows_compared": 260,
   "eccodes_chosen_point_not_on_grid": 0,
   "eccodes_nearest_same_point": 260,
@@ -55,7 +73,13 @@
   "xarray_values_compared": 260,
   "xarray_values_bit_identical": 260,
   "xarray_values_mismatch": 0,
-  "xarray_messages_compared": 26
+  "xarray_messages_compared": 26,
+  "gribtoarrow_vs_eccodes_same_chosen_point": 260,
+  "gribtoarrow_vs_eccodes_different_chosen_point": 0,
+  "gribtoarrow_vs_eccodes_reuse_same_chosen_point": 260,
+  "gribtoarrow_vs_eccodes_reuse_different_chosen_point": 0,
+  "gribtoarrow_vs_xarray_same_chosen_point": 260,
+  "gribtoarrow_vs_xarray_different_chosen_point": 0
  },
  "examples": {
   "xarray_relinked": []

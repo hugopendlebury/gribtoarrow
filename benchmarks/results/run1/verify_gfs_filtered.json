@@ -1,0 +1,29 @@
+{
+ "scenario": "filtered",
+ "dataset": "gfs",
+ "counts": {
+  "xarray_keys_relinked_level_representation": 0,
+  "gribtoarrow_messages": 6,
+  "gta_vs_eccodes_metadata_columns_identical_messages": 6,
+  "gta_vs_eccodes_messages_same_order": 6,
+  "gta_vs_eccodes_coords_compared": 6229440,
+  "gta_vs_eccodes_coords_bit_equal": 6229440,
+  "gta_vs_eccodes_missing_ref": 0,
+  "gta_vs_eccodes_missing_mismatch": 0,
+  "gta_vs_eccodes_values_compared": 6229440,
+  "gta_vs_eccodes_values_bit_identical": 6229440,
+  "xarray_messages_same_order": 6,
+  "xarray_coords_compared": 6229440,
+  "xarray_coords_bit_equal": 6229440,
+  "xarray_missing_ref": 0,
+  "xarray_missing_mismatch": 0,
+  "xarray_values_compared": 6229440,
+  "xarray_values_bit_identical": 6229440,
+  "xarray_messages_matched": 6,
+  "xarray_extra_keys": 0
+ },
+ "examples": {
+  "xarray_relinked": []
+ },
+ "dropped_by_cfgrib": 0
+}
