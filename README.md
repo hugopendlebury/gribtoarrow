@@ -305,6 +305,12 @@ The locations runs scale less because the first message of each grid has to buil
 for GFS) before the others can reuse it. That part is sequential, the rest scales. `get_data` also got faster even without threads
 (HRRR 11.4 s to 1.6 s): the coordinates of a grid are computed once and shared by every message with that grid.
 
+Compared with the other tools at 1-8 workers (full decode of 50 M rows to Parquet, nearest points for 100,000 locations), when every worker writes
+its own part file `map` is 3.9-4.5x faster at 8 workers on decode and 1.7-4.5x on points, about 1.0-1.6x faster than an eccodes-python process pool
+doing the same, which in turn needs a serial merge to give one file (1.7-1.8x end to end). Writing everything through one Parquet writer caps every
+tool at about 1.0-1.5x, and xarray + cfgrib + dask threads are held back by cfgrib's eccodes lock (1.0-2.9x). See
+[benchmarks/RESULTS.md](benchmarks/RESULTS.md#parallel-decoding-1-8-workers).
+
 ## Benchmarks
 
 gribtoarrow was compared with eccodes-python (the official ECMWF bindings) and xarray + cfgrib on high resolution NOAA data:
