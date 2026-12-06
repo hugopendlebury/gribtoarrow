@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -362,7 +364,52 @@ namespace {
         return value;
     }
 
+    // A grid identity which can be used as a cache key without relying on corner keys which only exist for
+    // some grids. Prefers the md5 of the grid section (md5GridSection, md5Section3 for GRIB2, md5Section2 for
+    // GRIB1) and otherwise falls back to the grid defining keys which are present. Never throws.
+    string GribMessage::getGridIdentity() {
+        for (const char* key : {"md5GridSection", "md5Section3", "md5Section2"}) {
+            auto md5 = getStringParameterOrDefault(key, "");
+            if (!md5.empty()) {
+                return md5;
+            }
+        }
+        std::ostringstream oss;
+        oss.precision(17);
+        for (const char* key : {"gridType", "gridDefinitionTemplateNumber", "numberOfPoints", "Ni", "Nj", "Nx", "Ny",
+                                "N", "scanningMode", "shapeOfTheEarth", "earthIsOblate", "radius",
+                                "latitudeOfFirstGridPointInDegrees", "longitudeOfFirstGridPointInDegrees",
+                                "latitudeOfLastGridPointInDegrees", "longitudeOfLastGridPointInDegrees",
+                                "iDirectionIncrementInDegrees", "jDirectionIncrementInDegrees",
+                                "DxInMetres", "DyInMetres", "DiInMetres", "DjInMetres", "Dx", "Dy",
+                                "LaDInDegrees", "LoVInDegrees", "Latin1InDegrees", "Latin2InDegrees",
+                                "latitudeOfSouthernPoleInDegrees", "longitudeOfSouthernPoleInDegrees",
+                                "angleOfRotationInDegrees", "orientationOfTheGridInDegrees",
+                                "altitudeOfTheCameraFromTheEarthsCentreMeasuredInUnitsOfTheEarthsRadius",
+                                "xpInGridLengths", "ypInGridLengths", "dx", "dy", "projectionCentreFlag"}) {
+            // missing keys are written as "-" so the identity is still deterministic
+            auto numeric = getDoubleParameterOrDefault(key, std::nan(""));
+            if (!std::isnan(numeric)) {
+                oss << key << '=' << numeric << ';';
+                continue;
+            }
+            auto text = getStringParameterOrDefault(key, "");
+            oss << key << '=' << (text.empty() ? "-" : text) << ';';
+        }
+        return oss.str();
+    }
+
     std::unique_ptr<GridArea> GribMessage::getGridArea() {
+        const string gridType = getStringParameterOrDefault("gridType", "");
+        const string gridId = getGridIdentity();
+        if (gridType != "regular_ll" && gridType != "regular_gg") {
+            // The corner keys (and iScansNegatively etc.) don't exist or don't describe a lat / lon box for
+            // lambert, polar stereographic, mercator, rotated, reduced and space view grids.
+            return std::make_unique<GridArea>(0.0, 0.0, 0.0, 0.0, false, false,
+                                              getNumericParameterOrDefault("numberOfPoints", -1), false,
+                                              getNumericParameterOrDefault("editionNumber", 0), 0.0, 0.0,
+                                              gridType, gridId, false);
+        }
         //Note here we are using a standardised version of longitude (-180 to 180)
         auto lat1 = getLatitudeOfFirstPoint();
         auto rawLon1 = getLongitudeOfFirstPoint();
@@ -387,13 +434,72 @@ namespace {
         return std::make_unique<GridArea>(lat1, normaliseLongitude(rawLon1), lat2, normaliseLongitude(rawLon2),
                                           iDirection, jDirection, numPoints, isGlobal,
                                           getEditionNumber(), rawLon1, rawLon2,
-                                          getStringParameterOrDefault("gridType", ""));
+                                          gridType, gridId, true);
+    }
+
+    // How far (km) the nearest grid point may be for a location to count as inside a non bounding box grid.
+    // Rule: 0.75 * sqrt(Dx^2 + Dy^2) when the grid has a spacing in metres (lambert, polar stereographic,
+    // mercator: a point inside the domain is at most half a cell diagonal, 0.707 * that, from its nearest point).
+    // Otherwise 1.5 * the median nearest neighbour spacing of ~64 grid points spread over the message.
+    // Returns infinity (nothing is excluded) if no estimate can be made.
+    double GribMessage::getDomainToleranceKm() {
+        const char* pairs[][2] = {{"DxInMetres", "DyInMetres"}, {"DiInMetres", "DjInMetres"}, {"Dx", "Dy"}};
+        for (const auto& pair : pairs) {
+            const double dx = getDoubleParameterOrDefault(pair[0], std::nan(""));
+            const double dy = getDoubleParameterOrDefault(pair[1], std::nan(""));
+            if (std::isfinite(dx) && std::isfinite(dy) && dx > 0 && dy > 0) {
+                return 0.75 * std::sqrt(dx * dx + dy * dy) / 1000.0;
+            }
+        }
+
+        const long n = getNumericParameterOrDefault("numberOfPoints", 0);
+        if (n < 2) {
+            return std::numeric_limits<double>::infinity();
+        }
+        int err = 0;
+        std::unique_ptr<codes_iterator, int (*)(codes_iterator*)> it(codes_grib_iterator_new(h.get(), 0, &err),
+                                                                     codes_grib_iterator_delete);
+        std::unique_ptr<codes_nearest, int (*)(codes_nearest*)> nearest(codes_grib_nearest_new(h.get(), &err),
+                                                                        codes_grib_nearest_delete);
+        if (!it || !nearest) {
+            return std::numeric_limits<double>::infinity();
+        }
+        const long step = std::max(1L, n / 64);
+        std::vector<double> spacings;
+        double lat, lon, value;
+        long i = 0;
+        while (codes_grib_iterator_next(it.get(), &lat, &lon, &value) > 0) {
+            if (i++ % step != 0) {
+                continue;
+            }
+            double outLats[4], outLons[4], outValues[4], dist[4];
+            int outIndexes[4];
+            size_t len = 4;
+            if (codes_grib_nearest_find(nearest.get(), h.get(), lat, lon, 0, outLats, outLons, outValues, dist,
+                                        outIndexes, &len) != 0 || len < 2) {
+                continue;
+            }
+            std::sort(dist, dist + len);
+            // dist[0] is the grid point itself
+            if (dist[1] > 0) {
+                spacings.push_back(dist[1]);
+            }
+        }
+        if (spacings.empty()) {
+            return std::numeric_limits<double>::infinity();
+        }
+        std::nth_element(spacings.begin(), spacings.begin() + spacings.size() / 2, spacings.end());
+        return 1.5 * spacings[spacings.size() / 2];
     }
 
     GribLocationData* GribMessage::getLocationData(const GridArea& gridArea) {
 
         if (auto cached = _reader->getLocationDataFromCache(gridArea)) {
             return cached;
+        }
+
+        if (!gridArea.m_isBoundingBox) {
+            return getNonBoundingBoxLocationData(gridArea);
         }
 
         auto rows = std::make_shared<std::vector<int64_t>>(_reader->getLocationsInArea(gridArea));
@@ -437,6 +543,156 @@ namespace {
         cache_data->nearestLatitude = std::move(outlats);
         cache_data->nearestLongitude = std::move(outlons);
 
+        return _reader->addLocationDataToCache(gridArea, std::move(cache_data));
+    }
+
+    // Lookup for grids without a lat / lon bounding box (lambert, polar stereographic, mercator, rotated,
+    // reduced, space view...). eccodes always returns a nearest point, even for a location a long way outside
+    // the domain, so the location is inside the grid only if that point is within getDomainToleranceKm().
+    // With station filtering enabled the other locations are dropped. With it disabled they raise a
+    // GribException (as eccodes does for locations outside a regular_ll grid).
+    GribLocationData* GribMessage::getNonBoundingBoxLocationData(const GridArea& gridArea) {
+
+        const auto& allLats = _reader->locationLatitudes();
+        const auto& allLons = _reader->locationLongitudes();
+        const bool filtering = _reader->isFilteringEnabled();
+
+        std::vector<int64_t> candidates;
+        candidates.reserve(allLats.size());
+        for (size_t i = 0; i < allLats.size(); ++i) {
+            // null / out of range coordinates are never inside the grid (and could make eccodes fail)
+            const bool valid = std::isfinite(allLats[i]) && std::isfinite(allLons[i])
+                                && allLats[i] >= -90.0 && allLats[i] <= 90.0;
+            if (valid || !filtering) {
+                candidates.push_back(static_cast<int64_t>(i));
+            }
+        }
+
+        auto inlats = allocateVector<double>(candidates.size(), "lat");
+        auto inlons = allocateVector<double>(candidates.size(), "lon");
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            inlats[i] = allLats[candidates[i]];
+            inlons[i] = allLons[candidates[i]];
+        }
+        std::vector<double> outlats, outlons, outvalues, distances;
+        std::vector<int> indexes;
+
+        auto findNearest = [&]() {
+            const size_t n = inlats.size();
+            outlats = allocateVector<double>(n, "nearest latitudes");
+            outlons = allocateVector<double>(n, "nearest longitudes");
+            outvalues = allocateVector<double>(n, "nearest values");
+            distances = allocateVector<double>(n, "distances");
+            indexes = allocateVector<int>(n, "indexes");
+            if (n == 0) {
+                return 0;
+            }
+            return static_cast<int>(codes_grib_nearest_find_multiple(h.get(), 0, inlats.data(), inlons.data(), n,
+                                    outlats.data(), outlons.data(), outvalues.data(), distances.data(),
+                                    indexes.data()));
+        };
+
+        auto err = findNearest();
+        if (err == GRIB_OUT_OF_AREA) {
+            // Some grids (e.g. rotated lat / lon) report a location outside the grid as an error for the whole
+            // search. Find out which locations they are (a slow path, taken once per grid) and drop them.
+            int newErr = 0;
+            std::unique_ptr<codes_nearest, int (*)(codes_nearest*)> nearest(codes_grib_nearest_new(h.get(), &newErr),
+                                                                            codes_grib_nearest_delete);
+            if (!nearest) {
+                throw GribException("Unable to create a nearest search for the message");
+            }
+            std::vector<int64_t> keptCandidates;
+            std::vector<double> keptInLats, keptInLons, keptOutLats, keptOutLons, keptDistances, keptValues;
+            std::vector<int> keptIndexes;
+            newErr = 0;
+            for (size_t i = 0; i < inlats.size(); ++i) {
+                double la[4], lo[4], va[4], di[4];
+                int ix[4];
+                size_t len = 4;
+                newErr = codes_grib_nearest_find(nearest.get(), h.get(), inlats[i], inlons[i], 0, la, lo, va, di, ix, &len);
+                if (newErr == 0 && len == 0) {
+                    newErr = GRIB_OUT_OF_AREA;
+                }
+                if (newErr == GRIB_OUT_OF_AREA) {
+                    if (!filtering) {
+                        std::ostringstream oss;
+                        oss << "Location in row " << candidates[i] << " (lat " << inlats[i] << ", lon " << inlons[i]
+                            << ") is outside the grid of message id " << _message_id << " whilst processing file "
+                            << _reader->getFilePath();
+                        throw GribException(oss.str());
+                    }
+                    newErr = 0;
+                    continue;
+                }
+                if (newErr != 0) {
+                    break;
+                }
+                // the closest of the (up to 4) neighbours returned
+                size_t best = std::min_element(di, di + len) - di;
+                keptCandidates.push_back(candidates[i]);
+                keptInLats.push_back(inlats[i]);
+                keptInLons.push_back(inlons[i]);
+                keptOutLats.push_back(la[best]);
+                keptOutLons.push_back(lo[best]);
+                keptValues.push_back(va[best]);
+                keptDistances.push_back(di[best]);
+                keptIndexes.push_back(ix[best]);
+            }
+            if (newErr == 0) {
+                candidates = std::move(keptCandidates);
+                inlats = std::move(keptInLats);
+                inlons = std::move(keptInLons);
+                outlats = std::move(keptOutLats);
+                outlons = std::move(keptOutLons);
+                outvalues = std::move(keptValues);
+                distances = std::move(keptDistances);
+                indexes = std::move(keptIndexes);
+                err = 0;
+            } else {
+                err = newErr;
+            }
+        }
+        if (err != 0) {
+            std::ostringstream oss;
+            oss << "Error calling codes_grib_nearest_find_multiple got error code " << err
+                << " (" << codes_get_error_message(err) << ") whilst processing message id " << _message_id
+                << " whilst processing file " << _reader->getFilePath();
+            throw GribException(oss.str());
+        }
+        const long numberOfCandidates = static_cast<long>(candidates.size());
+
+        const double tolerance = getDomainToleranceKm();
+        auto rows = std::make_shared<std::vector<int64_t>>();
+        auto keptLats = std::make_shared<std::vector<double>>();
+        auto keptLons = std::make_shared<std::vector<double>>();
+        auto keptDistances = std::make_shared<std::vector<double>>();
+        std::vector<int> keptIndexes;
+        for (long i = 0; i < numberOfCandidates; ++i) {
+            if (!(distances[i] <= tolerance)) {
+                if (filtering) {
+                    continue;
+                }
+                std::ostringstream oss;
+                oss << "Location in row " << candidates[i] << " (lat " << inlats[i] << ", lon " << inlons[i]
+                    << ") is outside the grid of message id " << _message_id << ": the nearest grid point is "
+                    << distances[i] << " km away (limit " << tolerance << " km) whilst processing file "
+                    << _reader->getFilePath();
+                throw GribException(oss.str());
+            }
+            rows->push_back(candidates[i]);
+            keptLats->push_back(outlats[i]);
+            keptLons->push_back(outlons[i]);
+            keptDistances->push_back(distances[i]);
+            keptIndexes.push_back(indexes[i]);
+        }
+
+        auto cache_data = std::make_unique<GribLocationData>();
+        cache_data->rows = std::move(rows);
+        cache_data->indexes = std::move(keptIndexes);
+        cache_data->distance = std::move(keptDistances);
+        cache_data->nearestLatitude = std::move(keptLats);
+        cache_data->nearestLongitude = std::move(keptLons);
         return _reader->addLocationDataToCache(gridArea, std::move(cache_data));
     }
 

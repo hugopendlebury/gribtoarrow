@@ -100,6 +100,9 @@ class GribMessage
         double getDoubleParameter(std::string parameterName);
         std::unique_ptr<GridArea> getGridArea();
         GribLocationData* getLocationData(const GridArea& gridArea);
+        GribLocationData* getNonBoundingBoxLocationData(const GridArea& gridArea);
+        std::string getGridIdentity();
+        double getDomainToleranceKm();
         GribReader* _reader;
         std::unique_ptr<codes_handle, CodesHandleDeleter> h;
         long _message_id;
