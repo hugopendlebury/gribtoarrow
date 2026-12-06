@@ -7,11 +7,11 @@ class TestFilterMessageId:
         reader = GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003")
 
         dfs = [
-            pl.from_arrow(message.getData()).with_columns(
-                [pl.lit(message.getShortName()).alias("shortName")]
+            pl.from_arrow(message.get_data()).with_columns(
+                [pl.lit(message.get_short_name()).alias("shortName")]
             )
             for message in reader
-            if message.getGribMessageId() == 0
+            if message.get_grib_message_id() == 0
         ]
 
         df = pl.concat(dfs)

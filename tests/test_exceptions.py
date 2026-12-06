@@ -13,13 +13,13 @@ class TestExceptions:
         import gribtoarrow
 
         with pytest.raises(gribtoarrow.NoSuchLocationsFileException):
-            gribtoarrow.GribReader(str(resource) + "/norway.grb").withLocations(str(resource) + "/NOLOCATIONSFILE.csv")
+            gribtoarrow.GribReader(str(resource) + "/norway.grb").with_locations(str(resource) + "/NOLOCATIONSFILE.csv")
 
     def test_invalid_csv_filePath(self, resource):
         import gribtoarrow
 
         with pytest.raises(gribtoarrow.InvalidCSVException):
-            gribtoarrow.GribReader(str(resource) + "/norway.grb").withLocations(str(resource) + "/badfile.csv")
+            gribtoarrow.GribReader(str(resource) + "/norway.grb").with_locations(str(resource) + "/badfile.csv")
 
     def test_incorrect_conversion_cols(self, resource):
         import gribtoarrow
@@ -37,7 +37,7 @@ class TestExceptions:
         with pytest.raises(gribtoarrow.InvalidSchemaException):
             (
                 gribtoarrow.GribReader(f"{resource}{os.sep}gep01.t00z.pgrb2a.0p50.f003")
-                    .withConversions(conversions)
+                    .with_conversions(conversions)
             )
 
     def test_arrow_table_wrong_ctypes(self, resource):
@@ -58,7 +58,7 @@ class TestExceptions:
         with pytest.raises(gribtoarrow.InvalidSchemaException):
             (
                 gribtoarrow.GribReader(f"{resource}{os.sep}gep01.t00z.pgrb2a.0p50.f003")
-                    .withConversions(conversions)
+                    .with_conversions(conversions)
             )
 
 
@@ -77,7 +77,7 @@ class TestExceptions:
         with pytest.raises(gribtoarrow.InvalidSchemaException):
             (
                 gribtoarrow.GribReader(f"{resource}{os.sep}gep01.t00z.pgrb2a.0p50.f003")
-                    .withConversions(str(resource) + csv_file)
+                    .with_conversions(str(resource) + csv_file)
             )
 
  

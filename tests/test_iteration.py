@@ -16,7 +16,7 @@ class TestIteration:
     def test_iterate_repeatable(self, resource):
         from gribtoarrow import GribReader
 
-        reader = GribReader(str(resource) + "/meps_weatherapi_sorlandet.grb").withRepeatableIterator(True)
+        reader = GribReader(str(resource) + "/meps_weatherapi_sorlandet.grb").with_repeatable_iterator(True)
         
         cnt = self.get_iterator_count(reader)
         assert cnt == 268

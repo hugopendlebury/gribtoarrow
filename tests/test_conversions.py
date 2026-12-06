@@ -8,8 +8,8 @@ class TestConversions:
         # parameter 167 is 2t (temperature at 2 metres above ground level) its units are in K we cant to convert to DegreesCelcius
         payloads = []
         for message in reader:
-            if message.getParameterId() == 167:
-                payloads.append(pl.from_arrow(message.getDataWithLocations()))
+            if message.get_parameter_id() == 167:
+                payloads.append(pl.from_arrow(message.get_data_with_locations()))
 
         df = pl.concat(payloads)
         return df
@@ -18,8 +18,8 @@ class TestConversions:
         # parameter 228164 is tcc (total cloud cover) this is given as a percentage
         payloads = []
         for message in reader:
-            if message.getParameterId() == 228164:
-                payloads.append(pl.from_arrow(message.getDataWithLocations()))
+            if message.get_parameter_id() == 228164:
+                payloads.append(pl.from_arrow(message.get_data_with_locations()))
 
         df = pl.concat(payloads)
         return df
@@ -79,8 +79,8 @@ class TestConversions:
         with pytest.raises(InvalidSchemaException):
             (
                 GribReader(f"{resource}{os.sep}gep01.t00z.pgrb2a.0p50.f003")
-                .withLocations(locations)
-                .withConversions(conversions)
+                .with_locations(locations)
+                .with_conversions(conversions)
             )
 
 
@@ -94,7 +94,7 @@ class TestConversions:
         with pytest.raises(InvalidSchemaException):
             (
                 GribReader(f"{resource}{os.sep}gep01.t00z.pgrb2a.0p50.f003")
-                .withConversions(conversions)
+                .with_conversions(conversions)
             )
 
     def test_addition(self, resource):
@@ -113,7 +113,7 @@ class TestConversions:
 
         raw_results_reader = GribReader(
             str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         raw_df = self.get_2t_df(raw_results_reader)
 
@@ -125,8 +125,8 @@ class TestConversions:
 
         reader = (
             GribReader(f"{resource}{os.sep}gep01.t00z.pgrb2a.0p50.f003")
-            .withLocations(locations)
-            .withConversions(conversions)
+            .with_locations(locations)
+            .with_conversions(conversions)
         )
 
         converted_df = self.get_2t_df(reader)
@@ -149,7 +149,7 @@ class TestConversions:
 
         raw_results_reader = GribReader(
             str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         raw_df = self.get_2t_df(raw_results_reader)
 
@@ -159,8 +159,8 @@ class TestConversions:
 
         reader = (
             GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003")
-            .withLocations(locations)
-            .withConversions(conversions)
+            .with_locations(locations)
+            .with_conversions(conversions)
         )
 
         converted_df = self.get_2t_df(reader)
@@ -182,7 +182,7 @@ class TestConversions:
 
         raw_results_reader = GribReader(
             str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         raw_df = self.get_tcc_df(raw_results_reader)
 
@@ -197,8 +197,8 @@ class TestConversions:
 
         reader = (
             GribReader(f"{resource}{os.sep}gep01.t00z.pgrb2a.0p50.f003")
-            .withLocations(locations)
-            .withConversions(conversions)
+            .with_locations(locations)
+            .with_conversions(conversions)
         )
 
         converted_df = self.get_tcc_df(reader)
@@ -220,7 +220,7 @@ class TestConversions:
 
         raw_results_reader = GribReader(
             str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         raw_df = self.get_tcc_df(raw_results_reader)
 
@@ -235,8 +235,8 @@ class TestConversions:
 
         reader = (
             GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003")
-            .withLocations(locations)
-            .withConversions(conversions)
+            .with_locations(locations)
+            .with_conversions(conversions)
         )
 
         converted_df = self.get_tcc_df(reader)
@@ -258,7 +258,7 @@ class TestConversions:
 
         raw_results_reader = GribReader(
             str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         raw_df = self.get_tcc_df(raw_results_reader)
 
@@ -279,8 +279,8 @@ class TestConversions:
 
         reader = (
             GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003")
-            .withLocations(locations)
-            .withConversions(str(resource) + "/test_conversions.csv")
+            .with_locations(locations)
+            .with_conversions(str(resource) + "/test_conversions.csv")
         )
 
         converted_df = self.get_tcc_df(reader)
@@ -296,7 +296,7 @@ class TestConversions:
 
         raw_results_reader = GribReader(
             str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         raw_df = self.get_2t_df(raw_results_reader)
 
@@ -312,8 +312,8 @@ class TestConversions:
 
         reader = (
             GribReader(f"{resource}{os.sep}gep01.t00z.pgrb2a.0p50.f003")
-            .withLocations(locations)
-            .withConversions(conversions)
+            .with_locations(locations)
+            .with_conversions(conversions)
         )
 
         converted_df = self.get_2t_df(reader)

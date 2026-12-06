@@ -15,20 +15,20 @@ class TestLifetimes:
         reader = GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003")
         msgs = list(reader)
         assert len(msgs) == 85
-        assert [m.getGribMessageId() for m in msgs] == list(range(85))
+        assert [m.get_grib_message_id() for m in msgs] == list(range(85))
 
         # Every message must still be valid once iteration has finished
         for m in msgs:
-            assert m.getParameterId() >= 0
-            assert m.getData().num_rows == 259920
+            assert m.get_parameter_id() >= 0
+            assert m.get_data().num_rows == 259920
 
     def test_messages_keep_reader_alive(self, resource):
         from gribtoarrow import GribReader
 
         msgs = list(GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"))
         gc.collect()
-        assert msgs[-1].getShortName()
-        assert msgs[0].getGribMessageId() == 0
+        assert msgs[-1].get_short_name()
+        assert msgs[0].get_grib_message_id() == 0
 
     def test_break_then_new_reader(self, resource):
         from gribtoarrow import GribReader
@@ -36,7 +36,7 @@ class TestLifetimes:
         path = str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
         reader = GribReader(path)
         for message in reader:
-            assert message.getGribMessageId() == 0
+            assert message.get_grib_message_id() == 0
             break
 
         # A fresh reader is unaffected by the abandoned one
@@ -47,7 +47,7 @@ class TestLifetimes:
     def test_chained_reader_stays_alive(self, resource):
         from gribtoarrow import GribReader
 
-        reader = GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003").withEnabledStationFiltering(False)
+        reader = GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003").with_enabled_station_filtering(False)
         gc.collect()
         assert sum(1 for _ in reader) == 85
 
@@ -57,15 +57,15 @@ class TestLifetimes:
         reader = gribtoarrow.GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003")
         message = next(iter(reader))
         with pytest.raises(gribtoarrow.GribException, match="withLocations"):
-            message.getDataWithLocations()
+            message.get_data_with_locations()
 
     def test_chrono_date_is_utc_regardless_of_tz(self, resource):
         from gribtoarrow import GribReader
 
         message = next(iter(GribReader(str(resource) + "/ecmwfaifs6h.grib")))
         # date / time keys are 20240317 / 1800 and the step is 6 hours
-        assert message.getChronoDate() == datetime.datetime(2024, 3, 17, 18, 0)
-        assert message.getObsDate() == datetime.datetime(2024, 3, 18, 0, 0)
+        assert message.get_chrono_date() == datetime.datetime(2024, 3, 17, 18, 0)
+        assert message.get_obs_date() == datetime.datetime(2024, 3, 18, 0, 0)
 
     @pytest.mark.skipif(not hasattr(os, "environ") or sys.platform == "win32", reason="needs time.tzset")
     @pytest.mark.parametrize("tz", ["UTC", "America/New_York", "Asia/Kolkata"])
@@ -77,7 +77,7 @@ class TestLifetimes:
             time.tzset()
             from gribtoarrow import GribReader
             m = next(iter(GribReader({str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"!r})))
-            print(m.getChronoDate().isoformat(), m.getObsDate().isoformat())
+            print(m.get_chrono_date().isoformat(), m.get_obs_date().isoformat())
             """
         )
         env = dict(os.environ)

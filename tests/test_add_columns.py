@@ -17,12 +17,12 @@ class TestColumns():
 
         data = []
         for message in reader:
-            df = pl.from_arrow(message.getData()).with_columns(
+            df = pl.from_arrow(message.get_data()).with_columns(
                 [
-                    pl.lit(message.getStep()).alias("step"),
-                    pl.lit(message.getParameterId()).alias("parameterID"),
-                    pl.lit(message.getModelNumber()).alias("perturbationNumber"),
-                    pl.lit(message.getGribMessageId()).alias("messageId"),
+                    pl.lit(message.get_step()).alias("step"),
+                    pl.lit(message.get_parameter_id()).alias("parameterID"),
+                    pl.lit(message.get_model_number()).alias("perturbationNumber"),
+                    pl.lit(message.get_grib_message_id()).alias("messageId"),
                 ]
             )
             data.append(df)
@@ -41,7 +41,7 @@ class TestColumns():
 
     def test_auto_columns(self, resource):
         """The columns parameterId, modelNo, forecast_date, datetime are added to the results 
-        when getDataWithLocations is called. Ensure that these automatically added fields are the same
+        when get_data_with_locations is called. Ensure that these automatically added fields are the same
         as the values obtained when calling the function directly on the message
         """
 
@@ -51,14 +51,14 @@ class TestColumns():
             {"lat": [51.5054, 53.4808], "lon": [-0.027176, 2.2426]}
         ).to_arrow()
 
-        reader = GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003").withLocations(locations)
+        reader = GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003").with_locations(locations)
         data = []
         for message in reader:
-            df = pl.from_arrow(message.getDataWithLocations()).with_columns(
-                    parameterIdMsg = pl.lit(message.getParameterId()),
-                    modelNoMsg = pl.lit(message.getModelNumber()),
-                    forecast_dateMsg = pl.lit(message.getChronoDate()),
-                    datetimeMsg = pl.lit(message.getObsDate()),    
+            df = pl.from_arrow(message.get_data_with_locations()).with_columns(
+                    parameterIdMsg = pl.lit(message.get_parameter_id()),
+                    modelNoMsg = pl.lit(message.get_model_number()),
+                    forecast_dateMsg = pl.lit(message.get_chrono_date()),
+                    datetimeMsg = pl.lit(message.get_obs_date()),    
             ).filter(
                         (pl.col("parameterId") != pl.col("parameterIdMsg")) |
                         (pl.col("modelNo") != pl.col("modelNoMsg")) |

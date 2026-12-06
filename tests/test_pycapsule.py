@@ -16,7 +16,7 @@ class TestPyCapsule:
         assert table.column_names == ["Latitudes", "Longitudes", "Values"]
         assert all(t == pa.float64() for t in table.schema.types)
         assert table.num_rows == 259920
-        assert table.equals(message.getData())
+        assert table.equals(message.get_data())
 
     def test_polars_from_arrow_message(self, resource):
         from gribtoarrow import GribReader
@@ -26,13 +26,13 @@ class TestPyCapsule:
         series = pl.from_arrow(message)
         assert isinstance(series, pl.Series)
         assert series.len() == 259920
-        assert series.struct.unnest().equals(pl.from_arrow(message.getData()))
+        assert series.struct.unnest().equals(pl.from_arrow(message.get_data()))
 
         # pl.DataFrame(...) accepts the stream directly and gives the table
         df = pl.DataFrame(message)
         assert df.columns == ["Latitudes", "Longitudes", "Values"]
         assert df.height == 259920
-        assert df.equals(pl.from_arrow(message.getData()))
+        assert df.equals(pl.from_arrow(message.get_data()))
 
     def test_stream_can_be_consumed_repeatedly(self, resource):
         from gribtoarrow import GribReader
@@ -62,8 +62,8 @@ class TestPyCapsule:
             {"lat": [51.5054, 53.4808], "lon": [-0.027176, 2.2426], "name": ["Canary Wharf", "Manchester"]}
         )
 
-        reader = GribReader(str(resource) + GEP).withLocations(locations)
-        tables = [message.getDataWithLocations() for message in reader]
+        reader = GribReader(str(resource) + GEP).with_locations(locations)
+        tables = [message.get_data_with_locations() for message in reader]
         df = pl.concat(pl.from_arrow(t) for t in tables)
 
         assert len(df) == 170
@@ -76,8 +76,8 @@ class TestPyCapsule:
         data = {"lat": [51.5054, 53.4808], "lon": [-0.027176, 2.2426]}
 
         def run(locations):
-            reader = GribReader(str(resource) + GEP).withLocations(locations)
-            return pa.concat_tables(m.getDataWithLocations() for m in reader)
+            reader = GribReader(str(resource) + GEP).with_locations(locations)
+            return pa.concat_tables(m.get_data_with_locations() for m in reader)
 
         assert run(pl.DataFrame(data)).equals(run(pa.table(data)))
 
@@ -100,13 +100,13 @@ class TestPyCapsule:
 
         def values(reader):
             return {
-                m.getParameterId(): m.getDataWithLocations()["value"].to_pylist()
+                m.get_parameter_id(): m.get_data_with_locations()["value"].to_pylist()
                 for m in reader
-                if m.getParameterId() == 167
+                if m.get_parameter_id() == 167
             }
 
-        plain = values(GribReader(str(resource) + GEP).withLocations(locations))
-        converted = values(GribReader(str(resource) + GEP).withLocations(locations).withConversions(conversions))
+        plain = values(GribReader(str(resource) + GEP).with_locations(locations))
+        converted = values(GribReader(str(resource) + GEP).with_locations(locations).with_conversions(conversions))
 
         assert plain and converted
         assert converted[167][0] == plain[167][0] - 273.15

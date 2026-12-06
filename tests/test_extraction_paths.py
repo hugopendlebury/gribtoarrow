@@ -27,7 +27,7 @@ def restore_modes():
 
 
 def _random_locations(path, n=5000, seed=7):
-    first = next(iter(GribReader(str(path)))).getData()
+    first = next(iter(GribReader(str(path)))).get_data()
     lat = pc.min_max(first["Latitudes"]).as_py()
     lon = pc.min_max(first["Longitudes"]).as_py()
     rng = random.Random(seed)
@@ -40,8 +40,8 @@ def _random_locations(path, n=5000, seed=7):
 def _run(path, locations, mode, repack=True):
     _core._setValueExtractionMode(mode)
     _core._setNearestRepack(repack)
-    reader = GribReader(str(path)).withLocations(locations)
-    return [m.getDataWithLocations() for m in reader]
+    reader = GribReader(str(path)).with_locations(locations)
+    return [m.get_data_with_locations() for m in reader]
 
 
 def _assert_identical(a, b):
@@ -73,13 +73,13 @@ def test_elements_and_full_decode_are_identical(resource, name, packing):
     _assert_identical(elements, full)
     _assert_identical(auto, full)
     if packing:
-        assert next(iter(GribReader(str(path)))).getStringParameterOrDefault("packingType") == packing
+        assert next(iter(GribReader(str(path)))).get_string_parameter_or_default("packingType") == packing
 
 
 def test_missing_values_give_nulls_on_both_paths(resource):
     path = resource / "missing_values.grib"
     messages = list(GribReader(str(path)))
-    assert [m.getNumericParameterOrDefault("bitmapPresent") for m in messages] == [1, 1]
+    assert [m.get_numeric_parameter_or_default("bitmapPresent") for m in messages] == [1, 1]
     locations = _random_locations(path)
     elements = _run(path, locations, ELEMENTS)
     full = _run(path, locations, FULL)

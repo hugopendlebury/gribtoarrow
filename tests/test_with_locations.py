@@ -17,10 +17,10 @@ class TestLocations:
 
         reader = GribReader(
             str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         df = pl.concat(
-            pl.from_arrow(message.getDataWithLocations()) for message in reader
+            pl.from_arrow(message.get_data_with_locations()) for message in reader
         )
 
         assert 'parameterId' in df.columns
@@ -41,8 +41,8 @@ class TestLocations:
         from gribtoarrow import GribReader
 
         raw_reader = GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003")
-        # Call getData on reader class without setting any location based data
-        df = pl.concat(pl.from_arrow(message.getData()) for message in raw_reader)
+        # Call get_data on reader class without setting any location based data
+        df = pl.concat(pl.from_arrow(message.get_data()) for message in raw_reader)
 
         # With 85 messages and 259920 points per message size should be 22093200
         assert len(df) == 22093200
@@ -51,10 +51,10 @@ class TestLocations:
 
         reader = GribReader(
             str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         df = pl.concat(
-            pl.from_arrow(message.getDataWithLocations()) for message in reader
+            pl.from_arrow(message.get_data_with_locations()) for message in reader
         )
 
         # The underlying Grib has 85 messages so we expect 170 rows
@@ -76,10 +76,10 @@ class TestLocations:
 
         reader = GribReader(
             str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         df : pl.DataFrame = pl.concat(
-            pl.from_arrow(message.getDataWithLocations()) for message in reader
+            pl.from_arrow(message.get_data_with_locations()) for message in reader
         )
 
         # The underlying Grib has 85 messages so we expect 170 rows
@@ -106,7 +106,7 @@ class TestLocations:
 
         Returns {location row: (value, lat, lon, distance_km)}.
         """
-        ref = pl.from_arrow(message.getData()).select(
+        ref = pl.from_arrow(message.get_data()).select(
             pl.col("Latitudes").alias("glat"),
             self._norm_lon(pl.col("Longitudes")).alias("glon"),
             pl.col("Values").alias("gval"),
@@ -136,7 +136,7 @@ class TestLocations:
     def _check_against_reference(self, message, locations, expected_keys, max_km=20):
         ref = self._reference(message, locations)
         assert set(ref) == set(expected_keys), (message.getMessageId() if hasattr(message, "getMessageId") else "", ref.keys())
-        table = message.getDataWithLocations()
+        table = message.get_data_with_locations()
         df = pl.from_arrow(table)
         assert sorted(df["surrogate_key"].to_list()) == sorted(expected_keys)
         missing = message.getMissingValue() if hasattr(message, "getMissingValue") else None
@@ -167,19 +167,19 @@ class TestLocations:
         path = str(resource) + "/multi_version_multi_grids.grib"
 
         count = 0
-        for message in GribReader(path).withLocations(locations):
-            europe = self._norm_lon(message.getLongitudeOfFirstPoint()) < -20 + 0 and False
-            lat_first = message.getLatitudeOfFirstPoint()
+        for message in GribReader(path).with_locations(locations):
+            europe = self._norm_lon(message.get_longitude_of_first_point()) < -20 + 0 and False
+            lat_first = message.get_latitude_of_first_point()
             expected = [0, 1] if lat_first > 60 else [2, 3]
             self._check_against_reference(message, locations, expected)
             count += 1
         assert count == 12
 
         # Without filtering, out-of-grid points are an eccodes error, not garbage values.
-        reader = GribReader(path).withLocations(locations).withEnabledStationFiltering(False)
+        reader = GribReader(path).with_locations(locations).with_enabled_station_filtering(False)
         with pytest.raises(GribException):
             for message in reader:
-                message.getDataWithLocations()
+                message.get_data_with_locations()
 
     def test_filtering_on_and_off_agree_for_in_grid_points(self, resource):
         from gribtoarrow import GribReader
@@ -190,12 +190,12 @@ class TestLocations:
         path = str(resource) + "/multi_version_multi_grids.grib"
 
         def run(filtering):
-            reader = GribReader(path).withLocations(locations).withEnabledStationFiltering(filtering)
+            reader = GribReader(path).with_locations(locations).with_enabled_station_filtering(filtering)
             frames = []
             for message in reader:
-                if message.getLatitudeOfFirstPoint() < 60:
+                if message.get_latitude_of_first_point() < 60:
                     continue  # US grid: would raise with filtering disabled
-                frames.append(pl.from_arrow(message.getDataWithLocations()))
+                frames.append(pl.from_arrow(message.get_data_with_locations()))
             return pl.concat(frames)
 
         on, off = run(True), run(False)
@@ -212,7 +212,7 @@ class TestLocations:
         lats = [51.5054, 40.0, -33.9, 10.0, 10.0, 10.0]
         lons = [-0.027176, -95.34, 151.2, 179.9, -179.9, -0.1]
         locations = pl.DataFrame({"lat": lats, "lon": lons}).to_arrow()
-        reader = GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003").withLocations(locations)
+        reader = GribReader(str(resource) + "/gep01.t00z.pgrb2a.0p50.f003").with_locations(locations)
         n = 0
         for message in reader:
             self._check_against_reference(message, locations, list(range(len(lats))), max_km=40)

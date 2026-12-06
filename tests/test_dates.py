@@ -15,10 +15,10 @@ class TestLocations:
 
         reader = GribReader(
             str(resource) + "/gep01.t00z.pgrb2a.0p50.f003"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         df = pl.concat(
-            pl.from_arrow(message.getDataWithLocations()) for message in reader
+            pl.from_arrow(message.get_data_with_locations()) for message in reader
         )
 
         date_hours = df.select(pl.col("datetime").dt.hour().unique())['datetime'].to_list()
@@ -34,10 +34,10 @@ class TestLocations:
 
         reader = GribReader(
             str(resource) + "/ecmwfaifs6h.grib"
-        ).withLocations(locations)
+        ).with_locations(locations)
 
         df = pl.concat(
-            pl.from_arrow(message.getDataWithLocations()) for message in reader
+            pl.from_arrow(message.get_data_with_locations()) for message in reader
         )
 
         date_hours = df.select(pl.col("datetime").dt.hour().unique())['datetime'].to_list()

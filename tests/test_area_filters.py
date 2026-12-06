@@ -9,10 +9,10 @@ class TestLocations:
             {"lat": [51.5054, 53.4808, 58.1599], "lon": [-0.027176, 2.2426, 8.0182]}
         ).to_arrow()
 
-        reader = GribReader(str(resource) + "/meps_weatherapi_sorlandet.grb").withLocations(locations)
+        reader = GribReader(str(resource) + "/meps_weatherapi_sorlandet.grb").with_locations(locations)
 
         df = pl.concat(
-            pl.from_arrow(message.getDataWithLocations()) for message in reader
+            pl.from_arrow(message.get_data_with_locations()) for message in reader
         )
 
         # The underlying Grib has 268  messages so we expect 268 rows for  kristiansand
@@ -29,10 +29,10 @@ class TestLocations:
             {"location_id": [1,2], "lat": [58.1599, 60.3913], "lon": [8.0182, 5.3221]}
         ).to_arrow()
 
-        reader = GribReader(str(resource) + "/norway.grb").withLocations(locations)
+        reader = GribReader(str(resource) + "/norway.grb").with_locations(locations)
 
         df = pl.concat(
-            pl.from_arrow(message.getDataWithLocations()) for message in reader
+            pl.from_arrow(message.get_data_with_locations()) for message in reader
         )
 
         # The underlying Grib has 510 messages so we expect 268 rows for  kristiansand
@@ -53,10 +53,10 @@ class TestLocations:
 
         locations.write_csv(str(resource) + '/test_locations.csv')
 
-        reader = GribReader(str(resource) + "/norway.grb").withLocations(str(resource) + '/test_locations.csv')
+        reader = GribReader(str(resource) + "/norway.grb").with_locations(str(resource) + '/test_locations.csv')
 
         df = pl.concat(
-            pl.from_arrow(message.getDataWithLocations()) for message in reader
+            pl.from_arrow(message.get_data_with_locations()) for message in reader
         )
 
         # The underlying Grib has 510 messages so we expect 268 rows for  kristiansand

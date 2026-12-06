@@ -1,4 +1,4 @@
-"""getDataWithLocations on grids which are not regular_ll (lambert, polar stereographic, rotated, reduced...).
+"""get_data_with_locations on grids which are not regular_ll (lambert, polar stereographic, rotated, reduced...).
 
 Test files (see the generating notes in each test):
  - lambert_small.grib2: three 60x50 lambert messages (50 km spacing over the central US). The first two share a
@@ -40,7 +40,7 @@ def _norm_lon(lon):
 
 def _brute_force(message, lat, lon):
     """(value, nearest lat, nearest lon (-180..180), distance km) of the nearest grid point (haversine)."""
-    ref = pl.from_arrow(message.getData()).select(
+    ref = pl.from_arrow(message.get_data()).select(
         pl.col("Latitudes").alias("glat"),
         _norm_lon(pl.col("Longitudes")).alias("glon"),
         pl.col("Values").alias("gval"),
@@ -73,10 +73,10 @@ class TestLambert:
 
     def test_in_domain_only_with_filtering(self, resource):
         places = {**INSIDE, **OUTSIDE}
-        reader = GribReader(str(resource / self.path)).withLocations(_locations(places))
+        reader = GribReader(str(resource / self.path)).with_locations(_locations(places))
         count = 0
         for message in reader:
-            df = pl.from_arrow(message.getDataWithLocations())
+            df = pl.from_arrow(message.get_data_with_locations())
             # Mexico City is ~2000 km south of the domain's southern edge, so every OUTSIDE place is dropped
             _check_rows(message, df, places, list(INSIDE))
             count += 1
@@ -85,17 +85,17 @@ class TestLambert:
     def test_values_follow_the_nearest_index(self, resource):
         # Values are index * 1 and 2 on the same grid, so the second message's values are double the first's
         places = dict(INSIDE)
-        reader = GribReader(str(resource / self.path)).withLocations(_locations(places))
-        frames = [pl.from_arrow(m.getDataWithLocations()).sort("name") for m in reader]
+        reader = GribReader(str(resource / self.path)).with_locations(_locations(places))
+        frames = [pl.from_arrow(m.get_data_with_locations()).sort("name") for m in reader]
         v1, v2 = (f["value"].to_list() for f in frames[:2])
         assert all(math.isclose(b, 2 * a, abs_tol=1e-3) for a, b in zip(v1, v2))
 
     def test_filtering_disabled_in_domain_matches_filtering_enabled(self, resource):
         places = dict(INSIDE)
         locations = _locations(places)
-        on = [pl.from_arrow(m.getDataWithLocations()) for m in GribReader(str(resource / self.path)).withLocations(locations)]
-        off_reader = GribReader(str(resource / self.path)).withLocations(locations).withEnabledStationFiltering(False)
-        off = [pl.from_arrow(m.getDataWithLocations()) for m in off_reader]
+        on = [pl.from_arrow(m.get_data_with_locations()) for m in GribReader(str(resource / self.path)).with_locations(locations)]
+        off_reader = GribReader(str(resource / self.path)).with_locations(locations).with_enabled_station_filtering(False)
+        off = [pl.from_arrow(m.get_data_with_locations()) for m in off_reader]
         assert len(on) == len(off) == 3
         for a, b in zip(on, off):
             assert a.equals(b)
@@ -103,28 +103,28 @@ class TestLambert:
     def test_filtering_disabled_out_of_domain_raises(self, resource):
         # eccodes returns the nearest point however far away it is, which would be garbage here
         places = {**INSIDE, "London": OUTSIDE["London"]}
-        reader = GribReader(str(resource / self.path)).withLocations(_locations(places)).withEnabledStationFiltering(False)
+        reader = GribReader(str(resource / self.path)).with_locations(_locations(places)).with_enabled_station_filtering(False)
         with pytest.raises(GribException, match="outside the grid"):
             for message in reader:
-                message.getDataWithLocations()
+                message.get_data_with_locations()
 
     def test_all_locations_outside(self, resource):
-        reader = GribReader(str(resource / self.path)).withLocations(_locations(OUTSIDE))
+        reader = GribReader(str(resource / self.path)).with_locations(_locations(OUTSIDE))
         for message in reader:
-            assert message.getDataWithLocations().num_rows == 0
+            assert message.get_data_with_locations().num_rows == 0
 
     def test_invalid_coordinates_are_dropped(self, resource):
         table = pl.DataFrame({"lat": [39.0, None, 120.0, float("nan")], "lon": [-98.0, -98.0, -98.0, -98.0]}).to_arrow()
-        reader = GribReader(str(resource / self.path)).withLocations(table)
+        reader = GribReader(str(resource / self.path)).with_locations(table)
         for message in reader:
-            df = pl.from_arrow(message.getDataWithLocations())
+            df = pl.from_arrow(message.get_data_with_locations())
             assert df["surrogate_key"].to_list() == [0]
 
     def test_cache_is_reused_across_messages_of_a_grid(self, resource):
-        reader = GribReader(str(resource / self.path)).withLocations(_locations(INSIDE))
+        reader = GribReader(str(resource / self.path)).with_locations(_locations(INSIDE))
         keys = []
         for message in reader:
-            message.getDataWithLocations()
+            message.get_data_with_locations()
             keys.append(len(reader._passthrough))
         # messages 1 and 2 share a grid, message 3 only differs by Latin1 / Latin2 (corners, size and spacing are
         # all the same) so it must not re-use the first grid's cache entry
@@ -135,15 +135,15 @@ class TestLambert:
         n = 2000
         table = pl.DataFrame({"lat": [rng.uniform(25, 45) for _ in range(n)],
                               "lon": [rng.uniform(-120, -95) for _ in range(n)]}).to_arrow()
-        reader = GribReader(str(resource / self.path)).withLocations(table)
+        reader = GribReader(str(resource / self.path)).with_locations(table)
         messages = iter(reader)
         first = next(messages)
         t0 = time.perf_counter()
-        a = first.getDataWithLocations()
+        a = first.get_data_with_locations()
         t_first = time.perf_counter() - t0
         second = next(messages)
         t0 = time.perf_counter()
-        b = second.getDataWithLocations()
+        b = second.get_data_with_locations()
         t_second = time.perf_counter() - t0
         assert a.num_rows == b.num_rows > 0
         assert a["surrogate_key"].equals(b["surrogate_key"])
@@ -163,13 +163,13 @@ class TestMixedFile:
             "Canary Wharf": (51.5054, -0.027176),
             "Manchester": (53.4808, -2.2426),
         }
-        reader = GribReader(path).withLocations(_locations(places))
+        reader = GribReader(path).with_locations(_locations(places))
         seen = []
         for message in reader:
-            df = pl.from_arrow(message.getDataWithLocations())
+            df = pl.from_arrow(message.get_data_with_locations())
             names = df["name"].to_list()
-            lat_first = message.getLatitudeOfFirstPoint()
-            if message.getGridDefinitionTemplateNumber() == 30:  # lambert
+            lat_first = message.get_latitude_of_first_point()
+            if message.get_grid_definition_template_number() == 30:  # lambert
                 expected = ["Kansas", "Houston", "San Francisco"]
                 seen.append("lambert")
             elif lat_first > 60:
@@ -201,7 +201,7 @@ class TestOtherGridTypes:
     def _grid_points(path, index):
         for i, message in enumerate(GribReader(path)):
             if i == index:
-                return pl.from_arrow(message.getData())
+                return pl.from_arrow(message.get_data())
 
     @pytest.mark.parametrize("index,grid_type", [(0, "polar_stereographic"), (1, "reduced_gg"), (2, "rotated_ll")])
     def test_grid_points_are_inside_and_far_points_are_not(self, resource, index, grid_type):
@@ -213,13 +213,13 @@ class TestOtherGridTypes:
                   for i, (la, lo) in enumerate(zip(picks["Latitudes"], picks["Longitudes"]))}
         locations = _locations(places)
         message = None
-        for i, message in enumerate(GribReader(path).withLocations(locations)):
+        for i, message in enumerate(GribReader(path).with_locations(locations)):
             if i != index:
                 continue
             # (the reference is taken first: for a rotated grid eccodes changes the coordinates it reports for
             # a message once a nearest search has been done on its handle)
             expected = {name: _brute_force(message, *places[name]) for name in places}
-            df = pl.from_arrow(message.getDataWithLocations())
+            df = pl.from_arrow(message.get_data_with_locations())
             if grid_type == "rotated_ll":
                 # eccodes reports a few grid points on the edge of a rotated grid as "out of the grid area"
                 assert set(df["name"].to_list()) <= set(places)
@@ -243,16 +243,16 @@ class TestOtherGridTypes:
             lat0, lon0 = grid["Latitudes"][grid.height // 2 + 3], grid["Longitudes"][grid.height // 2 + 3]
             far = {"antipode": (-lat0, _norm_lon(lon0 + 180.0))}
             places = {"near": (lat0, _norm_lon(lon0)), **far}
-            for i, message in enumerate(GribReader(path).withLocations(_locations(places))):
+            for i, message in enumerate(GribReader(path).with_locations(_locations(places))):
                 if i == index:
-                    df = pl.from_arrow(message.getDataWithLocations())
+                    df = pl.from_arrow(message.get_data_with_locations())
                     assert df["name"].to_list() == ["near"]
                     break
-            reader = GribReader(path).withLocations(_locations(places)).withEnabledStationFiltering(False)
+            reader = GribReader(path).with_locations(_locations(places)).with_enabled_station_filtering(False)
             with pytest.raises(GribException, match="outside the grid"):
                 for i, message in enumerate(reader):
                     if i == index:
-                        message.getDataWithLocations()
+                        message.get_data_with_locations()
 
     def test_reduced_gaussian_is_global(self, resource):
         path = str(resource / self.path)
@@ -262,10 +262,10 @@ class TestOtherGridTypes:
         lons = [rng.uniform(-180, 180) for _ in range(n)]
         table = pl.DataFrame({"lat": lats, "lon": lons}).to_arrow()
         for filtering in (True, False):
-            reader = GribReader(path).withLocations(table).withEnabledStationFiltering(filtering)
+            reader = GribReader(path).with_locations(table).with_enabled_station_filtering(filtering)
             for i, message in enumerate(reader):
                 if i == 1:
-                    df = pl.from_arrow(message.getDataWithLocations())
+                    df = pl.from_arrow(message.get_data_with_locations())
                     assert df.height == n
                     assert df["distance"].max() < 250.0  # n32 is ~2.8 degrees
                     break

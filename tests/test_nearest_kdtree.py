@@ -32,12 +32,12 @@ def _table(points):
 
 def _run(path, mode, points, filtering=True):
     _core._setNonRegularNearestMode(mode)
-    reader = GribReader(str(path)).withLocations(_table(points)).withEnabledStationFiltering(filtering)
+    reader = GribReader(str(path)).with_locations(_table(points)).with_enabled_station_filtering(filtering)
     out = []
     for message in reader:
-        grid = message.tryGetKey("gridType")
-        out.append((grid, pl.from_arrow(message.getDataWithLocations()).sort("surrogate_key"),
-                    pl.from_arrow(message.getData())))
+        grid = message.try_get_key("gridType")
+        out.append((grid, pl.from_arrow(message.get_data_with_locations()).sort("surrogate_key"),
+                    pl.from_arrow(message.get_data())))
     return out
 
 
@@ -47,8 +47,8 @@ def _points(path):
     points = []
     seen = set()
     for message in GribReader(str(path)):
-        grid = pl.from_arrow(message.getData())
-        key = (message.tryGetKey("gridType"), grid.height)
+        grid = pl.from_arrow(message.get_data())
+        key = (message.try_get_key("gridType"), grid.height)
         if key in seen:
             continue
         seen.add(key)
@@ -104,12 +104,12 @@ def test_kdtree_matches_eccodes_without_filtering(resource, name):
 
     def run(mode):
         _core._setNonRegularNearestMode(mode)
-        reader = GribReader(str(path)).withLocations(_table(selected)).withEnabledStationFiltering(False)
+        reader = GribReader(str(path)).with_locations(_table(selected)).with_enabled_station_filtering(False)
         out = []
         for message in reader:
             try:
-                out.append((message.tryGetKey("gridType"),
-                            pl.from_arrow(message.getDataWithLocations()).sort("surrogate_key"), None))
+                out.append((message.try_get_key("gridType"),
+                            pl.from_arrow(message.get_data_with_locations()).sort("surrogate_key"), None))
             except GribException:
                 out.append(("raised", None, None))
         return out
@@ -124,11 +124,11 @@ def test_kdtree_matches_eccodes_without_filtering(resource, name):
 @pytest.mark.parametrize("mode", [AUTO, ECCODES])
 def test_out_of_domain_raises_without_filtering(resource, mode):
     _core._setNonRegularNearestMode(mode)
-    reader = GribReader(str(resource / "lambert_small.grib2")).withLocations(_table([(39.0, -98.0), (51.5, -0.1)]))
-    reader = reader.withEnabledStationFiltering(False)
+    reader = GribReader(str(resource / "lambert_small.grib2")).with_locations(_table([(39.0, -98.0), (51.5, -0.1)]))
+    reader = reader.with_enabled_station_filtering(False)
     with pytest.raises(GribException, match="outside the grid"):
         for message in reader:
-            message.getDataWithLocations()
+            message.get_data_with_locations()
 
 
 def _haversine_nearest(grid, lat, lon):
@@ -158,7 +158,7 @@ def test_reduced_gaussian_polar_cap_is_the_true_nearest_point(resource):
 def test_polar_stereographic_value_is_the_one_at_the_nearest_point(resource):
     # The eccodes iterator returns the points of this grid (scanningMode 0) in +j order and re-orders the values to
     # match, so the values array index of an iterator position is not the position. The value returned for a
-    # location must be the value getData() pairs with the returned nearest point, and both paths must agree.
+    # location must be the value get_data() pairs with the returned nearest point, and both paths must agree.
     path = resource / "other_grids_small.grib2"
     lat, lon = 60.0, 0.0  # the first grid point
     for mode in (AUTO, ECCODES):
