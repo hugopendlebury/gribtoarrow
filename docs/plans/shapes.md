@@ -40,7 +40,7 @@ Natural Earth (used for benchmarks only) is public domain.
 | Boundary | A half-open crossing rule. A point exactly on an edge shared by two adjacent shapes belongs to exactly one of them, so country tilings never double count. |
 | Overlapping shapes | One row per (grid point, shape). A point inside 3 shapes gives 3 rows. |
 | Labels | The `shape` column, `dictionary<int32, utf8>`, plus `shape_id` (uint32, position of the shape in the input). |
-| Shapes with no point inside (small islands) | `if_empty="skip"` (default) drops them. `if_empty="nearest"` gives them the single grid point nearest their representative point. |
+| Shapes with no point inside (small islands) | `if_empty="nearest"` (**default**, user decision 2026-12-07) gives them the single grid point nearest their representative point, so every shape appears in the result. `if_empty="skip"` drops them. |
 | Aggregation | **Not built in** for v1. Output is long format with grid lat/lon, so area-weighted means are one polars or duckdb group_by. The README gives the recipe. Revisit if users ask. |
 | Combining | Works with `where`, `with_conversions`, `to_table`, `to_parquet`, `map`. **Mutually exclusive with `with_locations`**: setting one when the other is set raises. Calling `with_shapes` again replaces the shapes. |
 | Zarr | Point indexes go to the existing partial-read planner, so only chunks/blocks touching a shape are fetched. Add `ZarrReader.extract_shapes` (batched across fields, like `extract_points`). |
@@ -53,12 +53,12 @@ def with_shapes(
     shapes: ShapesLike,
     label: str | Sequence[str] | None = None,
     properties: Sequence[str] | bool = False,
-    if_empty: Literal["skip", "nearest"] = "skip",
+    if_empty: Literal["nearest", "skip"] = "nearest",
 ) -> Self: ...
 
 # Zarr only, batched like extract_points (same rows / order / schema as
 # with_shapes(...).where(**selection).to_table()):
-def extract_shapes(self, shapes, variables=None, label=None, properties=False, if_empty="skip", **selection) -> pa.Table: ...
+def extract_shapes(self, shapes, variables=None, label=None, properties=False, if_empty="nearest", **selection) -> pa.Table: ...
 
 # Per field / message (like get_data_with_locations):
 GribMessage.get_data_in_shapes() -> pa.Table
@@ -131,7 +131,7 @@ a key missing in a feature gives null. Column types come from `pa.array(values)`
 - `ImportError("WKT / WKB shapes need shapely: pip install shapely")`
 - `ValueError("The shapes in '<src>' are in a projected coordinate system (<name>): install pyproj (pip install pyproj) to reproject them, or reproject them to WGS84 (EPSG:4326) first")`
 - `ValueError("with_shapes and with_locations can not be used together on one reader: use one reader for each")`. Raised by whichever is called second.
-- `ValueError("if_empty must be 'skip' or 'nearest'")`
+- `ValueError("if_empty must be 'nearest' or 'skip'")`
 - `ValueError("No shapes given")` (empty input)
 
 ## 3. Geometry rules (exact)
