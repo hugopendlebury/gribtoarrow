@@ -19,7 +19,7 @@ import re
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import pyarrow as pa
 
@@ -628,31 +628,114 @@ def _as_float64(values: Any) -> pa.Array:
     return array if array.type == pa.float64() else array.cast(pa.float64())
 
 
-def contains(shape_set: ShapeSet, lats: Any, lons: Any) -> pa.Table:
-    """The (shape, point) memberships of the points (lats[i], lons[i]) in the shapes of `shape_set`.
+_CELLS = ("centre", "touched", "fraction")
+_STRUCTURED_GRID_ERROR = (
+    "cells='touched'/'fraction' needs a structured grid; use cells='centre'"
+)
 
-    Returns a table with columns ``shape_id`` (uint32) and ``point_index`` (int64), sorted by shape and then
-    point. A point inside several shapes appears once for each of them. The rule is the one of section 3 of
-    ``docs/plans/shapes.md`` (a point on an edge shared by two shapes belongs to the east / north one). The
-    result is bit identical to `_reference_contains`. The GIL is released while it runs.
+_CELLS_DOC = """
+    `cells` chooses which grid cells count as inside a shape (``docs/plans/shapes.md`` section 2a):
+
+    - ``"centre"`` (**the default**): the grid point, the cell centre, is inside the shape. A point on an edge
+      shared by two shapes belongs to exactly one of them. This is the regionmask / rasterio
+      ``all_touched=False`` rule. The result has no ``fraction`` column and is bit identical to the output
+      without the argument.
+    - ``"touched"``: the cell polygon and the shape overlap with positive area (cells that only share a corner
+      or an edge with the outline do not count). A cell on a border belongs to every shape it overlaps, so
+      neighbouring shapes can both list it. Like rasterio ``all_touched=True``. No ``fraction`` column.
+    - ``"fraction"``: as ``"touched"``, plus the column ``fraction`` (float32, in (0, 1]): the exact fraction of
+      the cell area inside the shape, computed planar in lon/lat (weight by cos(latitude) yourself for
+      area weighted means). Holes are subtracted and the parts of a multipolygon added.
+
+    The cells are bounded by the midpoints between neighbouring grid points (outer edges mirrored, latitudes
+    clamped to +-90, a global longitude axis wraps) or, for a 2-D layout, by the mean of the 4 surrounding
+    centres. Grids without such a layout (unstructured, reduced Gaussian, ...) raise
+    ``ValueError("cells='touched'/'fraction' needs a structured grid; use cells='centre'")``.
+    Only the cells crossed by the outline are clipped: the others are accepted or skipped without clipping.
+"""
+
+
+def _check_cells(cells: str) -> None:
+    if cells not in _CELLS:
+        raise ValueError("cells must be 'centre', 'touched' or 'fraction'")
+
+
+def _cells_table(out: Any, cells: str) -> pa.Table:
+    table = pa.table(out)
+    return table if cells == "fraction" else table.drop_columns(["fraction"])
+
+
+def _structured(call: Any, *args: Any) -> Any:
+    try:
+        return call(*args)
+    except _core.InvalidSchemaException as e:
+        if str(e) == _STRUCTURED_GRID_ERROR:
+            raise ValueError(_STRUCTURED_GRID_ERROR) from None
+        raise
+
+
+def contains(
+    shape_set: ShapeSet,
+    lats: Any,
+    lons: Any,
+    cells: Literal["centre", "touched", "fraction"] = "centre",
+    shape: tuple[int, int] | None = None,
+) -> pa.Table:
+    """The (shape, cell) memberships of the points (lats[i], lons[i]) in the shapes of `shape_set`.
+
+    Returns a table with columns ``shape_id`` (uint32) and ``point_index`` (int64), plus ``fraction`` (float32)
+    for ``cells="fraction"``, sorted by shape and then point. A point inside several shapes appears once for
+    each of them. With the default ``cells="centre"`` the rule is the one of section 3 of
+    ``docs/plans/shapes.md`` (a point on an edge shared by two shapes belongs to the east / north one), the
+    result is bit identical to `_reference_contains`, and the GIL is released while it runs.
+    {cells_doc}
+    For ``"touched"`` and ``"fraction"`` on a curvilinear (or any 2-D) grid, give ``shape=(nj, ni)``: `lats` and
+    `lons` are then the flattened (C order, ``point_index = j * ni + i``) 2-D arrays of the centres, and
+    ``len(lats)`` must equal ``nj * ni``. Without `shape` the cells cannot be built and the structured grid
+    error is raised (for a product of 1-D axes use `contains_regular`). `shape` is ignored for ``"centre"``.
     """
-    out = _polygon_set(shape_set).contains(_as_float64(lats), _as_float64(lons))
-    return pa.table(out)
+    _check_cells(cells)
+    ps = _polygon_set(shape_set)
+    flat_lats, flat_lons = _as_float64(lats), _as_float64(lons)
+    if cells == "centre":
+        return pa.table(ps.contains(flat_lats, flat_lons))
+    if shape is None:
+        raise ValueError(_STRUCTURED_GRID_ERROR)
+    nj, ni = shape
+    if nj * ni != len(flat_lats) or len(flat_lats) != len(flat_lons):
+        raise ValueError(
+            "shape=(nj, ni) must match the number of points and lats / lons must have the same length"
+        )
+    return _cells_table(_structured(ps.cells_grid, flat_lats, flat_lons, nj, ni), cells)
 
 
 def contains_regular(
-    shape_set: ShapeSet, lat_axis: Any, lon_axis: Any, lat_major: bool = True
+    shape_set: ShapeSet,
+    lat_axis: Any,
+    lon_axis: Any,
+    lat_major: bool = True,
+    cells: Literal["centre", "touched", "fraction"] = "centre",
 ) -> pa.Table:
     """`contains` for the grid that is the product of the 1-D axes `lat_axis` and `lon_axis`.
 
     ``point_index`` is ``i * len(lon_axis) + j`` when `lat_major` (the default: latitude varies slowest, C order
     of a (lat, lon) array), else ``j * len(lat_axis) + i``. The result equals `contains` on the flattened grid.
     It scans each latitude row once instead of testing every point, so it is much faster on large grids.
+    {cells_doc}
+    The axes must be strictly monotonic with at least 2 points for ``"touched"`` and ``"fraction"``.
     """
-    out = _polygon_set(shape_set).contains_regular(
-        _as_float64(lat_axis), _as_float64(lon_axis), lat_major
-    )
-    return pa.table(out)
+    _check_cells(cells)
+    ps = _polygon_set(shape_set)
+    lat, lon = _as_float64(lat_axis), _as_float64(lon_axis)
+    if cells == "centre":
+        return pa.table(ps.contains_regular(lat, lon, lat_major))
+    return _cells_table(_structured(ps.cells_regular, lat, lon, lat_major), cells)
+
+
+contains.__doc__ = (contains.__doc__ or "").replace("{cells_doc}", _CELLS_DOC)
+contains_regular.__doc__ = (contains_regular.__doc__ or "").replace(
+    "{cells_doc}", _CELLS_DOC
+)
 
 
 def _reference_contains(shape_set: ShapeSet, lats: Any, lons: Any) -> pa.Table:

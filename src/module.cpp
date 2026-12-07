@@ -17,7 +17,6 @@
 
 #include <cstring>
 #include <stdexcept>
-#include "polygons.hpp"
 #include "nanoarrow/nanoarrow.h"
 
 #ifdef GRIBTOARROW_WITH_ZARR
@@ -26,7 +25,10 @@
 void bind_zarr(nanobind::module_& m);
 #endif
 
+void bind_polygons(nanobind::module_& m);
+
 #include "arrowdata.hpp"
+#include "arrowimport.hpp"
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
 #include "nearestindex.hpp"
@@ -89,110 +91,6 @@ nb::object streamCapsule(const ArrowData& data) {
     return nb::capsule(stream.release(), "arrow_array_stream", &releaseStreamCapsule);
 }
 
-// Reads a float64 Arrow array exposing __arrow_c_array__ (e.g. a pyarrow Array) into a vector.
-// Nulls become NaN.
-std::vector<double> importDoubles(nb::handle obj, const char* what) {
-    if (!nb::hasattr(obj, "__arrow_c_array__")) {
-        // numpy float64 arrays (or anything else with a contiguous float64 buffer)
-        Py_buffer view;
-        if (PyObject_GetBuffer(obj.ptr(), &view, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) != 0) {
-            PyErr_Clear();
-            throw InvalidSchemaException(std::string(what) +
-                                         " must be an Arrow array (it has no __arrow_c_array__) or a float64 buffer");
-        }
-        struct BufGuard {
-            Py_buffer* v;
-            ~BufGuard() { PyBuffer_Release(v); }
-        } bufGuard{&view};
-        if (view.format == nullptr || std::string(view.format) != "d" || view.itemsize != sizeof(double)) {
-            throw InvalidSchemaException(std::string(what) + " must be float64");
-        }
-        const auto* p = static_cast<const double*>(view.buf);
-        return std::vector<double>(p, p + view.len / static_cast<Py_ssize_t>(sizeof(double)));
-    }
-    nb::tuple capsules = nb::cast<nb::tuple>(obj.attr("__arrow_c_array__")());
-    if (capsules.size() != 2) {
-        throw InvalidSchemaException(std::string("Unexpected result from __arrow_c_array__ for ") + what);
-    }
-    auto* schema = static_cast<ArrowSchema*>(PyCapsule_GetPointer(capsules[0].ptr(), "arrow_schema"));
-    auto* array = static_cast<ArrowArray*>(PyCapsule_GetPointer(capsules[1].ptr(), "arrow_array"));
-    if (schema == nullptr || array == nullptr) {
-        throw nb::python_error();
-    }
-
-    ArrowError error;
-    error.message[0] = '\0';
-    ArrowArrayView view;
-    ArrowArrayViewInitFromType(&view, NANOARROW_TYPE_UNINITIALIZED);
-    struct ViewGuard {
-        ArrowArrayView* v;
-        ~ViewGuard() { ArrowArrayViewReset(v); }
-    } guard{&view};
-
-    if (ArrowArrayViewInitFromSchema(&view, schema, &error) != NANOARROW_OK ||
-        ArrowArrayViewSetArray(&view, array, &error) != NANOARROW_OK) {
-        throw ArrowGenericException(std::string("Unable to import ") + what + ": " + error.message);
-    }
-    if (view.storage_type != NANOARROW_TYPE_DOUBLE) {
-        throw InvalidSchemaException(std::string(what) + " must be float64");
-    }
-
-    std::vector<double> result(static_cast<size_t>(view.length));
-    for (int64_t i = 0; i < view.length; ++i) {
-        result[i] = ArrowArrayViewIsNull(&view, i) ? std::nan("") : ArrowArrayViewGetDoubleUnsafe(&view, i);
-    }
-    return result;
-}
-
-
-// Reads an integer Arrow array exposing __arrow_c_array__ (e.g. a pyarrow int64 Array) into a vector. Nulls are errors.
-std::vector<int64_t> importInt64s(nb::handle obj, const char* what) {
-    if (!nb::hasattr(obj, "__arrow_c_array__")) {
-        throw InvalidSchemaException(std::string(what) + " must be an Arrow int64 array (it has no __arrow_c_array__)");
-    }
-    nb::tuple capsules = nb::cast<nb::tuple>(obj.attr("__arrow_c_array__")());
-    auto* schema = static_cast<ArrowSchema*>(PyCapsule_GetPointer(capsules[0].ptr(), "arrow_schema"));
-    auto* array = static_cast<ArrowArray*>(PyCapsule_GetPointer(capsules[1].ptr(), "arrow_array"));
-    if (schema == nullptr || array == nullptr) {
-        throw nb::python_error();
-    }
-    ArrowError error;
-    error.message[0] = '\0';
-    ArrowArrayView view;
-    ArrowArrayViewInitFromType(&view, NANOARROW_TYPE_UNINITIALIZED);
-    struct ViewGuard {
-        ArrowArrayView* v;
-        ~ViewGuard() { ArrowArrayViewReset(v); }
-    } guard{&view};
-    if (ArrowArrayViewInitFromSchema(&view, schema, &error) != NANOARROW_OK ||
-        ArrowArrayViewSetArray(&view, array, &error) != NANOARROW_OK) {
-        throw ArrowGenericException(std::string("Unable to import ") + what + ": " + error.message);
-    }
-    if (view.storage_type != NANOARROW_TYPE_INT64) {
-        throw InvalidSchemaException(std::string(what) + " must be int64");
-    }
-    std::vector<int64_t> result(static_cast<size_t>(view.length));
-    for (int64_t i = 0; i < view.length; ++i) {
-        if (ArrowArrayViewIsNull(&view, i)) {
-            throw InvalidSchemaException(std::string(what) + " must not contain nulls");
-        }
-        result[i] = ArrowArrayViewGetIntUnsafe(&view, i);
-    }
-    return result;
-}
-
-// shape_id (uint32) and point_index (int64) columns of the memberships
-std::shared_ptr<ArrowData> membershipData(std::vector<uint32_t>&& shapeIds, std::vector<int64_t>&& pointIndex) {
-    const size_t count = shapeIds.size();
-    auto data = std::make_shared<ArrowData>(static_cast<int64_t>(count));
-    auto ids = std::make_shared<std::vector<uint8_t>>(count * sizeof(uint32_t));
-    if (count > 0) {
-        std::memcpy(ids->data(), shapeIds.data(), ids->size());
-    }
-    data->addRaw("shape_id", NANOARROW_TYPE_UINT32, std::move(ids));
-    data->addInt64s("point_index", std::make_shared<std::vector<int64_t>>(std::move(pointIndex)));
-    return data;
-}
 }
 
 NB_MODULE(_core, m)
@@ -286,53 +184,7 @@ NB_MODULE(_core, m)
                 return data;
             }, "lats"_a, "lons"_a);
 
-    nb::class_<PolygonSet>(m, "PolygonSet", R"EOL(
-            Point in polygon test for shapes in GeoArrow's native MultiPolygon layout (docs/plans/shapes.md
-            sections 3 and 4). `x` / `y` are float64 Arrow arrays, the three offsets arrays int64 Arrow arrays.
-            `contains` and `contains_regular` return the columns shape_id (uint32) and point_index (int64),
-            sorted by shape then point. Both are bit identical to gribtoarrow.shapes._reference_contains.
-        )EOL")
-        .def("__init__", [](PolygonSet* self, nb::object x, nb::object y, nb::object ringOffsets,
-                            nb::object partOffsets, nb::object shapeOffsets) {
-                auto vx = importDoubles(x, "x");
-                auto vy = importDoubles(y, "y");
-                auto rings = importInt64s(ringOffsets, "ring_offsets");
-                auto parts = importInt64s(partOffsets, "part_offsets");
-                auto shapes = importInt64s(shapeOffsets, "shape_offsets");
-                try {
-                    nb::gil_scoped_release release;
-                    new (self) PolygonSet(std::move(vx), std::move(vy), std::move(rings), std::move(parts),
-                                          std::move(shapes));
-                } catch (const std::invalid_argument& e) {
-                    throw InvalidSchemaException(e.what());
-                }
-            }, "x"_a, "y"_a, "ring_offsets"_a, "part_offsets"_a, "shape_offsets"_a)
-        .def("__len__", &PolygonSet::numShapes)
-        .def("contains", [](const PolygonSet& set, nb::object lats, nb::object lons) {
-                auto vlats = importDoubles(lats, "lats");
-                auto vlons = importDoubles(lons, "lons");
-                if (vlats.size() != vlons.size()) {
-                    throw InvalidSchemaException("lats and lons must have the same length");
-                }
-                std::vector<uint32_t> ids;
-                std::vector<int64_t> index;
-                {
-                    nb::gil_scoped_release release;
-                    set.contains(vlats.data(), vlons.data(), vlats.size(), ids, index);
-                }
-                return membershipData(std::move(ids), std::move(index));
-            }, "lats"_a, "lons"_a)
-        .def("contains_regular", [](const PolygonSet& set, nb::object latAxis, nb::object lonAxis, bool latMajor) {
-                auto vlats = importDoubles(latAxis, "lat_axis");
-                auto vlons = importDoubles(lonAxis, "lon_axis");
-                std::vector<uint32_t> ids;
-                std::vector<int64_t> index;
-                {
-                    nb::gil_scoped_release release;
-                    set.containsRegular(vlats.data(), vlats.size(), vlons.data(), vlons.size(), latMajor, ids, index);
-                }
-                return membershipData(std::move(ids), std::move(index));
-            }, "lat_axis"_a, "lon_axis"_a, "lat_major"_a = true);
+    bind_polygons(m);
 
     nb::class_<GribReader>(m, "GribReader")
         .def("__init__", [](GribReader* self, const std::string& path) {

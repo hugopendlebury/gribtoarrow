@@ -87,6 +87,7 @@ endif()
 # STABLE_ABI builds a single cp312-abi3 module on Python >= 3.12 (ignored on older versions)
 nanobind_add_module(_core STABLE_ABI NB_STATIC
   src/module.cpp
+  src/polygons.cpp
   src/arrowdata.cpp
   src/gribmessage.cpp
   src/gribreader.cpp
@@ -96,10 +97,10 @@ nanobind_add_module(_core STABLE_ABI NB_STATIC
 target_include_directories(_core PRIVATE src third_party/nanoarrow/include)
 
 # src/polygons.hpp must give the same bits as the pure Python reference (gribtoarrow/shapes.py), so floating point
-# contraction (FMA, which clang enables by default on arm64) is off for every source that includes it. Add any
-# new source that includes polygons.hpp here.
+# contraction (FMA, which clang enables by default on arm64) is off for the one source that includes it,
+# src/polygons.cpp. No other source (module.cpp, with NearestIndex, included) is affected.
 if(NOT MSVC)
-  set_source_files_properties(src/module.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  set_source_files_properties(src/polygons.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 target_link_libraries(_core PRIVATE ${GTA_ECCODES_TARGET})
 
