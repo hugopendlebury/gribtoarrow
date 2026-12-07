@@ -78,6 +78,43 @@ class NearestIndex:
         and ``distance`` (km).
         """
 
+class PolygonSet:
+    """
+    Point in polygon test for shapes in GeoArrow's native MultiPolygon layout (docs/plans/shapes.md
+    sections 3 and 4). `x` / `y` are float64 Arrow arrays, the three offsets arrays int64 Arrow arrays.
+    `contains` and `contains_regular` return the columns shape_id (uint32) and point_index (int64),
+    sorted by shape then point. Both are bit identical to gribtoarrow.shapes._reference_contains.
+    """
+
+    def __init__(self, x: Any, y: Any, ring_offsets: Any, part_offsets: Any, shape_offsets: Any) -> None: ...
+
+    def __len__(self) -> int: ...
+
+    def contains(self, lats: Any, lons: Any) -> ArrowData: ...
+
+    def contains_regular(self, lat_axis: Any, lon_axis: Any, lat_major: bool = True) -> ArrowData: ...
+
+    def cells_regular(self, lat_axis: Any, lon_axis: Any, lat_major: bool = True, exact: bool = False) -> ArrowData:
+        """
+        The cells of the product of two strictly monotonic axes (cell edges midway between neighbours, see
+        docs/plans/shapes.md section 2a) that overlap a shape with positive area. Columns shape_id (uint32),
+        point_index (int64) and fraction (float32, the cell area fraction inside the shape), sorted by shape
+        then point. `exact` returns fraction as float64 (for tests). Raises InvalidSchemaException with the structured
+        grid message for unusable axes.
+        """
+
+    def cells_grid(self, lats: Any, lons: Any, nj: int, ni: int, exact: bool = False) -> ArrowData:
+        """
+        As cells_regular for the nj x ni cells (point index j * ni + i) of a 2-D layout of centres (flattened,
+        C order); the cell corners are the mean of the 4 surrounding centres, extrapolated at the edges.
+        """
+
+def cell_edges(axis: Any, is_latitude: bool) -> ArrowData:
+    """The n + 1 cell edges (column edge) of a strictly monotonic axis of n >= 2 points."""
+
+def cell_corners(lats: Any, lons: Any, nj: int, ni: int) -> ArrowData:
+    """The (nj + 1) * (ni + 1) cell corners (columns latitude, longitude; C order) of a 2-D layout of centres."""
+
 class GribReader:
     @overload
     def __init__(self, filepath: str) -> None: ...

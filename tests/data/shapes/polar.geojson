@@ -1,0 +1,39 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "NPOLE",
+        "code": 1
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              0,
+              80
+            ],
+            [
+              90,
+              80
+            ],
+            [
+              180,
+              80
+            ],
+            [
+              -90,
+              80
+            ],
+            [
+              0,
+              80
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

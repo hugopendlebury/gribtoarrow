@@ -15,6 +15,8 @@
 #include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/shared_ptr.h>
 
+#include <cstring>
+#include <stdexcept>
 #include "nanoarrow/nanoarrow.h"
 
 #ifdef GRIBTOARROW_WITH_ZARR
@@ -23,7 +25,10 @@
 void bind_zarr(nanobind::module_& m);
 #endif
 
+void bind_polygons(nanobind::module_& m);
+
 #include "arrowdata.hpp"
+#include "arrowimport.hpp"
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
 #include "nearestindex.hpp"
@@ -85,61 +90,6 @@ nb::object streamCapsule(const ArrowData& data) {
     auto stream = std::make_unique<ArrowArrayStream>();
     data.exportStream(stream.get());
     return nb::capsule(stream.release(), "arrow_array_stream", &releaseStreamCapsule);
-}
-
-// Reads a float64 Arrow array exposing __arrow_c_array__ (e.g. a pyarrow Array) into a vector.
-// Nulls become NaN.
-std::vector<double> importDoubles(nb::handle obj, const char* what) {
-    if (!nb::hasattr(obj, "__arrow_c_array__")) {
-        // numpy float64 arrays (or anything else with a contiguous float64 buffer)
-        Py_buffer view;
-        if (PyObject_GetBuffer(obj.ptr(), &view, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) != 0) {
-            PyErr_Clear();
-            throw InvalidSchemaException(std::string(what) +
-                                         " must be an Arrow array (it has no __arrow_c_array__) or a float64 buffer");
-        }
-        struct BufGuard {
-            Py_buffer* v;
-            ~BufGuard() { PyBuffer_Release(v); }
-        } bufGuard{&view};
-        if (view.format == nullptr || std::string(view.format) != "d" || view.itemsize != sizeof(double)) {
-            throw InvalidSchemaException(std::string(what) + " must be float64");
-        }
-        const auto* p = static_cast<const double*>(view.buf);
-        return std::vector<double>(p, p + view.len / static_cast<Py_ssize_t>(sizeof(double)));
-    }
-    nb::tuple capsules = nb::cast<nb::tuple>(obj.attr("__arrow_c_array__")());
-    if (capsules.size() != 2) {
-        throw InvalidSchemaException(std::string("Unexpected result from __arrow_c_array__ for ") + what);
-    }
-    auto* schema = static_cast<ArrowSchema*>(PyCapsule_GetPointer(capsules[0].ptr(), "arrow_schema"));
-    auto* array = static_cast<ArrowArray*>(PyCapsule_GetPointer(capsules[1].ptr(), "arrow_array"));
-    if (schema == nullptr || array == nullptr) {
-        throw nb::python_error();
-    }
-
-    ArrowError error;
-    error.message[0] = '\0';
-    ArrowArrayView view;
-    ArrowArrayViewInitFromType(&view, NANOARROW_TYPE_UNINITIALIZED);
-    struct ViewGuard {
-        ArrowArrayView* v;
-        ~ViewGuard() { ArrowArrayViewReset(v); }
-    } guard{&view};
-
-    if (ArrowArrayViewInitFromSchema(&view, schema, &error) != NANOARROW_OK ||
-        ArrowArrayViewSetArray(&view, array, &error) != NANOARROW_OK) {
-        throw ArrowGenericException(std::string("Unable to import ") + what + ": " + error.message);
-    }
-    if (view.storage_type != NANOARROW_TYPE_DOUBLE) {
-        throw InvalidSchemaException(std::string(what) + " must be float64");
-    }
-
-    std::vector<double> result(static_cast<size_t>(view.length));
-    for (int64_t i = 0; i < view.length; ++i) {
-        result[i] = ArrowArrayViewIsNull(&view, i) ? std::nan("") : ArrowArrayViewGetDoubleUnsafe(&view, i);
-    }
-    return result;
 }
 
 }
@@ -306,6 +256,8 @@ NB_MODULE(_core, m)
             }
             return data;
         }, "locations"_a, "query"_a, "distance"_a, "lat"_a, "lon"_a, "values"_a, "neighbours"_a, "valid"_a, "idw"_a);
+
+    bind_polygons(m);
 
     nb::class_<GribReader>(m, "GribReader")
         .def("__init__", [](GribReader* self, const std::string& path) {
