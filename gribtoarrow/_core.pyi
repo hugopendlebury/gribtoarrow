@@ -71,6 +71,13 @@ class NearestIndex:
 
     def query_many(self, lats: Any, lons: Any) -> ArrowData: ...
 
+    def query_k(self, lats: Any, lons: Any, k: int, max_distance: float | None = None) -> ArrowData:
+        """The k nearest points to each query within ``max_distance`` km (default: the index's own), nearest first.
+
+        One row per neighbour found: ``query`` (position of the query), ``rank`` (0 is the nearest), ``index``
+        and ``distance`` (km).
+        """
+
 class GribReader:
     @overload
     def __init__(self, filepath: str) -> None: ...

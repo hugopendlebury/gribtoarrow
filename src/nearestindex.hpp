@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "kdtree.hpp"
@@ -76,6 +77,34 @@ class NearestIndex
             const int64_t idx = _ids[k];
             const double d = sphericalDistanceKm(_radiusKm, normaliseLongitude360(lon), lat, _lons[idx], _lats[idx]);
             return {d <= _maxDistanceKm ? idx : -1, d};
+        }
+
+        // The (at most) k nearest points to (lat, lon) within maxDistanceKm (inclusive), nearest first, as
+        // (point index, distance km) pairs appended to `out`. Ordered by chord distance (the order of the great
+        // circle distance) with ties broken by the lowest point index; the distances are those of `query`, so the
+        // first neighbour is the one `query` returns. An invalid query or an empty index adds nothing.
+        void queryK(double lat, double lon, size_t k, double maxDistanceKm,
+                    std::vector<std::pair<int64_t, double>>& out) const {
+            if (!validLat(lat) || !std::isfinite(lon) || _ids.empty() || k == 0) {
+                return;
+            }
+            // chord of the angle maxDistance / radius, inflated a little: the exact test below is on the distance
+            double bound2 = std::numeric_limits<double>::infinity();
+            const double angle = maxDistanceKm / _radiusKm;
+            if (angle < std::acos(-1.0)) {
+                const double chord = 2.0 * std::sin(angle / 2.0);
+                bound2 = chord * chord * (1.0 + 1e-6) + 1e-24;
+            }
+            std::vector<SphereKdTree::Neighbour> found;
+            _tree->nearestK(lat, lon, k, bound2, found);
+            const double lon360 = normaliseLongitude360(lon);
+            for (const auto& n : found) {
+                const int64_t idx = _ids[n.id];
+                const double d = sphericalDistanceKm(_radiusKm, lon360, lat, _lons[idx], _lats[idx]);
+                if (d <= maxDistanceKm) {
+                    out.emplace_back(idx, d);
+                }
+            }
         }
 
     private:

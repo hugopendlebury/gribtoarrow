@@ -47,6 +47,28 @@ class SphereKdTree
             return best.id;
         }
 
+        // The ids of the (at most) k points nearest to (lat, lon) whose chord distance is within maxChord2 (squared),
+        // with their squared chord distances, nearest first. Ties (equal squared chord distance) are broken by the
+        // lowest point id, so the first entry is `nearest`. Appended to `out`.
+        struct Neighbour {
+            double d2;
+            int64_t id;
+            bool operator<(const Neighbour& o) const { return d2 < o.d2 || (d2 == o.d2 && id < o.id); }
+        };
+        void nearestK(double latDegrees, double lonDegrees, size_t k, double maxChord2,
+                      std::vector<Neighbour>& out) const {
+            if (_points.empty() || k == 0) {
+                return;
+            }
+            double q[3];
+            toUnitVector(latDegrees, lonDegrees, q);
+            std::vector<Neighbour> heap;  // a max heap on (d2, id): the worst kept neighbour is at the front
+            heap.reserve(k);
+            searchK(0, _points.size(), q, k, maxChord2, heap);
+            std::sort_heap(heap.begin(), heap.end());
+            out.insert(out.end(), heap.begin(), heap.end());
+        }
+
     private:
         struct Point {
             double c[3];
@@ -115,6 +137,53 @@ class SphereKdTree
                 search(mid + 1, hi, q, best);
                 if (diff * diff <= best.d2) {
                     search(lo, mid, q, best);
+                }
+            }
+        }
+
+        static void considerK(const Point& p, const double q[3], size_t k, double bound2, std::vector<Neighbour>& heap) {
+            const double dx = p.c[0] - q[0], dy = p.c[1] - q[1], dz = p.c[2] - q[2];
+            const Neighbour n{dx * dx + dy * dy + dz * dz, p.id};
+            if (n.d2 > bound2) {
+                return;
+            }
+            if (heap.size() < k) {
+                heap.push_back(n);
+                std::push_heap(heap.begin(), heap.end());
+            } else if (n < heap.front()) {
+                std::pop_heap(heap.begin(), heap.end());
+                heap.back() = n;
+                std::push_heap(heap.begin(), heap.end());
+            }
+        }
+
+        void searchK(size_t lo, size_t hi, const double q[3], size_t k, double maxChord2,
+                     std::vector<Neighbour>& heap) const {
+            if (hi - lo <= kLeafSize) {
+                for (size_t i = lo; i < hi; ++i) {
+                    considerK(_points[i], q, k, maxChord2, heap);
+                }
+                return;
+            }
+            const size_t mid = lo + (hi - lo) / 2;
+            const Point& node = _points[mid];
+            const int dim = _dim[mid];
+            considerK(node, q, k, maxChord2, heap);
+            const double diff = q[dim] - node.c[dim];
+            // the far side can only hold a neighbour if it is not farther than the worst one kept (<=: equal
+            // distances are visited, the lowest id wins) or, until k are kept, than the bound
+            auto farSideNeeded = [&]() {
+                return diff * diff <= (heap.size() < k ? maxChord2 : heap.front().d2);
+            };
+            if (diff < 0) {
+                searchK(lo, mid, q, k, maxChord2, heap);
+                if (farSideNeeded()) {
+                    searchK(mid + 1, hi, q, k, maxChord2, heap);
+                }
+            } else {
+                searchK(mid + 1, hi, q, k, maxChord2, heap);
+                if (farSideNeeded()) {
+                    searchK(lo, mid, q, k, maxChord2, heap);
                 }
             }
         }

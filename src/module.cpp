@@ -232,7 +232,44 @@ NB_MODULE(_core, m)
                 data->addInt64s("index", index);
                 data->addDoubles("distance", distance);
                 return data;
-            }, "lats"_a, "lons"_a);
+            }, "lats"_a, "lons"_a)
+        .def("query_k", [](const NearestIndex& n, nb::object lats, nb::object lons, size_t k,
+                           std::optional<double> maxDistance) {
+                auto qlats = importDoubles(lats, "lats");
+                auto qlons = importDoubles(lons, "lons");
+                if (qlats.size() != qlons.size()) {
+                    throw InvalidSchemaException("lats and lons must have the same length");
+                }
+                const double limit = maxDistance.value_or(n.maxDistanceKm());
+                auto query = std::make_shared<std::vector<int64_t>>();
+                auto rank = std::make_shared<std::vector<int64_t>>();
+                auto index = std::make_shared<std::vector<int64_t>>();
+                auto distance = std::make_shared<std::vector<double>>();
+                {
+                    nb::gil_scoped_release release;
+                    std::vector<std::pair<int64_t, double>> found;
+                    for (size_t i = 0; i < qlats.size(); ++i) {
+                        found.clear();
+                        n.queryK(qlats[i], qlons[i], k, limit, found);
+                        for (size_t r = 0; r < found.size(); ++r) {
+                            query->push_back(static_cast<int64_t>(i));
+                            rank->push_back(static_cast<int64_t>(r));
+                            index->push_back(found[r].first);
+                            distance->push_back(found[r].second);
+                        }
+                    }
+                }
+                auto data = std::make_shared<ArrowData>(static_cast<int64_t>(query->size()));
+                data->addInt64s("query", query);
+                data->addInt64s("rank", rank);
+                data->addInt64s("index", index);
+                data->addDoubles("distance", distance);
+                return data;
+            }, "lats"_a, "lons"_a, "k"_a, "max_distance"_a = nb::none(), R"EOL(
+            The k nearest points to each query within `max_distance` km (default: the index's own), nearest first
+            (same distance and tie break as `query`). A table of one row per neighbour found: `query` (position of
+            the query), `rank` (0 is the nearest), `index` and `distance` (km).
+        )EOL");
 
     nb::class_<GribReader>(m, "GribReader")
         .def("__init__", [](GribReader* self, const std::string& path) {
