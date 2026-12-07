@@ -27,6 +27,7 @@ void bind_zarr(nanobind::module_& m);
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
 #include "nearestindex.hpp"
+#include "candidates.hpp"
 #include "exceptions/nosuchgribfileexception.hpp"
 #include "exceptions/nosuchlocationsfileexception.hpp"
 #include "exceptions/arrowtablereadercreationexception.hpp"
@@ -271,6 +272,41 @@ NB_MODULE(_core, m)
             the query), `rank` (0 is the nearest), `index` and `distance` (km).
         )EOL");
 
+    // Internal: the per field choice among candidate points, shared with the GRIB reader (see candidates.hpp).
+    // The candidates are rows sorted by `query` (the location, as float64), each with its distance, coordinates and
+    // value (NaN for a missing value). Returns the row_index (location), distance, nearestlatitude, nearestlongitude,
+    // value and (if neighbours > 1 and not idw) rank columns.
+    m.def("_selectCandidates", [](size_t locations, nb::object query, nb::object distance, nb::object lat,
+                                  nb::object lon, nb::object values, size_t neighbours, bool valid, bool idw) {
+            auto q = importDoubles(query, "query");
+            auto d = importDoubles(distance, "distance");
+            auto la = importDoubles(lat, "lat");
+            auto lo = importDoubles(lon, "lon");
+            auto v = importDoubles(values, "values");
+            if (d.size() != q.size() || la.size() != q.size() || lo.size() != q.size() || v.size() != q.size()) {
+                throw InvalidSchemaException("the candidate columns must have the same length");
+            }
+            std::shared_ptr<ArrowData> data;
+            {
+                nb::gil_scoped_release release;
+                std::vector<int64_t> offsets(locations + 1, 0);
+                for (double x : q) {
+                    ++offsets[static_cast<size_t>(x) + 1];
+                }
+                for (size_t i = 0; i < locations; ++i) {
+                    offsets[i + 1] += offsets[i];
+                }
+                std::vector<int32_t> idx(q.size());
+                for (size_t i = 0; i < idx.size(); ++i) {
+                    idx[i] = static_cast<int32_t>(i);
+                }
+                auto selection = selectCandidates(locations, offsets.data(), idx.data(), d.data(), la.data(),
+                                                  lo.data(), v.data(), std::nan(""), neighbours, valid, idw);
+                data = selectionToArrow(std::move(selection), nullptr, neighbours > 1 && !idw);
+            }
+            return data;
+        }, "locations"_a, "query"_a, "distance"_a, "lat"_a, "lon"_a, "values"_a, "neighbours"_a, "valid"_a, "idw"_a);
+
     nb::class_<GribReader>(m, "GribReader")
         .def("__init__", [](GribReader* self, const std::string& path) {
                 new (self) GribReader(path);
@@ -300,6 +336,15 @@ NB_MODULE(_core, m)
             }, "lat"_a, "lon"_a)
         .def("withEnabledStationFiltering", &GribReader::withEnabledStationFiltering, "enableFiltering"_a)
         .def("withRepeatableIterator", &GribReader::withRepeatableIterator, "repeatable"_a)
+        .def("setLocationOptions", [](GribReader& r, bool valid, std::optional<double> maxDistance, size_t neighbours,
+                                      bool idw) {
+                GribReader::LocationOptions options;
+                options.valid = valid;
+                options.maxDistanceKm = maxDistance.value_or(std::numeric_limits<double>::infinity());
+                options.neighbours = neighbours;
+                options.idw = idw;
+                r.setLocationOptions(options);
+            }, "valid"_a, "max_distance"_a, "neighbours"_a, "idw"_a)
         .def("hasLocations", &GribReader::hasLocations)
         .def("startIteration", [](GribReader& r) {
                 nb::gil_scoped_release release;

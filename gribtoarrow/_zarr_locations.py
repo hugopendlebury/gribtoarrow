@@ -60,6 +60,22 @@ class Hits(NamedTuple):
     nearest_longitude: pa.Array
 
 
+class Candidates(NamedTuple):
+    """The k nearest grid points within a distance of the locations of `Hits`, nearest first (the cached table
+    behind ``nearest="valid"`` and ``neighbours=k``). One entry per candidate, grouped by location."""
+
+    query: pa.Array  # int64: position of the location in `Hits`
+    index: pa.Array  # int64: flat position of the grid point (the items the partial read planner must fetch)
+    distance: pa.Array  # float64, km
+    latitude: pa.Array
+    longitude: pa.Array
+
+
+#: how many candidates per location nearest="valid" keeps at least (the same constant as ``kValidCandidateDepth`` in
+#: gribmessage.cpp): the nearest cells, more than a 75 km radius holds on a 0.25 degree grid
+VALID_CANDIDATE_DEPTH = 48
+
+
 def _f64(values: pa.Array) -> pa.Array:
     return pc.fill_null(values.cast(pa.float64()), math.nan)
 
@@ -275,3 +291,49 @@ def find_nearest(
     keep = pc.and_(pc.greater_equal(index, 0), pc.less_equal(d, tolerance))
     rows, index, d = pc.filter(rows, keep), pc.filter(index, keep), pc.filter(d, keep)
     return Hits(rows, index, d, lat.take(index), lon.take(index))
+
+
+def find_candidates(
+    lat: pa.Array,
+    lon: pa.Array,
+    radius: float,
+    hits: Hits,
+    locations_lat: pa.Array,
+    locations_lon: pa.Array,
+    depth: int,
+    max_distance: float | None,
+) -> Candidates:
+    """The ``depth`` nearest grid points within ``max_distance`` km (None: no limit) of the locations inside the grid
+    (``hits.rows``), by the k-d tree, with the distances of the nearest point search."""
+    qlat, qlon = _f64(locations_lat).take(hits.rows), _f64(locations_lon).take(hits.rows)
+    tree = _core.NearestIndex(lat, lon, radius)
+    found = pa.table(tree.query_k(qlat, qlon, depth, max_distance))
+    index = found.column("index").combine_chunks()
+    return Candidates(
+        found.column("query").combine_chunks(),
+        index,
+        found.column("distance").combine_chunks(),
+        lat.take(index),
+        lon.take(index),
+    )
+
+
+def select(
+    candidates: Candidates, values: pa.Array, locations: int, neighbours: int, valid: bool, idw: bool
+) -> pa.Table:
+    """The rows of the locations from the values at their candidates (aligned with ``candidates.index``): the same
+    choice as GRIB makes (see ``src/candidates.hpp``). Columns ``row_index`` (position in `Hits`), ``distance``,
+    ``nearestlatitude``, ``nearestlongitude``, ``value`` and, when there are several rows per location, ``rank``."""
+    return pa.table(
+        _core._selectCandidates(
+            locations,
+            candidates.query.cast(pa.float64()),
+            candidates.distance,
+            candidates.latitude,
+            candidates.longitude,
+            values.cast(pa.float64()),
+            neighbours,
+            valid,
+            idw,
+        )
+    )

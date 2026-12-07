@@ -81,7 +81,15 @@ class FieldReader(Protocol[_F_co]):
 
     def __next__(self) -> _F_co: ...
 
-    def with_locations(self: _R, locations: TableLike) -> _R: ...
+    def with_locations(
+        self: _R,
+        locations: TableLike,
+        *,
+        nearest: Literal["cell", "valid"] = "cell",
+        max_distance: float | None = None,
+        neighbours: int = 1,
+        interpolate: Literal["idw"] | None = None,
+    ) -> _R: ...
 
     def with_conversions(self: _R, conversions: TableLike) -> _R: ...
 

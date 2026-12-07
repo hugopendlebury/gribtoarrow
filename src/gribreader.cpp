@@ -50,6 +50,15 @@ void GribReader::setLocations(std::vector<double> lats, std::vector<double> lons
     clearCache();
 }
 
+void GribReader::setLocationOptions(const LocationOptions& options) {
+    locOptions = options;
+    clearCache();
+}
+
+const GribReader::LocationOptions& GribReader::locationOptions() const {
+    return locOptions;
+}
+
 void GribReader::withEnabledStationFiltering(bool enableFiltering) {
     if (filteringEnabled != enableFiltering) {
         clearCache();
