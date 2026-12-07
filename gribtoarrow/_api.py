@@ -72,6 +72,10 @@ class Field(Protocol):
         """The rows at the locations set on the reader."""
         ...
 
+    def get_data_in_shapes(self) -> pa.Table:
+        """The rows at the grid points inside the shapes set on the reader."""
+        ...
+
 
 @runtime_checkable
 class FieldReader(Protocol[_F_co]):
@@ -89,6 +93,15 @@ class FieldReader(Protocol[_F_co]):
         max_distance: float | None = None,
         neighbours: int = 1,
         interpolate: Literal["idw"] | None = None,
+    ) -> _R: ...
+
+    def with_shapes(
+        self: _R,
+        shapes: Any,
+        label: str | Sequence[str] | None = None,
+        properties: Sequence[str] | bool = False,
+        if_empty: Literal["nearest", "skip"] = "nearest",
+        cells: Literal["centre", "touched", "fraction"] = "centre",
     ) -> _R: ...
 
     def with_conversions(self: _R, conversions: TableLike) -> _R: ...

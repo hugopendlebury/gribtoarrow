@@ -123,8 +123,18 @@ class GribMessage
         bool findNearestWithKdTree(const std::vector<double>& inlats, const std::vector<double>& inlons,
                                    std::vector<double>& outlats, std::vector<double>& outlons,
                                    std::vector<double>& distances, std::vector<int>& indexes);
-        std::unique_ptr<GribLocationData> buildBoundingBoxLocationData(const GridArea& gridArea);
-        std::unique_ptr<GribLocationData> buildNonBoundingBoxLocationData(const GridArea& gridArea);
+        // The nearest points of the locations (lats[i], lons[i]); `filtering` drops the ones outside the grid
+        // (otherwise they raise)
+        std::unique_ptr<GribLocationData> buildBoundingBoxLocationData(const GridArea& gridArea,
+                                                                       const std::vector<double>& allLats,
+                                                                       const std::vector<double>& allLons,
+                                                                       bool filtering);
+        std::unique_ptr<GribLocationData> buildNonBoundingBoxLocationData(const GridArea& gridArea,
+                                                                          const std::vector<double>& allLats,
+                                                                          const std::vector<double>& allLons,
+                                                                          bool filtering);
+        std::shared_ptr<GribLocationData> getShapeData(const GridArea& gridArea);
+        std::unique_ptr<GribLocationData> buildShapeData(const GridArea& gridArea);
         std::string getGridIdentity();
         double getDomainToleranceKm();
         GribReader* _reader;

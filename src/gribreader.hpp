@@ -14,6 +14,7 @@
 #include <vector>
 #include "gridarea.hpp"
 #include "griblocationdata.hpp"
+#include "shapeselect.hpp"
 
 class GribMessage;
 
@@ -69,6 +70,11 @@ public:
     // Discards the cached lookups
     void setLocationOptions(const LocationOptions& options);
     const LocationOptions& locationOptions() const;
+    // Selects the grid points inside the shapes instead of the nearest points of locations (the two exclude each
+    // other: each call clears the other). Any cached lookups are discarded.
+    void setShapes(std::shared_ptr<const shapeselect::ShapeOptions> options);
+    bool hasShapes() const;
+    const shapeselect::ShapeOptions& shapeOptions() const;
     void withRepeatableIterator(bool repeatable);
     void withEnabledStationFiltering(bool enableFiltering);
 
@@ -86,6 +92,9 @@ public:
 
     // Rows of the locations which are within the grid area (all of them if filtering is disabled)
     std::vector<int64_t> getLocationsInArea(const GridArea& area) const;
+    // The same for any coordinates, with the filtering choice given (the shapes' representative points)
+    static std::vector<int64_t> getLocationsInArea(const GridArea& area, const std::vector<double>& lats,
+                                                   const std::vector<double>& lons, bool filtering);
 
     // The cached nearest point lookups of a grid, built with `build` on a miss. The build runs without the cache
     // lock held, and at most once per grid even if several threads miss at the same time (the others wait for
@@ -126,6 +135,7 @@ public:
         LocationOptions locOptions;
         std::vector<double> locationLats;
         std::vector<double> locationLons;
+        std::shared_ptr<const shapeselect::ShapeOptions> shapeSelection;
         // One slot per grid: `built` is filled in under the slot's own mutex, so the cache mutex is never held
         // while a lookup is being computed.
         struct CacheSlot
