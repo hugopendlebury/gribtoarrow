@@ -5,7 +5,7 @@ try:
 except PackageNotFoundError:
     __version__ = "0.0.0+unknown"
 
-from . import index
+from . import index, timezones
 from ._api import Field, FieldReader
 from ._core import (
     ArrowGenericException,
@@ -48,4 +48,5 @@ __all__ = [
     "index",
     "open",
     "read_index",
+    "timezones",
 ]

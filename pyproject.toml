@@ -18,12 +18,18 @@ dependencies = [
     "pyarrow>=14",
 ]
 
+[project.optional-dependencies]
+# gribtoarrow.timezones.lookup (UTC to local time needs only pyarrow)
+timezones = ["tzfpy>=1.0"]
+
 [dependency-groups]
 dev = [
     "ruff>=0.6",
     "ty>=1.2",
     # only for regenerating / checking gribtoarrow/_core.pyi (python -m nanobind.stubgen)
     "nanobind>=2.5",
+    # gribtoarrow.timezones tests run in CI
+    "tzfpy>=1.0",
 ]
 test = [
     "pytest>=8",
