@@ -59,8 +59,10 @@ _INDEX_CACHE_ENTRIES = 1 << 20  # inner chunk entries, over all shards
 
 #: cells fetched and decoded per round of `_Planner.gather` (bounds the compressed bytes held at once) ...
 _BATCH_CELLS = 32
-#: ... and the (estimated) compressed bytes of a round: a cell of a 85 MB chunk makes a round of its own (two rounds are in memory at once: one decoded, one fetched)
-_BATCH_BYTES = 16 * 2**20
+#: ... and the (estimated) compressed bytes of a round: a cell of a 85 MB chunk makes a round of its own (up to `_PREFETCH` + 1 rounds are in memory at once)
+_BATCH_BYTES = 6 * 2**20
+#: rounds being fetched at once (the fetching of a round does not wait for the decoding of the one before)
+_PREFETCH = 3
 
 #: what is known of the blosc chunks of an array which has been seen: all full chunks of an array share these
 _PROBE = "probe"  # no prediction (memcpyed, blosc2, odd block size): read the header of every cell
@@ -456,12 +458,12 @@ class _Planner:
             self._decode(*self._fetch(batches[0]))
         elif batches:
             if self._network is None:
-                self._network = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gribtoarrow-zarr-net")
-            pending = self._network.submit(self._fetch, batches[0])
+                self._network = ThreadPoolExecutor(max_workers=_PREFETCH, thread_name_prefix="gribtoarrow-zarr-net")
+            window = [self._network.submit(self._fetch, b) for b in batches[:_PREFETCH]]
             for k in range(len(batches)):
-                state = pending.result()
-                if k + 1 < len(batches):
-                    pending = self._network.submit(self._fetch, batches[k + 1])
+                state = window[k].result()
+                if k + _PREFETCH < len(batches):
+                    window.append(self._network.submit(self._fetch, batches[k + _PREFETCH]))
                 self._decode(*state)
 
         # hand the values back to the requests
@@ -498,22 +500,27 @@ class _Planner:
         self.locate(chosen)
         self._fetch_headers([c for c in chosen if c.location != "empty"], learn=True)
 
-    def _predicts_whole(self, cell: _Cell) -> bool:
-        """True when the blocks the cell's items touch, worked out from the geometry of the array, are more than the
-        threshold: the whole cell is then fetched without probing it. Only a prediction: the header of the data
-        fetched is the one decoded with, so a cell which differs from the others is still read correctly."""
+    def _predicted_fraction(self, cell: _Cell) -> float | None:
+        """The fraction of the blocks of the cell its items touch, worked out from the geometry of the array (1.0 when
+        every cell of the array is read whole); None when it cannot be predicted."""
         geometry = self.geometry.get(cell.array.path)
         if geometry is None or geometry == _PROBE:
-            return False
+            return None
         if geometry == _WHOLE:
-            return True
+            return 1.0
         assert isinstance(geometry, _Geometry) and cell.items is not None
         items = cell.items
         if not len(items):
-            return False
+            return None
         blocks = pc.count_distinct(pc.divide(pc.multiply(items, geometry.typesize), geometry.blocksize)).as_py()
-        nblocks = -(-geometry.nbytes // geometry.blocksize)
-        return blocks / nblocks > self.threshold
+        return blocks / -(-geometry.nbytes // geometry.blocksize)
+
+    def _predicts_whole(self, cell: _Cell) -> bool:
+        """True when the predicted blocks are more than the threshold: the whole cell is then fetched without probing
+        it. Only a prediction: the header of the data fetched is the one decoded with, so a cell which differs from the
+        others is still read correctly."""
+        fraction = self._predicted_fraction(cell)
+        return fraction is not None and fraction > self.threshold
 
     def _batches(self, cells: Sequence[_Cell]) -> list[list[_Cell]]:
         out: list[list[_Cell]] = []
@@ -521,7 +528,10 @@ class _Planner:
         size = 0
         for cell in cells:
             geometry = self.geometry.get(cell.array.path)
-            estimate = geometry.cbytes if isinstance(geometry, _Geometry) else 0
+            estimate = 0
+            if isinstance(geometry, _Geometry):
+                fraction = self._predicted_fraction(cell)
+                estimate = int(geometry.cbytes * (1.0 if fraction is None else fraction))
             if current and (len(current) >= _BATCH_CELLS or size + estimate > _BATCH_BYTES):
                 out.append(current)
                 current, size = [], 0
