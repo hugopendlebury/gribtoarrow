@@ -1,0 +1,51 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "AQ",
+        "code": 1
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -180,
+              -60
+            ],
+            [
+              -90,
+              -60
+            ],
+            [
+              0,
+              -60
+            ],
+            [
+              90,
+              -60
+            ],
+            [
+              180,
+              -60
+            ],
+            [
+              180,
+              -90
+            ],
+            [
+              -180,
+              -90
+            ],
+            [
+              -180,
+              -60
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}
