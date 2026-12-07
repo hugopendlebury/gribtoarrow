@@ -17,6 +17,7 @@
 #include "nearestindex.hpp"
 #include "gridarea.hpp"
 #include "arrowdata.hpp"
+#include "candidates.hpp"
 #include "exceptions/gribexception.hpp"
 #include "exceptions/memoryallocationexception.hpp"
 
@@ -571,6 +572,8 @@ namespace {
     }
 
     namespace {
+        // Candidates kept per location for nearest="valid" (at least the neighbours wanted)
+        constexpr size_t kValidCandidateDepth = 48;
         std::atomic<ValueExtractionMode> valueExtractionMode{ValueExtractionMode::Auto};
         std::atomic<bool> nearestRepackEnabled{true};
         // 0 = k-d tree (auto), 1 = always eccodes
@@ -651,10 +654,8 @@ namespace {
     // the index is the position of the point in the "values" array (the order of the grid iterator), the nearest
     // latitude / longitude are the iterator's and the distance is eccodes' (law of cosines, km). Returns false
     // (nothing written) if the grid can't be indexed this way, and the caller then uses eccodes.
-    bool GribMessage::findNearestWithKdTree(const std::vector<double>& inlats, const std::vector<double>& inlons,
-                                            std::vector<double>& outlats, std::vector<double>& outlons,
-                                            std::vector<double>& distances, std::vector<int>& indexes) {
-        double radiusKm = 0;
+    bool GribMessage::readGridPoints(std::vector<double>& gridLats, std::vector<double>& gridLons,
+                                     std::vector<int>& perm, double& radiusKm) {
         size_t valuesSize = 0;
         if (!getNearestRadiusKm(h.get(), radiusKm) || codes_get_size(h.get(), "values", &valuesSize) != 0 ||
             valuesSize == 0 || valuesSize > static_cast<size_t>(std::numeric_limits<int>::max())) {
@@ -666,7 +667,9 @@ namespace {
         if (!it || err != 0) {
             return false;
         }
-        std::vector<double> gridLats, gridLons, iteratorValues;
+        std::vector<double> iteratorValues;
+        gridLats.clear();
+        gridLons.clear();
         gridLats.reserve(valuesSize);
         gridLons.reserve(valuesSize);
         iteratorValues.reserve(valuesSize);
@@ -682,7 +685,7 @@ namespace {
         }
         // Position of each iterator point in the "values" array. Checked against the decoded values (the iterator
         // carries the values re-ordered to match its points), so an unexpected order is never used silently.
-        std::vector<int> perm = iteratorToValuesPermutation();
+        perm = iteratorToValuesPermutation();
         {
             std::vector<double> decoded(valuesSize);
             size_t size = valuesSize;
@@ -708,8 +711,18 @@ namespace {
                 }
             }
         }
-        iteratorValues.clear();
-        iteratorValues.shrink_to_fit();
+        return true;
+    }
+
+    bool GribMessage::findNearestWithKdTree(const std::vector<double>& inlats, const std::vector<double>& inlons,
+                                            std::vector<double>& outlats, std::vector<double>& outlons,
+                                            std::vector<double>& distances, std::vector<int>& indexes) {
+        double radiusKm = 0;
+        std::vector<double> gridLats, gridLons;
+        std::vector<int> perm;
+        if (!readGridPoints(gridLats, gridLons, perm, radiusKm)) {
+            return false;
+        }
         const size_t n = inlats.size();
         outlats.assign(n, 0.0);
         outlons.assign(n, 0.0);
@@ -774,6 +787,95 @@ namespace {
             return gridArea.m_isBoundingBox ? buildBoundingBoxLocationData(gridArea)
                                             : buildNonBoundingBoxLocationData(gridArea);
         });
+    }
+
+    // The candidate grid points of the locations of `data` (see GribCandidateTable), built once per grid.
+    std::shared_ptr<const GribCandidateTable> GribMessage::getCandidates(GribLocationData& data) {
+        std::lock_guard<std::mutex> lock(data.candidatesMutex);
+        if (data.candidates) {
+            return data.candidates;
+        }
+        const auto& options = _reader->locationOptions();
+        std::vector<double> iteratorLats, iteratorLons;
+        std::vector<int> perm;
+        double radiusKm = 0;
+        if (!readGridPoints(iteratorLats, iteratorLons, perm, radiusKm)) {
+            std::ostringstream oss;
+            oss << "Unable to read the grid points of message id " << _message_id << " whilst processing file "
+                << _reader->getFilePath() << ": nearest=\"valid\" and neighbours need them";
+            throw GribException(oss.str());
+        }
+        auto table = std::make_shared<GribCandidateTable>();
+        const size_t points = iteratorLats.size();
+        table->gridLatitude.resize(points);
+        table->gridLongitude.resize(points);
+        for (size_t k = 0; k < points; ++k) {
+            const size_t position = perm.empty() ? k : static_cast<size_t>(perm[k]);
+            table->gridLatitude[position] = iteratorLats[k];
+            table->gridLongitude[position] = iteratorLons[k];
+        }
+        iteratorLats = std::vector<double>();
+        iteratorLons = std::vector<double>();
+
+        // how many candidates to keep per location: the neighbours wanted, and for "valid" enough to get past a
+        // masked area (the nearest few dozen cells, which is more than a 75 km radius on a 0.25 degree grid)
+        const size_t depth = options.valid ? std::max<size_t>(options.neighbours, kValidCandidateDepth)
+                                           : options.neighbours;
+        NearestIndex index(table->gridLatitude.data(), table->gridLongitude.data(), points, radiusKm);
+        const auto& allLats = _reader->locationLatitudes();
+        const auto& allLons = _reader->locationLongitudes();
+        const auto& rows = *data.rows;
+        table->offsets.reserve(rows.size() + 1);
+        table->offsets.push_back(0);
+        std::vector<std::pair<int64_t, double>> found;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            index.queryK(allLats[rows[i]], allLons[rows[i]], depth, options.maxDistanceKm, found);
+            table->offsets.push_back(static_cast<int64_t>(found.size()));
+        }
+        table->indexes.reserve(found.size());
+        table->distance.reserve(found.size());
+        for (const auto& hit : found) {
+            table->indexes.push_back(static_cast<int32_t>(hit.first));
+            table->distance.push_back(hit.second);
+        }
+        data.candidates = table;
+        return data.candidates;
+    }
+
+    // The rows of the options other than the default: see selectCandidates. The row_index of a location is the
+    // same for all the fields of a grid unless "valid" is combined with several neighbours, which gives the id -1
+    // (the python layer then does not cache the pass through columns).
+    std::pair<long, std::shared_ptr<ArrowData>> GribMessage::getCandidateValues(const GridArea&,
+                                                                                GribLocationData& data) {
+        const auto& options = _reader->locationOptions();
+        auto table = getCandidates(data);
+        size_t size = 0;
+        int ret_code = codes_get_size(h.get(), "values", &size);
+        if (ret_code == 0) {
+            if (size != table->gridLatitude.size()) {
+                throw GribException("The message has a different number of values than the grid it was cached for");
+            }
+            auto& scratch = threadScratch(size);
+            ret_code = codes_get_double_array(h.get(), "values", scratch.data(), &size);
+            if (ret_code == 0) {
+                const bool hasBitmap = getNumericParameterOrDefault("bitmapPresent", 0) == 1;
+                const double missingValue = hasBitmap ? getDoubleParameterOrDefault("missingValue", 9999.0)
+                                                      : std::nan("");
+                auto selection = selectCandidates(data.rows->size(), table->offsets.data(), table->indexes.data(),
+                                                  table->distance.data(), table->gridLatitude.data(),
+                                                  table->gridLongitude.data(), scratch.data(), missingValue,
+                                                  options.neighbours, options.valid, options.idw);
+                const bool withRank = options.neighbours > 1 && !options.idw;
+                auto arrow = selectionToArrow(std::move(selection), data.rows.get(), withRank);
+                const bool rowsVary = options.valid && withRank;
+                return {rowsVary ? -1L : data.id, arrow};
+            }
+        }
+        std::ostringstream oss;
+        oss << "Error calling codes_get_double_array got error code " << ret_code
+            << " (" << codes_get_error_message(ret_code) << ") whilst processing message id " << _message_id
+            << " whilst processing file " << _reader->getFilePath();
+        throw GribException(oss.str());
     }
 
     std::unique_ptr<GribLocationData> GribMessage::buildBoundingBoxLocationData(const GridArea& gridArea) {
@@ -1015,6 +1117,9 @@ namespace {
         auto gridArea = getGridArea();
 
         auto location_data = getLocationData(*gridArea);
+        if (!_reader->locationOptions().isDefault()) {
+            return getCandidateValues(*gridArea, *location_data);
+        }
 
         long numberOfPoints = static_cast<long>(location_data->indexes.size());
         auto values = allocateShared<double>(numberOfPoints, "values");

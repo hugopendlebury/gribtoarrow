@@ -13,7 +13,7 @@ import os
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Generic, Literal, NamedTuple, TypeVar, Union
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -334,21 +334,24 @@ class GribMessage:
         -------
         pyarrow.Table
             The pass through columns of the locations, followed by parameterId, modelNo, forecast_date,
-            datetime, distance, nearestlatitude, nearestlongitude and value.
+            datetime, distance, nearestlatitude, nearestlongitude and value; and ``rank`` when
+            `GribReader.with_locations` was given ``neighbours`` > 1 (see there for the options).
         """
         reader = self._reader
         key, data = self._core.getLocationValues()
         nearest = _to_table(data)
         n = nearest.num_rows
 
-        passthrough = reader._passthrough.get(key)
+        # key < 0: the rows depend on the values of this field (nearest="valid" with several neighbours)
+        passthrough = reader._passthrough.get(key) if key >= 0 else None
         if passthrough is None:
             if reader._locations is None:  # pragma: no cover - the core only returns keys once locations are set
                 raise ArrowGenericException("No locations have been set on the reader")
             rows = nearest.column("row_index").combine_chunks()
             passthrough = reader._locations.take(rows)
-            # several threads may get here for the same grid: they build identical tables, the first one wins
-            passthrough = reader._passthrough.setdefault(key, passthrough)
+            if key >= 0:
+                # several threads may get here for the same grid: they build identical tables, the first one wins
+                passthrough = reader._passthrough.setdefault(key, passthrough)
 
         values = nearest.column("value")
         conversion = reader._conversions.get(self._core.getParameterId())
@@ -371,6 +374,9 @@ class GribMessage:
         ):
             names.append(name)
             columns.append(column)
+        if "rank" in nearest.column_names:
+            names.append("rank")
+            columns.append(nearest.column("rank"))
         return pa.Table.from_arrays(
             [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns],
             names=names,
@@ -748,6 +754,47 @@ class GribMessage:
     getEditionNumber = get_edition_number
 
 
+#: nearest="valid" looks at most this far (km) when no ``max_distance`` is given (polarsgeotools' default)
+DEFAULT_VALID_DISTANCE_KM = 75.0
+
+
+class _LocationOptions(NamedTuple):
+    """The validated options of ``with_locations`` other than the locations themselves."""
+
+    valid: bool  # nearest="valid"
+    max_distance: float | None  # km; None: no limit
+    neighbours: int
+    idw: bool  # interpolate="idw"
+
+    @property
+    def is_default(self) -> bool:
+        """The nearest grid point of each location, exactly as without options."""
+        return not self.valid and self.max_distance is None and self.neighbours == 1 and not self.idw
+
+    @property
+    def rank(self) -> bool:
+        """The output has a ``rank`` column (several neighbours per location, not interpolated)."""
+        return self.neighbours > 1 and not self.idw
+
+
+def _location_options(nearest: str, max_distance: float | None, neighbours: int, interpolate: str | None) -> _LocationOptions:
+    if nearest not in ("cell", "valid"):
+        raise ValueError(f"nearest must be 'cell' or 'valid', got {nearest!r}")
+    if interpolate not in (None, "idw"):
+        raise ValueError(f"interpolate must be None or 'idw', got {interpolate!r}")
+    if isinstance(neighbours, bool) or not isinstance(neighbours, int) or neighbours < 1:
+        raise ValueError(f"neighbours must be a positive integer, got {neighbours!r}")
+    if interpolate is not None and neighbours < 2:
+        raise ValueError("interpolate='idw' needs neighbours >= 2")
+    if max_distance is not None:
+        if isinstance(max_distance, bool) or not isinstance(max_distance, (int, float)) or not max_distance > 0:
+            raise ValueError(f"max_distance must be a positive number of km, got {max_distance!r}")
+        max_distance = float(max_distance)
+    if nearest == "valid" and max_distance is None:
+        max_distance = DEFAULT_VALID_DISTANCE_KM
+    return _LocationOptions(nearest == "valid", max_distance, neighbours, interpolate == "idw")
+
+
 class _BaseReader(Generic[_F]):
     """
     What is not specific to one file format: iteration with ``where`` filtering, the parallel `map`, `to_table`
@@ -762,6 +809,7 @@ class _BaseReader(Generic[_F]):
     """
 
     _locations: pa.Table | None
+    _location_options: _LocationOptions
     #: parameterId -> (pyarrow.compute function, operand)
     _conversions: dict[int, tuple[Callable[..., Any], float]]
     #: predicates added by `where`, all of which must hold for a field to be yielded
@@ -769,6 +817,7 @@ class _BaseReader(Generic[_F]):
 
     def _init_state(self) -> None:
         self._locations = None
+        self._location_options = _location_options("cell", None, 1, None)
         self._conversions = {}
         self._predicates = []
 
@@ -787,7 +836,7 @@ class _BaseReader(Generic[_F]):
     def _empty_table(self) -> pa.Table:
         raise NotImplementedError
 
-    def _apply_locations(self, lat: pa.Array, lon: pa.Array) -> None:
+    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: _LocationOptions) -> None:
         raise NotImplementedError
 
     def _raw_key(self, field: _F, name: str) -> Any:
@@ -798,7 +847,15 @@ class _BaseReader(Generic[_F]):
         """A number which identifies the field within the source (the ``message_id`` of `to_table`)."""
         raise NotImplementedError
 
-    def with_locations(self: _R, locations: TableLike) -> _R:
+    def with_locations(
+        self: _R,
+        locations: TableLike,
+        *,
+        nearest: Literal["cell", "valid"] = "cell",
+        max_distance: float | None = None,
+        neighbours: int = 1,
+        interpolate: Literal["idw"] | None = None,
+    ) -> _R:
         """
         Adds locations which will be filtered in each message.
 
@@ -807,6 +864,24 @@ class _BaseReader(Generic[_F]):
         locations : str, os.PathLike or Arrow-like
             A path to a csv, or anything Arrow-like (pyarrow Table, polars DataFrame, anything exposing
             ``__arrow_c_stream__``) which contains a minimum of 2 columns called lat and lon.
+        nearest : {"cell", "valid"}
+            ``"cell"`` (default): the value of the nearest grid point, which is null if that point is masked
+            (missing). ``"valid"``: the value of the nearest grid point which *has* a value (a coastal station
+            whose nearest cell is land gets the nearest sea cell of a sea only field). Evaluated per field, as the
+            masks of fields differ; the candidate cells of each location are found once per grid.
+        max_distance : float, optional
+            Km. Grid points farther than this from a location are never used. Default: no limit, except that
+            ``nearest="valid"`` looks at most 75 km. A location with no grid point within the distance still gets a
+            row, with null ``distance``, ``nearestlatitude``, ``nearestlongitude`` and ``value`` (rank 1).
+        neighbours : int
+            How many grid points per location (default 1). With more than one, the output has one row per
+            neighbour, nearest first, and an extra last column ``rank``, unless ``interpolate`` is used.
+            With ``nearest="valid"`` they are the nearest ``neighbours`` points that have a value.
+            A location has fewer rows if fewer grid points are within ``max_distance``.
+        interpolate : {"idw"}, optional
+            Needs ``neighbours >= 2``. One row per location with the inverse distance weighted (weights
+            ``1 / distance ** 2``) mean of the values of the neighbours that have one (a neighbour at distance 0
+            gives its own value); null if none has. There is no ``rank`` column.
 
         Returns
         -------
@@ -816,12 +891,20 @@ class _BaseReader(Generic[_F]):
         Notes
         -----
         The grib will be filtered by any of the coordinates given by lat and lon which are within the grid of
-        the underlying message.
-        Any additional columns passed in the table will be passed through in the results when
-        `GribMessage.get_data_with_locations` is called. e.g. if you passed a table with the columns
-        "LocationName, Country, lat, lon" then the fields LocationName and Country would also be present
-        in the results of the message.
+        the underlying message (the same rule with any option). Any additional columns passed in the table will
+        be passed through in the results when `GribMessage.get_data_with_locations` is called. e.g. if you passed
+        a table with the columns "LocationName, Country, lat, lon" then the fields LocationName and Country would
+        also be present in the results of the message.
+
+        The result schema is the same for GRIB and Zarr. Without options the columns are the pass through columns,
+        parameterId, modelNo, forecast_date, datetime, distance, nearestlatitude, nearestlongitude and value, one
+        row per location. With the options ``distance`` is the distance in km to the grid point of the row,
+        ``nearestlatitude`` / ``nearestlongitude`` are its coordinates and ``value`` its value (all null if there
+        is none); with ``interpolate`` they describe the nearest neighbour used. ``rank`` (int32, 1 is the nearest)
+        is added last when there are several rows per location. Distances are great circle distances (spherical
+        law of cosines, the radius of the grid) as for the nearest point.
         """
+        options = _location_options(nearest, max_distance, neighbours, interpolate)
         if isinstance(locations, (str, os.PathLike)):
             table = _read_csv(locations)
         else:
@@ -836,7 +919,8 @@ class _BaseReader(Generic[_F]):
             table = table.add_column(0, pa.field("surrogate_key", pa.uint32()), pa.array(range(rows), pa.uint32()))
         table = _cast_columns(table, _LOCATION_FIELDS)
 
-        self._apply_locations(table.column("lat").combine_chunks(), table.column("lon").combine_chunks())
+        self._location_options = options
+        self._apply_locations(table.column("lat").combine_chunks(), table.column("lon").combine_chunks(), options)
         self._locations = table
         return self
 
@@ -1199,8 +1283,9 @@ class GribReader(_BaseReader[GribMessage]):
     def _empty_table(self) -> pa.Table:
         return pa.table({name: pa.array([], type) for name, type in _ID_FIELDS.items()})
 
-    def _apply_locations(self, lat: pa.Array, lon: pa.Array) -> None:
+    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: _LocationOptions) -> None:
         self._core.setLocations(lat, lon)
+        self._core.setLocationOptions(options.valid, options.max_distance, options.neighbours, options.idw)
         self._passthrough.clear()
 
     def _raw_key(self, field: GribMessage, name: str) -> Any:

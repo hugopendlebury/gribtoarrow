@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <atomic>
 #include <cstdio>
 #include <functional>
@@ -51,6 +53,22 @@ public:
 
     // Replaces the locations. Any cached nearest point lookups are discarded.
     void setLocations(std::vector<double> lats, std::vector<double> lons);
+    // What each location gets from a field (see candidates.hpp). The default is the nearest grid point, exactly
+    // as without options. `valid`: the nearest point with a value. `maxDistanceKm`: candidates farther than this are
+    // not used. `neighbours`: how many points per location. `idw`: one inverse distance weighted value per location.
+    struct LocationOptions
+    {
+        bool valid = false;
+        double maxDistanceKm = std::numeric_limits<double>::infinity();
+        size_t neighbours = 1;
+        bool idw = false;
+        bool isDefault() const {
+            return !valid && std::isinf(maxDistanceKm) && neighbours == 1 && !idw;
+        }
+    };
+    // Discards the cached lookups
+    void setLocationOptions(const LocationOptions& options);
+    const LocationOptions& locationOptions() const;
     void withRepeatableIterator(bool repeatable);
     void withEnabledStationFiltering(bool enableFiltering);
 
@@ -105,6 +123,7 @@ public:
         // Serialises startIteration / next (they move the FILE*)
         std::mutex iterationMutex;
         std::unique_ptr<GribMessage> pendingMessage;
+        LocationOptions locOptions;
         std::vector<double> locationLats;
         std::vector<double> locationLons;
         // One slot per grid: `built` is filled in under the slot's own mutex, so the cache mutex is never held

@@ -30,7 +30,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any
+from typing import Any, Literal
 
 import pyarrow as pa
 import pyarrow.compute as _pc
@@ -42,6 +42,7 @@ from ._reader import (
     _ID_FIELDS,
     TableLike,
     _BaseReader,
+    _LocationOptions,
     _predicate,
     _repeat,
     _repeat_string,
@@ -622,9 +623,22 @@ class _Grid:
 class _Located:
     """The locations inside one grid: their nearest grid points and the pass through columns of those locations."""
 
-    def __init__(self, hits: _zarr_locations.Hits, passthrough: pa.Table) -> None:
+    def __init__(
+        self,
+        hits: _zarr_locations.Hits,
+        passthrough: pa.Table,
+        candidates: _zarr_locations.Candidates | None = None,
+    ) -> None:
         self.hits = hits
         self.passthrough = passthrough
+        #: the candidate grid points of the locations, for the options other than the default
+        self.candidates = candidates
+
+    @property
+    def fetch_index(self) -> pa.Array:
+        """The grid points whose values are needed (the items of the partial read planner): the nearest points of
+        the locations, or all their candidates."""
+        return self.hits.index if self.candidates is None else self.candidates.index
 
 
 class _Coord:
@@ -877,6 +891,8 @@ class ZarrField:
         """
         reader = self._reader
         located = reader._located(self._var)
+        if located.candidates is not None:
+            return self._with_candidates(located)
         n = len(located.hits.rows)
         values = self._gather(located.hits.index)
         valid = self.valid_time
@@ -896,6 +912,46 @@ class ZarrField:
         ):
             names.append(name)
             columns.append(column)
+        return pa.Table.from_arrays(
+            [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns], names=names
+        )
+
+    def _with_candidates(self, located: _Located) -> pa.Table:
+        """`get_data_with_locations` for the options other than the default: the candidates' values are read (only
+        their blocks), then each location chooses among them (``nearest="valid"``, ``neighbours``, ``interpolate``)."""
+        options = self._reader._location_options
+        candidates = located.candidates
+        assert candidates is not None
+        chosen = _zarr_locations.select(
+            candidates,
+            self._gather(candidates.index),
+            len(located.hits.rows),
+            options.neighbours,
+            options.valid,
+            options.idw,
+        )
+        n = chosen.num_rows
+        passthrough = located.passthrough.take(chosen.column("row_index"))
+        valid = self.valid_time
+        reference = self.reference_time or valid
+        timestamp = pa.timestamp("us")
+        names = list(passthrough.column_names)
+        columns: list[Any] = list(passthrough.columns)
+        for name, column in (
+            ("parameterId", _repeat(None, pa.int32(), n)),
+            ("modelNo", _repeat(None, pa.uint8(), n)),
+            ("forecast_date", _repeat(reference, timestamp, n)),
+            ("datetime", _repeat(valid, timestamp, n)),
+            ("distance", chosen.column("distance")),
+            ("nearestlatitude", chosen.column("nearestlatitude")),
+            ("nearestlongitude", chosen.column("nearestlongitude")),
+            ("value", chosen.column("value")),
+        ):
+            names.append(name)
+            columns.append(column)
+        if "rank" in chosen.column_names:
+            names.append("rank")
+            columns.append(chosen.column("rank"))
         return pa.Table.from_arrays(
             [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns], names=names
         )
@@ -1558,7 +1614,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             columns[name] = pa.array([], pa.float64())
         return pa.table(columns)
 
-    def _apply_locations(self, lat: pa.Array, lon: pa.Array) -> None:
+    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: _LocationOptions) -> None:
         with self._location_lock:
             self._location_lat, self._location_lon = lat, lon
             self._located_cache.clear()
@@ -1593,14 +1649,26 @@ class ZarrReader(_BaseReader[ZarrField]):
                 hits = _zarr_locations.find_nearest(
                     grid.lat, grid.lon, grid.shape, grid.axes, radius, self._location_lat, self._location_lon
                 )
+                options = self._location_options
+                candidates = None
+                if not options.is_default:
+                    depth = max(options.neighbours, _zarr_locations.VALID_CANDIDATE_DEPTH) if options.valid else options.neighbours
+                    candidates = _zarr_locations.find_candidates(
+                        grid.lat, grid.lon, radius, hits, self._location_lat, self._location_lon, depth, options.max_distance
+                    )
                 self.location_builds += 1
-                found = self._located_cache[key] = _Located(hits, self._locations.take(hits.rows))
+                found = self._located_cache[key] = _Located(hits, self._locations.take(hits.rows), candidates)
             return found
 
     def extract_points(
         self,
         locations: TableLike,
         variables: str | Sequence[str] | None = None,
+        *,
+        nearest: Literal["cell", "valid"] = "cell",
+        max_distance: float | None = None,
+        neighbours: int = 1,
+        interpolate: Literal["idw"] | None = None,
         **selection: Any,
     ) -> pa.Table:
         """
@@ -1617,6 +1685,8 @@ class ZarrReader(_BaseReader[ZarrField]):
             As in `with_locations`: columns ``lat`` and ``lon`` and any pass through columns.
         variables : str or sequence of str, optional
             Only these variables (as for the constructor); default all the variables of the reader.
+        nearest, max_distance, neighbours, interpolate
+            As in `with_locations`. Only the blocks holding the candidate grid points of the locations are read.
         **selection
             Conditions on the fields, as in `where` (``variable``, ``level``, ``valid_time=slice(...)`` ...).
         """
@@ -1633,12 +1703,14 @@ class ZarrReader(_BaseReader[ZarrField]):
             if missing:
                 raise KeyError(f"Variables not found in the reader: {missing}")
             clone._vars = [v for v in self._vars if any(n in v.aliases for n in names)]
-        clone.with_locations(locations).where(**selection)
+        clone.with_locations(
+            locations, nearest=nearest, max_distance=max_distance, neighbours=neighbours, interpolate=interpolate
+        ).where(**selection)
         fields = list(iter(clone))
         requests: list[PartialRequest] = []
         owners: list[ZarrField] = []
         for field in fields:
-            indexes = clone._located(field._var).hits.index
+            indexes = clone._located(field._var).fetch_index
             field._prefetched = pa.array([], pa.float64())
             if len(indexes):
                 requests.append(field._request(indexes))

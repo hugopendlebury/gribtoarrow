@@ -299,3 +299,73 @@ def test_agrees_with_grib_location_output(resource, name):
                     # the same point (or one exactly as far away, a tie) and so the same distance
                     assert d == pytest.approx(row["distance"], abs=1e-6)
             break
+
+
+# ---- query_k: the k nearest within a distance -------------------------------------------------------------------
+
+
+def _brute_k(lats, lons, qlat, qlon, k, max_distance):
+    """The k nearest by chord distance (lowest index on ties), kept if the law of cosines distance <= max_distance."""
+    q = _unit(qlat, qlon)
+    ranked = []
+    for i, (la, lo) in enumerate(zip(lats, lons)):
+        p = _unit(la, lo)
+        ranked.append((sum((a - b) ** 2 for a, b in zip(p, q)), i))
+    ranked.sort()
+    out = []
+    for _, i in ranked[:k]:
+        a = math.sin(math.radians(qlat)) * math.sin(math.radians(lats[i])) + math.cos(math.radians(qlat)) * math.cos(
+            math.radians(lats[i])
+        ) * math.cos(math.radians(lons[i] - (qlon % 360)))
+        d = R * math.acos(max(-1.0, min(1.0, a)))
+        if d <= max_distance:
+            out.append(i)
+    return out
+
+
+@pytest.mark.parametrize("k", [1, 3, 8])
+@pytest.mark.parametrize("max_distance", [math.inf, 2500.0, 300.0])
+def test_query_k_matches_brute_force(k, max_distance):
+    rng = random.Random(k * 7 + (0 if math.isinf(max_distance) else int(max_distance)))
+    # random points plus points either side of the 0/360 seam and at the poles
+    lats = [rng.uniform(-90, 90) for _ in range(400)] + [90.0, -90.0, 89.9, -89.9, 10.0, 10.0, -20.0, -20.0]
+    lons = [rng.uniform(0, 360) for _ in range(400)] + [0.0, 123.0, 45.0, 300.0, 359.9, 0.1, 359.95, 0.05]
+    index = NearestIndex(A(lats), A(lons), R)
+    queries = [(rng.uniform(-90, 90), rng.uniform(-720, 720)) for _ in range(150)]
+    queries += [(90.0, 0.0), (-90.0, 77.0), (10.0, 0.0), (10.0, 360.0), (10.0, -0.02), (-20.0, 359.99), (89.95, 200.0)]
+    found = pa.table(
+        index.query_k(A([q[0] for q in queries]), A([q[1] for q in queries]), k, None if math.isinf(max_distance) else max_distance)
+    ).to_pydict()
+    for qi, (qlat, qlon) in enumerate(queries):
+        rows = [r for r, q in enumerate(found["query"]) if q == qi]
+        assert [found["rank"][r] for r in rows] == list(range(len(rows)))
+        assert [found["index"][r] for r in rows] == _brute_k(lats, lons, qlat, qlon, k, max_distance), (qlat, qlon)
+        distances = [found["distance"][r] for r in rows]
+        assert distances == sorted(distances)
+        if rows and k >= 1 and math.isinf(max_distance):  # the nearest has the distance of query()
+            assert (found["index"][rows[0]], found["distance"][rows[0]]) == index.query(qlat, qlon)
+
+
+def test_query_k_first_is_nearest_and_defaults():
+    rng = random.Random(3)
+    lats = [rng.uniform(-90, 90) for _ in range(300)]
+    lons = [rng.uniform(0, 360) for _ in range(300)]
+    index = NearestIndex(A(lats), A(lons), R, max_distance=1000.0)
+    qs = [(rng.uniform(-90, 90), rng.uniform(0, 360)) for _ in range(100)]
+    found = pa.table(index.query_k(A([q[0] for q in qs]), A([q[1] for q in qs]), 4)).to_pydict()
+    firsts = {q: (i, d) for q, r, i, d in zip(found["query"], found["rank"], found["index"], found["distance"]) if r == 0}
+    for qi, (qlat, qlon) in enumerate(qs):
+        i, d = index.query(qlat, qlon)
+        # the constructor's max_distance is the default limit, so a nearest point beyond it has no neighbours at all
+        assert (qi in firsts) == (i >= 0)
+        if i >= 0:
+            assert firsts[qi] == (i, d)
+
+
+def test_query_k_edge_cases():
+    index = NearestIndex(A([0.0, 1.0, math.nan]), A([0.0, 1.0, 5.0]), R)
+    assert pa.table(index.query_k(A([0.0]), A([0.0]), 0)).num_rows == 0
+    assert pa.table(index.query_k(A([math.nan, 95.0]), A([0.0, 0.0]), 2)).num_rows == 0
+    got = pa.table(index.query_k(A([0.0]), A([0.0]), 10)).to_pydict()
+    assert got["index"] == [0, 1]  # k larger than the points; the NaN point is never returned
+    assert NearestIndex(A([]), A([]), R).query_k(A([0.0]), A([0.0]), 3).num_rows == 0

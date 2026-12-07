@@ -3,7 +3,21 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
+
+// The k nearest grid points within max_distance of each location of a GribLocationData (nearest first), the
+// per grid cache behind nearest="valid" and neighbours=k. Grid points are numbered as in the "values" array.
+struct GribCandidateTable
+{
+    // candidates of the location at position i of GribLocationData::rows: offsets[i] .. offsets[i + 1]
+    std::vector<int64_t> offsets;
+    std::vector<int32_t> indexes;
+    std::vector<double> distance;  // km
+    // coordinates of every grid point, indexed like the "values" array
+    std::vector<double> gridLatitude;
+    std::vector<double> gridLongitude;
+};
 
 // Cached nearest point lookups for a set of locations on a particular grid.
 // Owns the indexes which are re-used by later messages with the same grid.
@@ -19,6 +33,9 @@ struct GribLocationData
     std::shared_ptr<std::vector<double>> distance;
     std::shared_ptr<std::vector<double>> nearestLatitude;
     std::shared_ptr<std::vector<double>> nearestLongitude;
+    // Built on first use by the options that need it (see GribReader::setLocationOptions)
+    std::mutex candidatesMutex;
+    std::shared_ptr<const GribCandidateTable> candidates;
 };
 
 #endif /*GRIB_LOCATION_H_INCLUDED*/
