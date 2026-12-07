@@ -159,11 +159,11 @@ def test_fallback_to_whole_chunk_when_many_blocks_are_needed():
     stats = reader.store.stats
     assert stats.requests == 2  # probe, then the whole chunk
     assert chunk <= stats.bytes <= chunk + 2048
-    assert reader.cache_info()["entries"] == 1  # the decoded chunk is kept
-    # a repeat is served by the cache: nothing fetched
+    assert reader.cache_info()["entries"] == 0  # a point read keeps no decoded chunk: only the items were decoded
+    # a repeat fetches the chunk again, but the header is known: no probe
     reader.store.stats.reset()
     again = reader.extract_points(many, variables="2m_temperature", valid_time=when)
-    assert reader.store.stats.requests == 0 and reader.store.stats.bytes == 0
+    assert reader.store.stats.requests == 1 and reader.store.stats.bytes == chunk
     assert again.num_rows > 0
 
 
@@ -445,3 +445,93 @@ def test_extract_points_in_small_batches_gives_the_same_table(stem, batch, monke
     want = open_store(stem).extract_points(locations)
     monkeypatch.setattr(_zarr_partial, "_BATCH_CELLS", batch)
     assert open_store(stem).extract_points(locations).equals(want)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# predicting instead of probing, decoding items of whole chunks, the cache policy
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def two_chunk_store(tmp_path, second=None):
+    """era5_blocks_v2 with its single 2m_temperature chunk repeated as time step 1 (or ``second`` bytes instead)."""
+    import shutil
+
+    root = tmp_path / "s.zarr"
+    shutil.copytree(STORES / "era5_blocks_v2.zarr", root)
+    chunk = root / "2m_temperature" / "0.0.0"
+    if second is None:
+        shutil.copy(chunk, root / "2m_temperature" / "1.0.0")
+    else:
+        (root / "2m_temperature" / "1.0.0").write_bytes(second)
+    return root
+
+
+def both_times(reader):
+    return [reader._vars[0].coords[0].value(i) for i in range(2)]
+
+
+def test_geometry_parse():
+    from gribtoarrow._zarr_partial import _Geometry
+
+    chunk = (STORES / "era5_blocks_v2.zarr" / "2m_temperature" / "0.0.0").read_bytes()
+    geometry = _Geometry.parse(chunk[:16])
+    assert isinstance(geometry, _Geometry)
+    assert (geometry.typesize, geometry.nbytes, geometry.blocksize) == (4, 37 * 72 * 4, 2048)
+    assert _Geometry.parse(chunk[:8]) == "probe"
+    assert _Geometry.parse(chunk[:2] + bytes([chunk[2] | 2]) + chunk[3:16]) == "probe"  # memcpyed: no prediction
+
+
+def test_whole_chunks_are_predicted_without_a_probe(tmp_path):
+    root = two_chunk_store(tmp_path)
+    many = locations_for(open_store("era5_blocks_v2"), 300)
+    reader = ZarrReader(root, partial_threshold=0.5)
+    reference = ZarrReader(root, partial_threshold=0)
+    reader.store.stats.reset()
+    got = reader.extract_points(many, variables="2m_temperature", valid_time=both_times(reader))
+    # one probe (to learn the geometry of the array), then both whole chunks (no probe for the second)
+    assert reader.store.stats.requests == 3
+    assert got.equals(reference.extract_points(many, variables="2m_temperature", valid_time=both_times(reference)))
+    assert reader.cache_info()["entries"] == 0
+
+
+def test_a_chunk_differing_from_the_predicted_header_is_read_correctly(tmp_path):
+    """The second chunk is stored raw (blosc memcpyed): not what the first one predicts, read right all the same."""
+    import struct
+
+    first = (STORES / "era5_blocks_v2.zarr" / "2m_temperature" / "0.0.0").read_bytes()
+    plain = ZarrReader(STORES / "era5_blocks_v2.zarr", partial_threshold=0)
+    raw = plain._source.planner.decode_whole(plain._vars[0].array, first, False).buffers()[1].to_pybytes()
+    memcpyed = bytes([2, 1, 0x2, 4]) + struct.pack("<III", len(raw), len(raw), len(raw) + 16) + raw
+    root = two_chunk_store(tmp_path, memcpyed)
+    reference = ZarrReader(root, partial_threshold=0)
+    for count in (3, 300):  # few points: partial predicted, the memcpyed header is read; many: whole predicted
+        points = locations_for(open_store("era5_blocks_v2"), count)
+        for threshold in (0.5, 1.0):
+            reader = ZarrReader(root, partial_threshold=threshold)
+            got = reader.extract_points(points, variables="2m_temperature", valid_time=both_times(reader))
+            assert got.equals(reference.extract_points(points, variables="2m_temperature", valid_time=both_times(reference)))
+
+
+def test_items_of_a_whole_chunk_are_decoded_without_decoding_the_chunk():
+    reader = open_store("era5_blocks_v2")
+    array = reader._vars[0].array
+    data = (STORES / "era5_blocks_v2.zarr" / "2m_temperature" / "0.0.0").read_bytes()
+    items = pa.array([5, 2000, 2663, 2, 1500, 5], pa.int64())
+    whole = pa.table(array.core.decode_chunk(data, False)).column(0).combine_chunks()
+    header = data[: array.core.blosc_header_length(data[:16])]
+    got = pa.table(array.core.blosc_decode_items(header, [(0, data)], items, False)).column(0).combine_chunks()
+    assert got.equals(whole.take(items))
+    # and the same through the block ranges (the compacted chunk)
+    plan = array.core.blosc_plan(header, items)
+    pieces = [(o, data[o : o + n]) for o, n in plan]
+    again = pa.table(array.core.blosc_decode_items(header, pieces, items, False)).column(0).combine_chunks()
+    assert again.equals(got)
+
+
+def test_point_reads_do_not_fill_the_chunk_cache_but_field_reads_do():
+    reader = open_store("era5_blocks_v2")
+    when = reader._vars[0].coords[0].value(0)
+    reader.extract_points(locations_for(reader, 200), variables="2m_temperature", valid_time=when)
+    assert reader.cache_info()["entries"] == 0
+    list(reader.where(variable="2m_temperature", valid_time=when))[0].get_data()
+    assert reader.cache_info()["entries"] == 1

@@ -402,8 +402,9 @@ reader = gribtoarrow.ZarrReader(
   sharded array) that hold the points are fetched if they are at most this fraction of the chunk's blocks; otherwise the whole chunk
   is. `0` never reads partially and `1` always does. Points spread over the globe touch every block, so they read the whole chunk in either case.
 - **`cache_bytes`**: the size of the cache of decoded chunks, shared by the fields of one reader. A smaller cache lowers memory.
-  In the benchmark below, a 32 MiB cache cut peak memory for 1,000 scattered points over 168 hours from 917 to 417 MB, with no
-  change in downloaded bytes and a similar time (62.4 s vs 64.0 s).
+  Reading values at locations with `extract_points` decodes only the blocks that hold the points and does not fill
+  this cache, so it matters for whole-field reads. In the benchmark below, 1,000 scattered points over 168 hours peaked at 243 MB
+  (it was 917 MB before this change, when every whole chunk was decoded into the cache).
 
 #### Compared with xarray, zarr-python and TensorStore
 
@@ -417,7 +418,7 @@ home connection. Wall times are medians of 3 runs of fresh processes, except whe
 | the same, 720 h (1 run for xarray and TensorStore) | 69.2 s, 229.3 MB | 271.5 s, 1,687.9 MB | 274.6 s, 1,687.7 MB | 3.9x | 7.4x |
 | temperature, 10 clustered points x 37 levels, 6 h | 13.8 s, 78.7 MB | 70.6 s, 511.5 MB | 70.0 s, 511.3 MB | 5.1x | 6.5x |
 | the same, 24 h (1 run for xarray and TensorStore) | 54.5 s, 314.1 MB | 448.1 s, 2,044.9 MB | 394.8 s, 2,044.7 MB | 8.2x | 6.5x |
-| 2 m temperature, 1,000 scattered points, 168 h | 64.0 s, 393.9 MB | 58.4 s, 393.5 MB | 53.4 s, 393.3 MB | 0.9x | 1.0x |
+| 2 m temperature, 1,000 scattered points, 168 h | 48.0 s, 393.5 MB | 46.4 s, 393.5 MB | 44.9 s, 393.3 MB | 0.97x | 1.0x |
 | one global field, 2 m temperature | 1.75 s, 2.5 MB | 2.52 s, 2.6 MB | 0.75 s, 2.3 MB | 1.4x | 1.0x |
 | 3 variables x 24 h to Parquet (74.8 million rows), `to_parquet` with 4 workers | 31.8 s, 216.4 MB | 38.9 s, 216.4 MB | 37.1 s, 216.2 MB | 1.2x | 1.0x |
 
@@ -430,7 +431,7 @@ meaningful. The full tables (with zarrs-python, Dask, peak memory, request count
   gribtoarrow fetches only those. It downloaded 6.5 to 7.4 times fewer bytes and was 3.9 to 8.2 times faster than xarray and TensorStore, whose
   wall time is the time to download whole chunks.
 - **Where it ties: scattered points and bulk export.** 1,000 points spread over the globe touch every block, so everything
-  is downloaded by every tool and gribtoarrow was 10 % slower than xarray (64.0 s vs 58.4 s). Exporting whole fields is bound by the
+  is downloaded by every tool and gribtoarrow was 3 % slower than xarray (48.0 s vs 46.4 s, same session), with a lower peak memory (243 MB vs 267 MB). Exporting whole fields is bound by the
   network: `to_parquet` was about 20 % faster than xarray (31.8 s vs 38.9 s), with the same bytes.
 - **Where it loses: a single field, and local data.** TensorStore was faster on one global field (0.75 s vs 1.75 s) and on every
   local copy (for example 0.12 s vs 0.36 s for one field). gribtoarrow's advantage is downloading fewer bytes, not decoding
