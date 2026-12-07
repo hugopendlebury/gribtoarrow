@@ -1,11 +1,12 @@
 """Parsing, labels, errors, CRS and the reference point-in-polygon test of gribtoarrow.shapes (S2).
 
-The C++ comparisons, reader integration and Zarr partial-read tests of docs/plans/shapes.md section 5 belong
-to S3 to S5.
+The C++ comparisons (S3, at the end) check `contains` / `contains_regular` against it bit for bit. The reader
+integration and Zarr partial-read tests of docs/plans/shapes.md section 5 belong to S4 and S5.
 """
 
 import json
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -825,3 +826,301 @@ def test_antarctica_matches_shapely_on_random_points():
         for f in _doc("natural_earth_style_antarctica.geojson")["features"]
     ]
     _check_against_shapely(shape_set, geometries, lats, lons)
+
+
+# ---------------------------------------------------------------------------------------------- C++ (S3)
+
+FIXTURES = [
+    "basic.geojson",
+    "antimeridian_unsplit.geojson",
+    "antimeridian_split.geojson",
+    "polar.geojson",
+    "natural_earth_style_antarctica.geojson",
+]
+
+
+def _pairs(table: pa.Table) -> list[tuple[int, int]]:
+    return list(
+        zip(
+            table["shape_id"].to_pylist(), table["point_index"].to_pylist(), strict=True
+        )
+    )
+
+
+def _same_table(a: pa.Table, b: pa.Table) -> None:
+    assert a.schema.equals(b.schema)
+    assert a.equals(b)
+
+
+def _star_polygons(n: int, seed: int) -> dict:
+    """`n` random star shaped (non self intersecting) polygons with 20 to 60 vertices, some with holes."""
+    np = pytest.importorskip("numpy")
+    rng = np.random.default_rng(seed)
+    features = []
+    for _ in range(n):
+        cx, cy = rng.uniform(-170, 170), rng.uniform(-70, 70)
+        r = rng.uniform(1, 12)
+        k = int(rng.integers(20, 60))
+        angles = np.sort(rng.uniform(0, 2 * np.pi, k))
+        radii = r * rng.uniform(0.5, 1.0, k)
+        ring = [
+            [float(cx + a * np.cos(t)), float(cy + a * np.sin(t))]
+            for a, t in zip(radii, angles, strict=True)
+        ]
+        ring.append(ring[0])
+        rings = [ring]
+        if rng.random() < 0.3:
+            hole = [
+                [cx + 0.2 * r * np.cos(t), cy + 0.2 * r * np.sin(t)]
+                for t in np.linspace(0, 2 * np.pi, 9)[:-1]
+            ]
+            hole.append(hole[0])
+            rings.append([[float(a), float(b)] for a, b in hole])
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {},
+                "geometry": {"type": "Polygon", "coordinates": rings},
+            }
+        )
+    return {"type": "FeatureCollection", "features": features}
+
+
+def _edge_grid() -> tuple[list[float], list[float]]:
+    """Axes aligned with the integer edges and vertices of the fixtures (0.5 degrees, both poles, +-180 and 360)."""
+    lat_axis = [-90.0 + 0.5 * i for i in range(361)]
+    lon_axis = [-180.0 + 0.5 * j for j in range(721)] + [360.0, 540.0, -360.0]
+    return lat_axis, lon_axis
+
+
+def _flatten(lat_axis, lon_axis):
+    lats = [la for la in lat_axis for _ in lon_axis]
+    lons = [lo for _ in lat_axis for lo in lon_axis]
+    return lats, lons
+
+
+def _mixed_random_points(n: int, seed: int):
+    np = pytest.importorskip("numpy")
+    rng = np.random.default_rng(seed)
+    lats = np.concatenate(
+        [
+            rng.uniform(-90, 90, n // 2),
+            rng.uniform(30, 60, n // 4),
+            rng.uniform(-12, 12, n - n // 2 - n // 4),
+        ]
+    )
+    lons = np.concatenate(
+        [
+            rng.uniform(-200, 380, n // 2),
+            rng.uniform(-15, 25, n // 4),
+            rng.uniform(165, 195, n - n // 2 - n // 4),
+        ]
+    )
+    # also exactly integer valued points: on vertices and edges of the fixtures
+    k = n // 10
+    lats[:k] = rng.integers(-90, 91, k).astype(float)
+    lons[:k] = rng.integers(-180, 361, k).astype(float)
+    return lats, lons
+
+
+@pytest.mark.parametrize("name", FIXTURES)
+def test_cpp_matches_reference_bit_for_bit(name):
+    shape_set = shapes.read(DATA / name)
+    lat_axis, lon_axis = _edge_grid()
+    lats, lons = _flatten(lat_axis, lon_axis)
+    expected = _reference_contains(shape_set, lats, lons)
+    assert len(expected) > 0
+    got = shapes.contains(shape_set, lats, lons)
+    _same_table(got, expected)
+    assert got["shape_id"].type == pa.uint32()
+    assert got["point_index"].type == pa.int64()
+    _same_table(shapes.contains_regular(shape_set, lat_axis, lon_axis), expected)
+
+
+@pytest.mark.parametrize("name", FIXTURES)
+def test_cpp_matches_reference_on_100k_random_points(name):
+    shape_set = shapes.read(DATA / name)
+    lats, lons = _mixed_random_points(100_000, 11)
+    expected = _reference_contains(shape_set, lats, lons)
+    assert len(expected) > 0
+    _same_table(shapes.contains(shape_set, lats, lons), expected)
+
+
+def test_cpp_matches_reference_on_star_polygons():
+    shape_set = shapes.read(_star_polygons(30, 7))
+    lats, lons = _mixed_random_points(20_000, 12)
+    # also a grid: the regular path against the reference
+    lat_axis = [-80.0 + 0.7 * i for i in range(230)]
+    lon_axis = [-180.0 + 0.9 * j for j in range(400)]
+    expected = _reference_contains(shape_set, lats, lons)
+    assert len(expected) > 0
+    _same_table(shapes.contains(shape_set, lats, lons), expected)
+    glats, glons = _flatten(lat_axis, lon_axis)
+    expected = _reference_contains(shape_set, glats, glons)
+    assert len(expected) > 0
+    _same_table(shapes.contains_regular(shape_set, lat_axis, lon_axis), expected)
+
+
+@pytest.mark.parametrize("name", FIXTURES)
+def test_regular_path_equals_banded_path(name):
+    shape_set = shapes.read(DATA / name)
+    for lat_axis, lon_axis in (
+        _edge_grid(),
+        ([90.0 - 0.3 * i for i in range(601)], [0.3 * j for j in range(1200)]),
+        ([10.0, -10.0, 45.0, 45.0, 90.0], [190.0, -170.0, 0.0, 12.5, 12.5, 359.9]),
+    ):
+        lats, lons = _flatten(lat_axis, lon_axis)
+        _same_table(
+            shapes.contains_regular(shape_set, lat_axis, lon_axis),
+            shapes.contains(shape_set, lats, lons),
+        )
+
+
+def test_regular_path_lon_major_layout():
+    shape_set = shapes.read(BASIC)
+    lat_axis = [35.0 + 0.5 * i for i in range(50)]
+    lon_axis = [-15.0 + 0.5 * j for j in range(80)]
+    # latitude varies fastest: flat index j * nlat + i
+    lats = [la for _ in lon_axis for la in lat_axis]
+    lons = [lo for lo in lon_axis for _ in lat_axis]
+    expected = shapes.contains(shape_set, lats, lons)
+    assert len(expected) > 0
+    _same_table(
+        shapes.contains_regular(shape_set, lat_axis, lon_axis, lat_major=False),
+        expected,
+    )
+
+
+def test_non_finite_points_are_never_inside():
+    shape_set = shapes.read(BASIC)
+    nan, inf = float("nan"), float("inf")
+    lats = [45.0, nan, 45.0, 45.0, inf, 45.0]
+    lons = [5.0, 5.0, nan, inf, 5.0, 5.0]
+    got = shapes.contains(shape_set, lats, lons)
+    _same_table(got, _reference_contains(shape_set, lats, lons))
+    assert {i for _, i in _pairs(got)} <= {0, 5}
+
+
+def test_contains_accepts_numpy_and_arrow_and_caches_the_polygon_set():
+    np = pytest.importorskip("numpy")
+    shape_set = shapes.read(BASIC)
+    assert shape_set._polygon_set is None
+    a = shapes.contains(shape_set, np.array([45.0, 0.0]), np.array([5.0, 0.0]))
+    built = shape_set._polygon_set
+    assert built is not None and len(built) == len(shape_set)
+    b = shapes.contains(shape_set, pa.array([45.0, 0.0]), pa.array([5.0, 0.0]))
+    assert shape_set._polygon_set is built
+    _same_table(a, b)
+    with pytest.raises(Exception, match="same length"):
+        shapes.contains(shape_set, [1.0], [1.0, 2.0])
+
+
+def test_empty_inputs():
+    shape_set = shapes.read(BASIC)
+    assert len(shapes.contains(shape_set, [], [])) == 0
+    assert len(shapes.contains_regular(shape_set, [], [1.0])) == 0
+    assert len(shapes.contains_regular(shape_set, [45.0], [])) == 0
+    assert shapes.contains(shape_set, [], [])["shape_id"].type == pa.uint32()
+
+
+def test_shared_edge_goes_to_one_polygon_in_cpp():
+    doc = {
+        "left": {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]],
+        },
+        "right": {
+            "type": "Polygon",
+            "coordinates": [[[10, 0], [20, 0], [20, 10], [10, 10], [10, 0]]],
+        },
+        "above": {
+            "type": "Polygon",
+            "coordinates": [[[0, 10], [10, 10], [10, 20], [0, 20], [0, 10]]],
+        },
+    }
+    shape_set = shapes.read(doc)
+    lat_axis = [float(v) for v in range(-5, 26)]
+    lon_axis = [float(v) for v in range(-5, 26)]
+    got = shapes.contains_regular(shape_set, lat_axis, lon_axis)
+    lats, lons = _flatten(lat_axis, lon_axis)
+    _same_table(got, shapes.contains(shape_set, lats, lons))
+    # the point (lat 5, lon 10) is on the edge between left and right: only the east one has it
+    index = lat_axis.index(5.0) * len(lon_axis) + lon_axis.index(10.0)
+    assert [s for s, i in _pairs(got) if i == index] == [1]
+    # and (lat 10, lon 5), on the edge between left and above, only the north one
+    index = lat_axis.index(10.0) * len(lon_axis) + lon_axis.index(5.0)
+    assert [s for s, i in _pairs(got) if i == index] == [2]
+
+
+def test_cpp_matches_shapely_on_random_points():
+    shapely = pytest.importorskip("shapely")
+    np = pytest.importorskip("numpy")
+    for seed, name in enumerate(["basic.geojson", "antimeridian_split.geojson"]):
+        shape_set = shapes.read(DATA / name)
+        geometries = [
+            shapely.geometry.shape(f["geometry"]) for f in _doc(name)["features"]
+        ]
+        lats, lons = _mixed_random_points(50_000, 20 + seed)
+        lons = ((lons + 180) % 360) - 180  # shapely knows nothing of the wrap
+        table = shapes.contains(shape_set, lats, lons)
+        got: dict[int, set[int]] = {}
+        for sid, index in _pairs(table):
+            got.setdefault(sid, set()).add(index)
+        for s, geometry in enumerate(geometries):
+            inside = shapely.contains_xy(geometry, lons, lats)
+            far = shapely.distance(shapely.points(lons, lats), geometry.boundary) > 1e-9
+            expected = set(np.flatnonzero(inside & far).tolist())
+            chosen = got.get(s, set())
+            assert {i for i in chosen if far[i]} == expected
+            assert all(not far[i] for i in chosen - expected)
+
+
+def test_cpp_matches_shapely_on_star_polygons():
+    shapely = pytest.importorskip("shapely")
+    np = pytest.importorskip("numpy")
+    doc = _star_polygons(40, 5)
+    shape_set = shapes.read(doc)
+    geometries = [shapely.geometry.shape(f["geometry"]) for f in doc["features"]]
+    lat_axis = np.arange(-90, 90.01, 0.25)
+    lon_axis = np.arange(-180, 180, 0.25)
+    table = shapes.contains_regular(shape_set, lat_axis, lon_axis)
+    lat_grid = np.repeat(lat_axis, len(lon_axis))
+    lon_grid = np.tile(lon_axis, len(lat_axis))
+    got: dict[int, set[int]] = {}
+    for sid, index in _pairs(table):
+        got.setdefault(sid, set()).add(index)
+    points = shapely.points(lon_grid, lat_grid)
+    for s, geometry in enumerate(geometries):
+        inside = shapely.contains_xy(geometry, lon_grid, lat_grid)
+        far = shapely.distance(points, geometry.boundary) > 1e-9
+        expected = set(np.flatnonzero(inside & far).tolist())
+        chosen = got.get(s, set())
+        assert {i for i in chosen if far[i]} == expected
+        assert all(not far[i] for i in chosen - expected)
+
+
+def test_global_quarter_degree_grid_timing_and_agreement(capsys):
+    np = pytest.importorskip("numpy")
+    lat_axis = np.linspace(90, -90, 721)
+    lon_axis = np.arange(0, 360, 0.25)
+    lats = np.repeat(lat_axis, len(lon_axis))
+    lons = np.tile(lon_axis, len(lat_axis))
+    assert len(lats) == 721 * 1440
+    sets = {name: shapes.read(DATA / name) for name in FIXTURES}
+    sets["200 stars"] = shapes.read(_star_polygons(200, 3))
+    lines = []
+    for name, shape_set in sets.items():
+        t0 = time.perf_counter()
+        banded = shapes.contains(shape_set, lats, lons)
+        t1 = time.perf_counter()
+        regular = shapes.contains_regular(shape_set, lat_axis, lon_axis)
+        t2 = time.perf_counter()
+        _same_table(regular, banded)
+        assert len(banded) > 0
+        lines.append(
+            f"{name:42s} {len(banded):>9d} members  contains {t1 - t0:6.3f} s  "
+            f"contains_regular {t2 - t1:6.3f} s"
+        )
+    with capsys.disabled():
+        print("\n0.25 degree global grid (1 038 240 points):")
+        print("\n".join(lines))

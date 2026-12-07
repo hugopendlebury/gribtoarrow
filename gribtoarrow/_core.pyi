@@ -71,6 +71,22 @@ class NearestIndex:
 
     def query_many(self, lats: Any, lons: Any) -> ArrowData: ...
 
+class PolygonSet:
+    """
+    Point in polygon test for shapes in GeoArrow's native MultiPolygon layout (docs/plans/shapes.md
+    sections 3 and 4). `x` / `y` are float64 Arrow arrays, the three offsets arrays int64 Arrow arrays.
+    `contains` and `contains_regular` return the columns shape_id (uint32) and point_index (int64),
+    sorted by shape then point. Both are bit identical to gribtoarrow.shapes._reference_contains.
+    """
+
+    def __init__(self, x: Any, y: Any, ring_offsets: Any, part_offsets: Any, shape_offsets: Any) -> None: ...
+
+    def __len__(self) -> int: ...
+
+    def contains(self, lats: Any, lons: Any) -> ArrowData: ...
+
+    def contains_regular(self, lat_axis: Any, lon_axis: Any, lat_major: bool = True) -> ArrowData: ...
+
 class GribReader:
     @overload
     def __init__(self, filepath: str) -> None: ...

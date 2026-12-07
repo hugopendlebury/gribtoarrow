@@ -94,6 +94,13 @@ nanobind_add_module(_core STABLE_ABI NB_STATIC
   third_party/nanoarrow/nanoarrow.c)
 
 target_include_directories(_core PRIVATE src third_party/nanoarrow/include)
+
+# src/polygons.hpp must give the same bits as the pure Python reference (gribtoarrow/shapes.py), so floating point
+# contraction (FMA, which clang enables by default on arm64) is off for every source that includes it. Add any
+# new source that includes polygons.hpp here.
+if(NOT MSVC)
+  set_source_files_properties(src/module.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 target_link_libraries(_core PRIVATE ${GTA_ECCODES_TARGET})
 
 if(GRIBTOARROW_WITH_ZARR)

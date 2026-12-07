@@ -23,7 +23,9 @@ from typing import Any
 
 import pyarrow as pa
 
-__all__ = ["ShapeSet", "read", "representative_points"]
+from . import _core
+
+__all__ = ["ShapeSet", "contains", "contains_regular", "read", "representative_points"]
 
 _GEOJSON_TYPES = {"Polygon", "MultiPolygon", "Feature", "FeatureCollection"}
 _RESERVED_COLUMNS = frozenset(
@@ -66,7 +68,7 @@ class ShapeSet:
     part_offsets: pa.Array
     shape_offsets: pa.Array
     bbox: pa.Table
-    # filled by `contains` (S3) with the built C++ PolygonSet
+    # the built C++ PolygonSet, cached by `contains` / `contains_regular`
     _polygon_set: Any = field(default=None, repr=False)
 
     def __len__(self) -> int:
@@ -604,6 +606,53 @@ def representative_points(shape_set: ShapeSet) -> tuple[list[float], list[float]
         lons.append(_wrap_lon(sum(x[lo:hi]) / (hi - lo)))
         lats.append(sum(y[lo:hi]) / (hi - lo))
     return lats, lons
+
+
+def _polygon_set(shape_set: ShapeSet) -> _core.PolygonSet:
+    """The C++ `PolygonSet` of `shape_set`, built on first use and cached on it."""
+    if shape_set._polygon_set is None:
+        shape_set._polygon_set = _core.PolygonSet(
+            shape_set.x,
+            shape_set.y,
+            shape_set.ring_offsets,
+            shape_set.part_offsets,
+            shape_set.shape_offsets,
+        )
+    return shape_set._polygon_set
+
+
+def _as_float64(values: Any) -> pa.Array:
+    array = values if isinstance(values, pa.Array) else pa.array(values)
+    if isinstance(array, pa.ChunkedArray):  # pragma: no cover - defensive
+        array = array.combine_chunks()
+    return array if array.type == pa.float64() else array.cast(pa.float64())
+
+
+def contains(shape_set: ShapeSet, lats: Any, lons: Any) -> pa.Table:
+    """The (shape, point) memberships of the points (lats[i], lons[i]) in the shapes of `shape_set`.
+
+    Returns a table with columns ``shape_id`` (uint32) and ``point_index`` (int64), sorted by shape and then
+    point. A point inside several shapes appears once for each of them. The rule is the one of section 3 of
+    ``docs/plans/shapes.md`` (a point on an edge shared by two shapes belongs to the east / north one). The
+    result is bit identical to `_reference_contains`. The GIL is released while it runs.
+    """
+    out = _polygon_set(shape_set).contains(_as_float64(lats), _as_float64(lons))
+    return pa.table(out)
+
+
+def contains_regular(
+    shape_set: ShapeSet, lat_axis: Any, lon_axis: Any, lat_major: bool = True
+) -> pa.Table:
+    """`contains` for the grid that is the product of the 1-D axes `lat_axis` and `lon_axis`.
+
+    ``point_index`` is ``i * len(lon_axis) + j`` when `lat_major` (the default: latitude varies slowest, C order
+    of a (lat, lon) array), else ``j * len(lat_axis) + i``. The result equals `contains` on the flattened grid.
+    It scans each latitude row once instead of testing every point, so it is much faster on large grids.
+    """
+    out = _polygon_set(shape_set).contains_regular(
+        _as_float64(lat_axis), _as_float64(lon_axis), lat_major
+    )
+    return pa.table(out)
 
 
 def _reference_contains(shape_set: ShapeSet, lats: Any, lons: Any) -> pa.Table:
