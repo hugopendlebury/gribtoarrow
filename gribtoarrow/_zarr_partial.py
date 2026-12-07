@@ -12,12 +12,16 @@ an inner chunk of a shard. Requests are grouped by cell, then
 
 1. cells already decoded in the chunk cache are served from it;
 2. shard indexes (cached) are fetched for the sharded cells, all with one ``get_many``;
-3. the blosc headers (cached) of the other cells are fetched with one ``get_many`` (a fixed first range, usually all
-   there is to know);
-4. each cell is decided: the blocks to fetch, or the whole cell when they are more than ``partial_threshold`` of its
-   blocks (or when blosc cannot be split);
-5. the block ranges and the whole cells are fetched with one ``get_many`` (the store merges nearby ranges);
-6. everything is decoded in a thread pool (the native decoders release the GIL); whole cells enter the chunk cache.
+3. the blocks wanted of a cell are *predicted* from the blosc parameters of the array (one header per array is read
+   first: every full chunk of an array has the same block size): a cell expected to need more than
+   ``partial_threshold`` of its blocks is fetched whole at once, with no header probe;
+4. the blosc headers (cached) of the other cells are fetched with one ``get_many`` (a fixed first range, usually all
+   there is to know) and each cell is decided for real: the blocks to fetch, or the whole cell when they are more than
+   ``partial_threshold`` of its blocks (or when blosc cannot be split);
+5. the block ranges and the whole cells are fetched with one ``get_many`` (the store merges nearby ranges), the next
+   batch of cells being fetched while this one is decoded;
+6. only the blocks holding the wanted items are decompressed, in a thread pool (the native decoders release the GIL),
+   also from a whole cell: a point read never decodes a whole chunk and does not fill the chunk cache.
 
 The result is bit-identical to decoding the whole chunks: the same native decoders run, only on fewer blocks.
 """
@@ -25,9 +29,11 @@ The result is bit-identical to decoding the whole chunks: the same native decode
 from __future__ import annotations
 
 import math
+import struct
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
@@ -51,8 +57,38 @@ _HEADER_CACHE_ENTRIES = 65_536
 _INDEX_CACHE_ENTRIES = 1 << 20  # inner chunk entries, over all shards
 
 
-#: cells fetched and decoded per round of `_Planner.gather` (bounds the compressed bytes held at once)
+#: cells fetched and decoded per round of `_Planner.gather` (bounds the compressed bytes held at once) ...
 _BATCH_CELLS = 32
+#: ... and the (estimated) compressed bytes of a round: a cell of a 85 MB chunk makes a round of its own (up to `_PREFETCH` + 1 rounds are in memory at once)
+_BATCH_BYTES = 6 * 2**20
+#: rounds being fetched at once (the fetching of a round does not wait for the decoding of the one before)
+_PREFETCH = 3
+
+#: what is known of the blosc chunks of an array which has been seen: all full chunks of an array share these
+_PROBE = "probe"  # no prediction (memcpyed, blosc2, odd block size): read the header of every cell
+_WHOLE = "whole"  # not blosc: every cell is read whole
+
+
+class _Geometry:
+    """Blosc parameters of the chunks of one array (from the first 16 bytes of one of them)."""
+
+    __slots__ = ("blocksize", "cbytes", "nbytes", "typesize")
+
+    def __init__(self, typesize: int, nbytes: int, blocksize: int, cbytes: int) -> None:
+        self.typesize, self.nbytes, self.blocksize, self.cbytes = typesize, nbytes, blocksize, cbytes
+
+    @staticmethod
+    def parse(first: bytes) -> _Geometry | str:
+        if len(first) < 16:
+            return _PROBE
+        flags = first[2]
+        if flags & 0x2 or (flags & 0x5) == 0x5:  # memcpyed, or the extended blosc2 header
+            return _PROBE
+        typesize = first[3]
+        nbytes, blocksize, cbytes = struct.unpack_from("<III", first, 4)
+        if typesize <= 0 or blocksize <= 0 or nbytes <= 0 or blocksize % typesize:
+            return _PROBE
+        return _Geometry(typesize, nbytes, blocksize, cbytes)
 
 
 class _Lru:
@@ -167,6 +203,8 @@ class _Planner:
         self.threshold = threshold
         self.headers = _Lru(_HEADER_CACHE_ENTRIES)
         self.indexes = _Lru(_INDEX_CACHE_ENTRIES)
+        self.geometry: dict[str, _Geometry | str] = {}  # per array path
+        self._network: ThreadPoolExecutor | None = None
 
     # ---- decoding of whole cells -----------------------------------------------------------------------------------
 
@@ -412,22 +450,21 @@ class _Planner:
                 rest.append(cell)
             else:
                 cell.decoded = found
-        # in batches, so that the compressed bytes of thousands of chunks are not all in memory at once
-        for lo in range(0, len(rest), _BATCH_CELLS):
-            batch = rest[lo : lo + _BATCH_CELLS]
-            self.locate(batch)
-            partial_ok = self.threshold > 0
-            whole: list[_Cell] = []
-            probing: list[_Cell] = []
-            for cell in batch:
-                if cell.location == "empty" or not (partial_ok and cell.array.partial):
-                    whole.append(cell)
-                else:
-                    probing.append(cell)
-            partial: list[_Cell] = []
-            if probing:
-                self._probe(probing, partial, whole)
-            self._read(partial, whole)
+        self._learn_geometry(rest)
+        batches = self._batches(rest)
+        # in batches, so that the compressed bytes of thousands of chunks are not all in memory at once; the network
+        # side of the next batch (locating, probing, fetching) runs while the current one is decoded
+        if len(batches) == 1:
+            self._decode(*self._fetch(batches[0]))
+        elif batches:
+            if self._network is None:
+                self._network = ThreadPoolExecutor(max_workers=_PREFETCH, thread_name_prefix="gribtoarrow-zarr-net")
+            window = [self._network.submit(self._fetch, b) for b in batches[:_PREFETCH]]
+            for k in range(len(batches)):
+                state = window[k].result()
+                if k + _PREFETCH < len(batches):
+                    window.append(self._network.submit(self._fetch, batches[k + _PREFETCH]))
+                self._decode(*state)
 
         # hand the values back to the requests
         slots: list[list[pa.Array | None]] = [[None] * n for _, n in meta]
@@ -446,10 +483,89 @@ class _Planner:
             out.append(joined.take(pc.sort_indices(order)))
         return out
 
-    def _probe(
-        self, probing: list[_Cell], partial: list[_Cell], whole: list[_Cell]
-    ) -> None:
-        """Get the blosc header of each cell and decide: the blocks to fetch (``partial``) or the whole cell."""
+    # ---- what is known of an array: predicting instead of probing ---------------------------------------------------
+
+    def _learn_geometry(self, cells: Sequence[_Cell]) -> None:
+        """Read the blosc header of one cell of every array not seen yet, so that the other cells can be predicted."""
+        if self.threshold <= 0:
+            return
+        samples: dict[str, _Cell] = {}
+        for cell in cells:
+            path = cell.array.path
+            if cell.array.partial and path not in self.geometry and path not in samples:
+                samples[path] = cell
+        if not samples:
+            return
+        chosen = list(samples.values())
+        self.locate(chosen)
+        self._fetch_headers([c for c in chosen if c.location != "empty"], learn=True)
+
+    def _predicted_fraction(self, cell: _Cell) -> float | None:
+        """The fraction of the blocks of the cell its items touch, worked out from the geometry of the array (1.0 when
+        every cell of the array is read whole); None when it cannot be predicted."""
+        geometry = self.geometry.get(cell.array.path)
+        if geometry is None or geometry == _PROBE:
+            return None
+        if geometry == _WHOLE:
+            return 1.0
+        assert isinstance(geometry, _Geometry) and cell.items is not None
+        items = cell.items
+        if not len(items):
+            return None
+        blocks = pc.count_distinct(pc.divide(pc.multiply(items, geometry.typesize), geometry.blocksize)).as_py()
+        return blocks / -(-geometry.nbytes // geometry.blocksize)
+
+    def _predicts_whole(self, cell: _Cell) -> bool:
+        """True when the predicted blocks are more than the threshold: the whole cell is then fetched without probing
+        it. Only a prediction: the header of the data fetched is the one decoded with, so a cell which differs from the
+        others is still read correctly."""
+        fraction = self._predicted_fraction(cell)
+        return fraction is not None and fraction > self.threshold
+
+    def _batches(self, cells: Sequence[_Cell]) -> list[list[_Cell]]:
+        out: list[list[_Cell]] = []
+        current: list[_Cell] = []
+        size = 0
+        for cell in cells:
+            geometry = self.geometry.get(cell.array.path)
+            estimate = 0
+            if isinstance(geometry, _Geometry):
+                fraction = self._predicted_fraction(cell)
+                estimate = int(geometry.cbytes * (1.0 if fraction is None else fraction))
+            if current and (len(current) >= _BATCH_CELLS or size + estimate > _BATCH_BYTES):
+                out.append(current)
+                current, size = [], 0
+            current.append(cell)
+            size += estimate
+        if current:
+            out.append(current)
+        return out
+
+    # ---- one batch ---------------------------------------------------------------------------------------------------
+
+    def _fetch(self, batch: list[_Cell]) -> tuple[list[_Cell], list[_Cell]]:
+        """Locate the cells, decide for each the blocks or the whole bytes, and fetch them. Returns ``(partial, whole)``."""
+        self.locate(batch)
+        partial_ok = self.threshold > 0
+        whole: list[_Cell] = []
+        probing: list[_Cell] = []
+        for cell in batch:
+            if cell.location == "empty" or not (partial_ok and cell.array.partial):
+                whole.append(cell)
+            elif self.headers.get((cell.key, cell.offset)) is None and self._predicts_whole(cell):
+                whole.append(cell)  # no probe: it would be followed by the whole cell anyway
+            else:
+                probing.append(cell)
+        partial: list[_Cell] = []
+        if probing:
+            self._probe(probing, partial, whole)
+        self._fetch_ranges(partial, whole)
+        return partial, whole
+
+    def _fetch_headers(self, probing: list[_Cell], learn: bool = False) -> None:
+        """Get the blosc header of each cell (cached headers are reused). Sets ``cell.header``; ``cell.data`` when the
+        probe brought the whole cell; ``location = "empty"`` for a cell not stored. ``learn``: only to warm the header
+        and geometry caches (the cells are read again)."""
         store = self.source.store
         need: dict[tuple[str, int], list[_Cell]] = {}
         for cell in probing:
@@ -458,46 +574,56 @@ class _Planner:
                 cell.header = header
             else:
                 need.setdefault((cell.key, cell.offset), []).append(cell)
-        if need:
-            keys = list(need)
-            requests = []
-            for key, offset in keys:
-                length = need[(key, offset)][0].length
-                requests.append(
-                    (
-                        key,
-                        offset,
-                        HEADER_PROBE if length is None else min(length, HEADER_PROBE),
-                    )
-                )
-            fetched = store.get_many(requests)
-            more: list[tuple[tuple[str, int], int]] = []
-            for k, first, request in zip(keys, fetched, requests):
-                members = need[k]
-                if first is None:  # the chunk is not stored: fill
+        if not need:
+            return
+        keys = list(need)
+        requests = []
+        for key, offset in keys:
+            length = need[(key, offset)][0].length
+            requests.append((key, offset, HEADER_PROBE if length is None else min(length, HEADER_PROBE)))
+        fetched = store.get_many(requests)
+        more: list[tuple[tuple[str, int], int]] = []
+        for k, first, request in zip(keys, fetched, requests):
+            members = need[k]
+            if first is None:  # the chunk is not stored: fill
+                if not learn:
                     for cell in members:
                         cell.location = "empty"
-                    continue
-                complete = len(first) < request[2] or (
-                    members[0].length is not None and len(first) >= members[0].length
-                )  # type: ignore[operator]
-                if complete:  # the whole object came with the probe
+                continue
+            array = members[0].array
+            complete = len(first) < request[2] or (
+                members[0].length is not None and len(first) >= members[0].length
+            )  # type: ignore[operator]
+            try:
+                hl = array.core.blosc_header_length(first[:16])
+            except ValueError:  # not blosc after all: the whole chunk
+                self.geometry[array.path] = _WHOLE
+                if complete and not learn:
                     for cell in members:
                         cell.data = first
-                    continue
-                try:
-                    hl = members[0].array.core.blosc_header_length(first[:16])
-                except ValueError:
-                    continue  # not blosc after all: the whole chunk
-                if hl > len(first):
-                    more.append((k, hl))
-                else:
-                    self._set_header(k, members, first[:hl])
-            if more:
-                extra = store.get_many([(k[0], k[1], hl) for k, hl in more])
-                for (k, hl), data in zip(more, extra):
-                    if data is not None and len(data) >= hl:
-                        self._set_header(k, need[k], data[:hl])
+                continue
+            if learn or array.path not in self.geometry:
+                self.geometry[array.path] = _Geometry.parse(first)
+            if complete:  # the whole object came with the probe
+                if hl <= len(first):
+                    self.headers.put(k, first[:hl])
+                if not learn:
+                    for cell in members:
+                        cell.data = first
+                continue
+            if hl > len(first):
+                more.append((k, hl))
+            else:
+                self._set_header(k, members, first[:hl])
+        if more:
+            extra = store.get_many([(k[0], k[1], hl) for k, hl in more])
+            for (k, hl), data in zip(more, extra):
+                if data is not None and len(data) >= hl:
+                    self._set_header(k, need[k], data[:hl])
+
+    def _probe(self, probing: list[_Cell], partial: list[_Cell], whole: list[_Cell]) -> None:
+        """Get the blosc header of each cell and decide: the blocks to fetch (``partial``) or the whole cell."""
+        self._fetch_headers(probing)
         for cell in probing:
             if cell.location == "empty" or cell.data is not None or cell.header is None:
                 whole.append(cell)
@@ -514,86 +640,68 @@ class _Planner:
                 cell.ranges = plan
                 partial.append(cell)
 
-    def _set_header(
-        self, key: tuple[str, int], members: list[_Cell], header: bytes
-    ) -> None:
+    def _set_header(self, key: tuple[str, int], members: list[_Cell], header: bytes) -> None:
         self.headers.put(key, header)
         for cell in members:
             cell.header = header
 
-    def _read(self, partial: list[_Cell], whole: list[_Cell]) -> None:
-        """Fetch the blocks and the whole cells (one ``get_many``) and decode them all."""
-        cache = self.source.cache
+    def _fetch_ranges(self, partial: list[_Cell], whole: list[_Cell]) -> None:
+        """Fetch the blocks of the partial cells and the whole cells that are not in hand (one ``get_many``)."""
         requests: list[tuple[str, int | None, int | None]] = []
         for cell in partial:
             assert cell.ranges is not None
             for offset, length in cell.ranges:
                 requests.append((cell.key, cell.offset + offset, length))
-        owned: list[_Cell] = []
-        waiting: list[tuple[_Cell, Any]] = []
-        fetching: list[_Cell] = []
-        for cell in whole:
-            kind, value = cache.claim(cell.cache_key)
-            if kind == "hit":
-                cell.decoded = value
-            elif kind == "wait":
-                waiting.append((cell, value))
-            else:
-                owned.append(cell)
-                if cell.location == "stored" and cell.data is None:
-                    fetching.append(cell)
-                    requests.append(self._whole_request(cell))
-        try:
-            datas = self.source.store.get_many(requests) if requests else []
-            position = 0
-            for cell in partial:
-                assert cell.ranges is not None
-                pieces = []
-                for offset, _ in cell.ranges:
-                    piece = datas[position]
-                    position += 1
-                    if piece is None:
-                        raise FileNotFoundError(cell.key)
-                    pieces.append((offset, piece))
-                cell.data = None
-                cell.pieces = pieces
-            for cell in fetching:
-                cell.data = datas[position]
-                datas[position] = None  # the cell owns the compressed bytes now: freed as soon as it is decoded
+        fetching = [c for c in whole if c.location == "stored" and c.data is None]
+        requests.extend(self._whole_request(c) for c in fetching)
+        datas = self.source.store.get_many(requests) if requests else []
+        position = 0
+        for cell in partial:
+            assert cell.ranges is not None
+            pieces = []
+            for offset, _ in cell.ranges:
+                piece = datas[position]
                 position += 1
-            del datas
+                if piece is None:
+                    raise FileNotFoundError(cell.key)
+                pieces.append((offset, piece))
+            cell.data = None
+            cell.pieces = pieces
+        for cell in fetching:
+            cell.data = datas[position]
+            datas[position] = None  # the cell owns the compressed bytes now: freed as soon as it is decoded
+            position += 1
 
-            def decode(cell: _Cell) -> None:
-                array = cell.array
-                if cell in owned_set:
-                    cell.decoded = self.decode_whole(
-                        array, cell.data if cell.location == "stored" else None, True
-                    )
-                    cell.data = None
-                    if cell.items is not None and len(cell.items):
-                        # keep only the requested values; the decoded chunk goes to the cache (bounded) right away,
-                        # so that the decoded chunks of a big gather are not all alive at once
-                        cell.values = cell.decoded.take(cell.items)
-                        cache.put(cell.cache_key, cell.decoded)
-                        cell.decoded = None
-                else:
-                    mask = bool(array.mask_fill)
-                    out = array.core.blosc_decode_items(
-                        cell.header, cell.pieces, cell.items, mask
-                    )
-                    cell.values = _flat(pa.table(out).column(0))
+    def _decode(self, partial: list[_Cell], whole: list[_Cell]) -> None:
+        """Decode the requested items of the cells. A whole cell is *not* decoded whole: only the blocks holding its
+        items are decompressed from the bytes in hand, and nothing enters the chunk cache (the items of every request
+        for a cell are decoded together, and a point read rarely meets the same chunk again; whole-field reads use
+        the cache)."""
+        whole_set = set(whole)
 
-            owned_set = set(owned)
-            self._map(decode, [*partial, *owned])
-        except BaseException as error:
-            for cell in owned:
-                cache.fail(cell.cache_key, error)
-            raise
-        for cell in owned:
-            if cell.decoded is not None:
-                cache.put(cell.cache_key, cell.decoded)
-        for cell, future in waiting:
-            cell.decoded = future.result()
+        def decode(cell: _Cell) -> None:
+            array = cell.array
+            assert cell.items is not None
+            mask = bool(array.mask_fill)
+            if cell in whole_set:
+                data = cell.data if cell.location == "stored" else None
+                cell.data = None
+                if data is not None and array.partial and self.threshold > 0:
+                    try:
+                        header = data[: array.core.blosc_header_length(data[:16])]
+                        out = array.core.blosc_decode_items(header, [(0, data)], cell.items, mask)
+                    except ValueError:  # not decodable by blocks: decode the whole cell
+                        pass
+                    else:
+                        cell.values = _flat(pa.table(out).column(0))
+                        return
+                cell.values = self.decode_whole(array, data, True).take(cell.items)
+            else:
+                out = array.core.blosc_decode_items(cell.header, cell.pieces, cell.items, mask)
+                cell.values = _flat(pa.table(out).column(0))
+                cell.pieces = []
+
+        self._map(decode, [*partial, *whole])
 
 
 def cell_geometry(

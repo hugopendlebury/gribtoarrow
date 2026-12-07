@@ -178,19 +178,31 @@ std::vector<uint8_t> blosc_decode_items(const ArrayMeta& meta, const uint8_t* he
             std::memcpy(out.data() + k * ts, find_bytes(pieces, kHeader + items[k] * p->h.typesize, p->h.typesize), ts);
         }
     } else {
-        // Compacted chunk: header, a rewritten offset table, and only the needed blocks, packed.
-        const std::vector<int64_t> blocks = needed_blocks(*p, items);
-        std::vector<uint8_t> compact(static_cast<size_t>(p->h.header_length));
-        std::memcpy(compact.data(), header, static_cast<size_t>(kHeader));
-        std::vector<int64_t> newstart(static_cast<size_t>(p->h.nblocks), p->h.header_length);
-        for (int64_t b : blocks) {
-            const int64_t len = p->end[b] - p->start[b];
-            const uint8_t* src = find_bytes(pieces, p->start[b], len);
-            newstart[b] = static_cast<int64_t>(compact.size());
-            compact.insert(compact.end(), src, src + len);
+        // The pieces may be the whole chunk (one piece from offset 0 covering `cbytes`): then it is a valid blosc chunk
+        // as it is and only the blocks holding the items get decompressed, with no copy.
+        // Otherwise: a compacted chunk, header, a rewritten offset table, and only the needed blocks, packed.
+        std::vector<uint8_t> compact;
+        const uint8_t* base;
+        size_t base_size;
+        if (pieces.size() == 1 && pieces[0].offset == 0 && static_cast<int64_t>(pieces[0].size) >= p->h.cbytes) {
+            base = pieces[0].data;
+            base_size = static_cast<size_t>(p->h.cbytes);
+        } else {
+            const std::vector<int64_t> blocks = needed_blocks(*p, items);
+            compact.resize(static_cast<size_t>(p->h.header_length));
+            std::memcpy(compact.data(), header, static_cast<size_t>(kHeader));
+            std::vector<int64_t> newstart(static_cast<size_t>(p->h.nblocks), p->h.header_length);
+            for (int64_t b : blocks) {
+                const int64_t len = p->end[b] - p->start[b];
+                const uint8_t* src = find_bytes(pieces, p->start[b], len);
+                newstart[b] = static_cast<int64_t>(compact.size());
+                compact.insert(compact.end(), src, src + len);
+            }
+            for (int64_t b = 0; b < p->h.nblocks; b++) wr32(compact.data() + kHeader + 4 * b, static_cast<uint32_t>(newstart[b]));
+            wr32(compact.data() + 12, static_cast<uint32_t>(compact.size()));
+            base = compact.data();
+            base_size = compact.size();
         }
-        for (int64_t b = 0; b < p->h.nblocks; b++) wr32(compact.data() + kHeader + 4 * b, static_cast<uint32_t>(newstart[b]));
-        wr32(compact.data() + 12, static_cast<uint32_t>(compact.size()));
 
         // Items sorted by index, so each block is decompressed once.
         std::vector<size_t> pos(items.size());
@@ -204,7 +216,7 @@ std::vector<uint8_t> blosc_decode_items(const ArrayMeta& meta, const uint8_t* he
             while (e < pos.size() && items[pos[e]] / items_per_block == block) e++;
             const int64_t lo = items[pos[g]], hi = items[pos[e - 1]];
             tmp.resize(static_cast<size_t>(hi - lo + 1) * ts);
-            const int rc = blosc_getitem_into(compact.data(), compact.size(), static_cast<int>(lo), static_cast<int>(hi - lo + 1),
+            const int rc = blosc_getitem_into(base, base_size, static_cast<int>(lo), static_cast<int>(hi - lo + 1),
                                               tmp.data(), tmp.size());
             if (rc < 0 || static_cast<size_t>(rc) != tmp.size()) fail("getitem failed (code " + std::to_string(rc) + ")");
             for (size_t k = g; k < e; k++) {
