@@ -36,7 +36,7 @@ Natural Earth (used for benchmarks only) is public domain.
 | WKT / WKB | Accepted only when shapely is importable (`shapely.from_wkt` / `from_wkb` → `__geo_interface__`). Otherwise there is a clear ImportError. |
 | Geometry types | Polygon and MultiPolygon only. Anything else raises ValueError naming the shape. |
 | CRS | Assume WGS84 lon/lat. A geographic .prj (GEOGCS, any datum) is accepted as is. A projected .prj, a GeoJSON legacy `crs` that is not CRS84/EPSG:4326, or a GeoDataFrame with a projected `.crs` is reprojected with pyproj if installed (GeoDataFrame: `to_crs(4326)`). Otherwise ValueError. |
-| What is "inside" | The **grid point** (the cell centre) is in the polygon. This is the regionmask/rasterio default (`all_touched=False`). Edges are straight in lon/lat. Even-odd rule per polygon part (holes work, winding is ignored), and the union of the parts of a MultiPolygon. No `all_touched` in v1. |
+| What is "inside" | The **grid point** (the cell centre) is in the polygon. This is the regionmask/rasterio default (`all_touched=False`). Edges are straight in lon/lat. Even-odd rule per polygon part (holes work, winding is ignored), and the union of the parts of a MultiPolygon. Overridable with `cells=` (§2a); `"centre"` is the default (user decision 2026-12-07) and must be documented as such in docstrings and README. |
 | Boundary | A half-open crossing rule. A point exactly on an edge shared by two adjacent shapes belongs to exactly one of them, so country tilings never double count. |
 | Overlapping shapes | One row per (grid point, shape). A point inside 3 shapes gives 3 rows. |
 | Labels | The `shape` column, `dictionary<int32, utf8>`, plus `shape_id` (uint32, position of the shape in the input). |
@@ -54,6 +54,7 @@ def with_shapes(
     label: str | Sequence[str] | None = None,
     properties: Sequence[str] | bool = False,
     if_empty: Literal["nearest", "skip"] = "nearest",
+    cells: Literal["centre", "touched", "fraction"] = "centre",
 ) -> Self: ...
 
 # Zarr only, batched like extract_points (same rows / order / schema as
@@ -133,6 +134,44 @@ a key missing in a feature gives null. Column types come from `pa.array(values)`
 - `ValueError("with_shapes and with_locations can not be used together on one reader: use one reader for each")`. Raised by whichever is called second.
 - `ValueError("if_empty must be 'nearest' or 'skip'")`
 - `ValueError("No shapes given")` (empty input)
+
+## 2a. `cells=`: which grid cells count as inside (user decision 2026-12-07)
+
+| Value | Rule | Extra column | Comparable to |
+|---|---|---|---|
+| `"centre"` (**default**) | the grid point (cell centre) is inside (§3). Shared borders: exactly one shape | none | regionmask default, rasterio/GDAL `all_touched=False` |
+| `"touched"` | the cell polygon and the shape intersect with positive area (cells merely sharing a corner/edge with the shape outline do not count). A cell on a border belongs to every shape it overlaps | none | rasterio/GDAL `all_touched=True` |
+| `"fraction"` | as `"touched"`, plus the exact fraction of the cell area inside the shape | `fraction: float32` in (0, 1], placed after `shape` | exactextract, xagg, xESMF SpatialAverager; regionmask `mask_3D_frac_approx` (approximate) |
+
+- **Cell bounds** (needed only for touched/fraction), computed once per grid and cached with the membership:
+  - **Regular lat/lon and reduced/regular Gaussian:** edges are midway between neighbouring points along each axis, and the outer edges mirror the inner spacing. Latitudes are clamped to [-90, 90]. Global longitude wraps, so the first cell's west edge is the midpoint with the last point.
+  - **Other grids (Lambert, polar stereographic, curvilinear Zarr):** corners are the mean of the 4 surrounding centres, with edge corners extrapolated (the cf_xarray / xESMF method). Cells are quadrilaterals in lon/lat.
+  - Unstructured grids, and GRIB grid types without a 2-D (Ni, Nj) layout, raise `ValueError("cells='touched'/'fraction' needs a structured grid; use cells='centre'")`.
+- **Fraction:**
+  - Clip the cell polygon against each part of the shape with Sutherland–Hodgman against the shape's edges, or Greiner–Hormann for non-convex shapes; implementer's choice, but it must be exact to 1e-9 vs shapely.
+  - Area in lon/lat (planar). This is consistent with straight edges in lon/lat (§3). The cos(lat) area weight is the user's step, as in the README recipe.
+  - Holes are subtracted. Antimeridian and poles follow §3: clip in the normalised (unwrapped) frame, using the same ±360 candidates as the point test.
+- **Fast path:**
+  - A cell whose 4 corners are all strictly inside one part and which crosses no edge (bbox test against edge buckets) has fraction 1 with no clipping.
+  - A cell whose bbox misses the shape bbox is skipped.
+  - Only cells crossing the outline are clipped.
+- **Interactions:**
+  - `if_empty="nearest"` applies under every mode. With touched/fraction it only triggers for shapes smaller than any cell overlap, i.e. none. The nearest row gets `fraction` = clipped fraction, or 1.0 if zero.
+  - `fraction` column type and position are part of the schema only when `cells="fraction"`.
+  - Errors:
+    - `ValueError("cells must be 'centre', 'touched' or 'fraction'")`
+    - the structured-grid error above.
+- **Docs (S6):**
+  - The README states the default (`centre`) and the three modes, with the table above.
+  - The recipe gives an area-weighted mean with fraction: `sum(v*f*cos(lat))/sum(f*cos(lat))`.
+  - Note that under `touched`/`fraction` border cells appear in several shapes.
+- **Tests (S3b):**
+  - Fractions vs `shapely.intersection(cell, shape).area / cell.area` (abs 1e-9).
+  - The sum over a tiling of shapes is 1 per covered cell.
+  - `touched` == (fraction > 0).
+  - `centre` ⊆ `touched`.
+  - Antimeridian/polar fixtures.
+  - Lambert-grid bounds sanity (cells tile without gaps: summed planar area equals the hull area within 1e-6).
 
 ## 3. Geometry rules (exact)
 
@@ -305,8 +344,9 @@ Consequences to document:
 | S1 | Haiku | Fixtures and generator script, `sdist.include`, dev dependencies (pyshp, shapely), extra `shapes = ["pyshp>=2.3"]` | `tests/data/shapes/**`, `pyproject.toml`, `uv.lock` | fixtures as in §5; `uv sync` works | – |
 | S2 | Sonnet | `gribtoarrow/shapes.py`: parsing (§2), normalisation (§3), labels/properties, errors, CRS, `_reference_contains` | `gribtoarrow/shapes.py`, `__init__.py` (export `shapes`) | parsing / label / error / CRS tests of §5 pass; ty + ruff clean | S1 |
 | S3 | Sonnet | C++ `PolygonSet` (banded + regular scanline), bindings, `_core.pyi`, `shapes.contains` | `src/polygons.hpp`, `src/module.cpp`, `CMakeLists.txt`, `gribtoarrow/_core.pyi` | bit identical to `_reference_contains` and between the two paths; shapely cross-check; GIL released | S2 (reference) |
-| S4 | Sonnet | GRIB integration: `setShapes`, `GribLocationData` build, `if_empty`, `get_data_in_shapes`, `_BaseReader.with_shapes`, mutual exclusion, shared `_located_table` | `src/gribreader.*`, `src/gribmessage.*`, `gribtoarrow/_reader.py`, `_api.py` (protocol) | GRIB reader tests of §5; existing suite unchanged | S3, **G2 merged** |
-| S5 | Sonnet | Zarr integration: shapes branch of `_located`, `get_data_in_shapes`, `extract_shapes`, cache info | `gribtoarrow/_zarr.py`, `_zarr_locations.py` | Zarr and GRIB vs Zarr tests of §5, including the partial-read assertion | S4 |
+| S3b | Sonnet | Cell bounds per grid type (cached), `touched` and exact `fraction` membership (§2a) in C++, bindings, `shapes.contains(..., cells=)` | `src/polygons.hpp`, new `src/cellbounds.hpp`, `src/module.cpp`, `_core.pyi`, `gribtoarrow/shapes.py`, tests | §2a tests | S3 |
+| S4 | Sonnet | GRIB integration (passes `cells`, adds `fraction` column): `setShapes`, `GribLocationData` build, `if_empty`, `get_data_in_shapes`, `_BaseReader.with_shapes`, mutual exclusion, shared `_located_table` | `src/gribreader.*`, `src/gribmessage.*`, `gribtoarrow/_reader.py`, `_api.py` (protocol) | GRIB reader tests of §5; existing suite unchanged | S3, **G2 merged** |
+| S5 | Sonnet | Zarr integration (passes `cells`): shapes branch of `_located`, `get_data_in_shapes`, `extract_shapes`, cache info | `gribtoarrow/_zarr.py`, `_zarr_locations.py` | Zarr and GRIB vs Zarr tests of §5, including the partial-read assertion | S4 |
 | S6 | Haiku | README "Selecting regions with shapes" (inputs, labels, schema, boundary rule, polars/duckdb area-weighted mean recipe), "What changed" entry, docstrings | `README.md` | examples run on the fixtures | S5 |
 | S7 | Sonnet | Benchmarks §6 and a `RESULTS.md` section | `benchmarks/**` | numbers and verify counts recorded | S5 |
 
