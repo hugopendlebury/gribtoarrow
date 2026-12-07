@@ -858,8 +858,8 @@ class _ShapeSelection(NamedTuple):
     shape_set: _shapes.ShapeSet
     #: one row per shape: shape_id (uint32), shape (dictionary<int32, utf8>), the properties asked for
     passthrough: pa.Table
-    if_empty: str
-    cells: str
+    if_empty: Literal["nearest", "skip"]
+    cells: Literal["centre", "touched", "fraction"]
 
 
 _SHAPES_AND_LOCATIONS = "with_shapes and with_locations can not be used together on one reader: use one reader for each"

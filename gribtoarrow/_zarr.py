@@ -628,9 +628,12 @@ class _Located:
         hits: _zarr_locations.Hits,
         passthrough: pa.Table,
         candidates: _zarr_locations.Candidates | None = None,
+        fraction: pa.Array | None = None,
     ) -> None:
         self.hits = hits
         self.passthrough = passthrough
+        #: shapes only: the float32 fraction of each cell inside its shape (``cells="fraction"``)
+        self.fraction = fraction
         #: the candidate grid points of the locations, for the options other than the default
         self.candidates = candidates
 
@@ -895,25 +898,63 @@ class ZarrField:
             return self._with_candidates(located)
         n = len(located.hits.rows)
         values = self._gather(located.hits.index)
+        return self._located_table(
+            located.passthrough,
+            n,
+            [
+                ("distance", located.hits.distance),
+                ("nearestlatitude", located.hits.nearest_latitude),
+                ("nearestlongitude", located.hits.nearest_longitude),
+                ("value", values),
+            ],
+        )
+
+    def _located_table(self, passthrough: pa.Table, n: int, tail: list[tuple[str, Any]]) -> pa.Table:
+        """The pass through columns, parameterId, modelNo, forecast_date, datetime, then `tail` (shared by
+        `get_data_with_locations` and `get_data_in_shapes`)."""
         valid = self.valid_time
         reference = self.reference_time or valid
         timestamp = pa.timestamp("us")
-        names = list(located.passthrough.column_names)
-        columns: list[Any] = list(located.passthrough.columns)
+        names = list(passthrough.column_names)
+        columns: list[Any] = list(passthrough.columns)
         for name, column in (
             ("parameterId", _repeat(None, pa.int32(), n)),
             ("modelNo", _repeat(None, pa.uint8(), n)),
             ("forecast_date", _repeat(reference, timestamp, n)),
             ("datetime", _repeat(valid, timestamp, n)),
-            ("distance", located.hits.distance),
-            ("nearestlatitude", located.hits.nearest_latitude),
-            ("nearestlongitude", located.hits.nearest_longitude),
-            ("value", values),
+            *tail,
         ):
             names.append(name)
             columns.append(column)
         return pa.Table.from_arrays(
             [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns], names=names
+        )
+
+    def get_data_in_shapes(self) -> pa.Table:
+        """
+        The values at the grid points inside the shapes given to `ZarrReader.with_shapes`.
+
+        Returns
+        -------
+        pyarrow.Table
+            The same columns as `GribMessage.get_data_in_shapes`: ``shape_id``, ``shape``, ``fraction`` (only with
+            ``cells="fraction"``), the requested properties, ``parameterId`` (null: Zarr has none), ``modelNo`` (null),
+            ``forecast_date``, ``datetime``, ``latitude``, ``longitude`` (the grid point) and ``value`` (null where
+            missing). One row per (shape, grid point), by shape and then C order of the spatial dimensions. Only the
+            chunks, blocks or inner chunks holding those points are read.
+        """
+        if self._reader._shapes is None:
+            raise ArrowGenericException("No shapes have been set on the reader: use with_shapes")
+        located = self._reader._located(self._var)
+        values = self._gather(located.hits.index)
+        return self._located_table(
+            located.passthrough,
+            len(located.hits.rows),
+            [
+                ("latitude", located.hits.nearest_latitude),
+                ("longitude", located.hits.nearest_longitude),
+                ("value", values),
+            ],
         )
 
     def _with_candidates(self, located: _Located) -> pa.Table:
@@ -930,31 +971,16 @@ class ZarrField:
             options.valid,
             options.idw,
         )
-        n = chosen.num_rows
         passthrough = located.passthrough.take(chosen.column("row_index"))
-        valid = self.valid_time
-        reference = self.reference_time or valid
-        timestamp = pa.timestamp("us")
-        names = list(passthrough.column_names)
-        columns: list[Any] = list(passthrough.columns)
-        for name, column in (
-            ("parameterId", _repeat(None, pa.int32(), n)),
-            ("modelNo", _repeat(None, pa.uint8(), n)),
-            ("forecast_date", _repeat(reference, timestamp, n)),
-            ("datetime", _repeat(valid, timestamp, n)),
+        tail = [
             ("distance", chosen.column("distance")),
             ("nearestlatitude", chosen.column("nearestlatitude")),
             ("nearestlongitude", chosen.column("nearestlongitude")),
             ("value", chosen.column("value")),
-        ):
-            names.append(name)
-            columns.append(column)
+        ]
         if "rank" in chosen.column_names:
-            names.append("rank")
-            columns.append(chosen.column("rank"))
-        return pa.Table.from_arrays(
-            [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns], names=names
-        )
+            tail.append(("rank", chosen.column("rank")))
+        return self._located_table(passthrough, chosen.num_rows, tail)
 
     def __repr__(self) -> str:
         return f"<ZarrField {self._var.path} {self.dims}>"
@@ -1582,7 +1608,12 @@ class ZarrReader(_BaseReader[ZarrField]):
         return field.field_id
 
     def _field_table(self, field: ZarrField, with_locations: bool) -> pa.Table:
-        data = field.get_data_with_locations() if with_locations else field.get_data()
+        if not with_locations:
+            data = field.get_data()
+        elif self._shapes is not None:
+            data = field.get_data_in_shapes()
+        else:
+            data = field.get_data_with_locations()
         n = data.num_rows
         level = field.level
         valid = field.valid_time
@@ -1619,6 +1650,10 @@ class ZarrReader(_BaseReader[ZarrField]):
             self._location_lat, self._location_lon = lat, lon
             self._located_cache.clear()
 
+    def _apply_shapes(self, shape_set: Any, if_empty: str, cells: str) -> None:
+        with self._location_lock:
+            self._located_cache.clear()
+
     def _radius_km(self, var: _Var) -> float:
         """The earth radius (km) of the distances: ``earth_radius`` of the ``grid_mapping`` variable (metres), the mean
         of its ``semi_major_axis`` and ``semi_minor_axis`` (as GRIB does), else GRIB's default 6371.229 km."""
@@ -1638,13 +1673,32 @@ class ZarrReader(_BaseReader[ZarrField]):
     def _located(self, var: _Var) -> _Located:
         """The locations inside the grid of ``var`` with their nearest grid points, computed once per grid (and
         radius) and shared by every field (time, level, member) on it."""
-        if self._location_lat is None or self._locations is None:
+        selection = self._shapes
+        if selection is None and (self._location_lat is None or self._locations is None):
             raise ArrowGenericException("No locations have been set on the reader")
         radius = self._radius_km(var)
         key = (var.grid.grid_id, radius)
         with self._location_lock:
             found = self._located_cache.get(key)
-            if found is None:
+            if found is None and selection is not None:
+                grid = var.grid
+                hits, fraction = _zarr_locations.find_in_shapes(
+                    grid.lat,
+                    grid.lon,
+                    grid.shape,
+                    grid.axes,
+                    radius,
+                    selection.shape_set,
+                    selection.cells,
+                    selection.if_empty == "nearest",
+                )
+                passthrough = selection.passthrough.take(hits.rows)
+                if fraction is not None:
+                    passthrough = passthrough.add_column(2, "fraction", fraction)
+                self.location_builds += 1
+                found = self._located_cache[key] = _Located(hits, passthrough, None, fraction)
+            elif found is None:
+                assert self._location_lat is not None and self._locations is not None
                 grid = var.grid
                 hits = _zarr_locations.find_nearest(
                     grid.lat, grid.lon, grid.shape, grid.axes, radius, self._location_lat, self._location_lon
@@ -1690,6 +1744,48 @@ class ZarrReader(_BaseReader[ZarrField]):
         **selection
             Conditions on the fields, as in `where` (``variable``, ``level``, ``valid_time=slice(...)`` ...).
         """
+        clone = self._clone(variables)
+        clone._shapes = None
+        clone.with_locations(
+            locations, nearest=nearest, max_distance=max_distance, neighbours=neighbours, interpolate=interpolate
+        ).where(**selection)
+        return clone._extract()
+
+    def extract_shapes(
+        self,
+        shapes: Any,
+        variables: str | Sequence[str] | None = None,
+        label: str | Sequence[str] | None = None,
+        properties: Sequence[str] | bool = False,
+        if_empty: Literal["nearest", "skip"] = "nearest",
+        cells: Literal["centre", "touched", "fraction"] = "centre",
+        **selection: Any,
+    ) -> pa.Table:
+        """
+        The values at the grid points inside ``shapes`` of every selected field, planned across all the fields at once.
+
+        This returns the table of ``with_shapes(shapes, ...).where(**selection).to_table()`` (the same rows, order and
+        schema, restricted to ``variables``), with the chunk grouping of `extract_points`: only the blocks (or v3 inner
+        chunks) holding grid points inside the shapes are read, all fields at once. The reader itself is not modified.
+
+        Parameters
+        ----------
+        shapes, label, properties, if_empty, cells
+            As in `with_shapes`.
+        variables : str or sequence of str, optional
+            Only these variables (as for the constructor); default all the variables of the reader.
+        **selection
+            Conditions on the fields, as in `where` (``variable``, ``level``, ``valid_time=slice(...)`` ...).
+        """
+        clone = self._clone(variables)
+        clone._locations = None
+        clone._location_lat = clone._location_lon = None
+        clone.with_shapes(shapes, label=label, properties=properties, if_empty=if_empty, cells=cells).where(**selection)
+        return clone._extract()
+
+    def _clone(self, variables: str | Sequence[str] | None) -> ZarrReader:
+        """A copy of the reader with its own selection state (and only ``variables``), for `extract_points` /
+        `extract_shapes`."""
         clone = copy.copy(self)
         clone._predicates = list(self._predicates)
         clone._conversions = dict(self._conversions)
@@ -1703,9 +1799,12 @@ class ZarrReader(_BaseReader[ZarrField]):
             if missing:
                 raise KeyError(f"Variables not found in the reader: {missing}")
             clone._vars = [v for v in self._vars if any(n in v.aliases for n in names)]
-        clone.with_locations(
-            locations, nearest=nearest, max_distance=max_distance, neighbours=neighbours, interpolate=interpolate
-        ).where(**selection)
+        return clone
+
+    def _extract(self) -> pa.Table:
+        """The table of the selection (locations or shapes) of every field of this (cloned) reader, the points of all
+        the fields read in one planned batch."""
+        clone = self
         fields = list(iter(clone))
         requests: list[PartialRequest] = []
         owners: list[ZarrField] = []
@@ -1721,7 +1820,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         return pa.concat_tables(tables) if tables else clone._empty_table()
 
     def location_cache_info(self) -> dict[str, int]:
-        """The nearest point lookups of `with_locations`: ``grids`` held and ``builds`` done (one per grid)."""
+        """The lookups of `with_locations` and `with_shapes`: ``grids`` held and ``builds`` done (one per grid)."""
         return {"grids": len(self._located_cache), "builds": self.location_builds}
 
     def _raw_key(self, field: ZarrField, name: str) -> Any:
