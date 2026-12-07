@@ -1505,9 +1505,61 @@ Link at the start of the session: 5.4, 5.5 MB/s.
 * vs **TensorStore:** ties on bytes-bound whole-chunk scenarios (scattered points; bulk Parquet: TensorStore 37.1 s vs `to_parquet` 31.8 s), is 4 to 8x slower than gribtoarrow
   where block reads apply, and is faster on small reads and anything local.
 
+### Update: scattered points (requests, memory, A/B against main)
+
+Changes to the point planner (`gribtoarrow/_zarr_partial.py`, one C++ fast path in `src/zarr/blosc_partial.cpp`):
+
+1. **Predict instead of probe.** Every full chunk of an array has the same blosc block size, so one header per array is read first; from it the blocks a cell's points touch
+   are computed, and a cell predicted above `partial_threshold` is fetched whole in one request, with no header probe. A wrong prediction cannot give wrong values (the
+   header of the fetched bytes is what is decoded with); the header of a probed cell is still the real one.
+2. **Decode only the touched blocks of a whole chunk** (`blosc_decode_items` on the whole compressed buffer, no copy) instead of decoding the whole chunk, and **do not put
+   it in the chunk cache** (the items of all requests for a cell are decoded together; whole-field reads still use the cache; `cache_bytes` default unchanged, 512 MiB).
+3. **Rounds** of cells are bounded by estimated compressed bytes (6 MiB) as well as by 32 cells, and the next 3 rounds are fetched while one is decoded.
+4. Not done: the 24 requests of one field are 1 `.zmetadata`, 2 spatial coordinates, 20 chunks of the 1.3 million hour `time` coordinate and the data chunk; cutting them
+   needs lazy time decoding (a larger change to label selection). They are issued in parallel and cost about 0.3 s.
+
+**Method.** `benchmarks/zarr/ab.py` runs main (commit `da2b69f`, built in its own venv) and the branch **interleaved A, B, A, B...** in one session, fresh process each, one timed
+process at a time (local copy: 5 runs, network: 5 runs for (a), (c) clustered and (d) clustered, 3 for the others). The earlier comparison of one afternoon's rows against another
+session's rows looked slower for some scenarios; interleaved they are not (link 6.2 to 6.3 MB/s at the start of every network session). JSON: `results/zarr_ab_*.json`.
+
+Network (median of runs, range in brackets):
+
+| scenario | main wall s | branch wall s | main / branch requests | main / branch peak RSS MB | MB downloaded |
+|---|---|---|---|---|---|
+| (c) 1,000 scattered points x 168 h | 48.4 (46.9-49.0) | 46.6 (46.4-48.1) | 359 / **192** | 924 / **242** | 393.9 / 393.5 |
+| (c) 1,000 clustered points x 168 h | 11.3 (11.0-12.0) | 9.0 (8.6-9.5) | 359 / 359 | 270 / 239 | 53.5 / 53.5 |
+| (d) 10 scattered points x 37 levels x 3 h | 30.7 (30.4-31.3) | 30.4 (30.3-30.6) | 30 / 28 | 934 / 460 | 255.9 / 255.9 |
+| (d) 10 clustered points x 37 levels x 6 h | 12.2 (11.9-12.5) | 11.2 (11.0-11.6) | 252 / 252 | 484 / 326 | 78.7 / 78.7 |
+| (a) one field | 1.52 (1.38-2.59) | 1.60 (1.27-2.37) | 24 / 24 | 233 / 233 | 2.5 / 2.5 |
+
+(a) is a tie (the ranges overlap; an earlier interleaved session of 5 runs with a slightly different batch size had 1.38 s for the branch against 1.66 s for main). The
+branch is not slower than main in any scenario beyond that noise.
+
+Local copy (no network; whole-process wall s, median of 5):
+
+| scenario | main | branch | main / branch requests | main / branch peak RSS MB |
+|---|---|---|---|---|
+| (a) one field | 0.32 | 0.31 | 24 / 24 | 228 / 228 |
+| (c) scattered x 48 h | 0.35 | 0.35 | 119 / 72 | 493 / 245 |
+| (c) clustered x 48 h | 0.32 | 0.33 | 119 / 119 | 217 / 217 |
+| (d) scattered x 3 h | 0.47 | 0.39 | 30 / 28 | 932 / 456 |
+| (d) clustered x 3 h | 0.34 | 0.35 | 138 / 138 | 333 / 281 |
+
+Against the other tools, same session (`results/zarr_pt2_c_scattered.json`, link 6.1 MB/s at the start), (c) 1,000 scattered points x 168 h:
+
+| tool | wall s, median (runs) | requests | peak RSS MB | MB downloaded |
+|---|---|---|---|---|
+| gribtoarrow | 48.0 (46.5, 48.0, 48.5) | 192 | 243 | 393.5 |
+| xarray + zarr-python 3 | 46.4 (46.4, 46.4, 46.5) | 197 | 267 | 393.5 |
+| TensorStore | 44.9 (44.8, 44.9, 45.7) | 169 | 157 | 393.3 |
+
+So for scattered points gribtoarrow now has fewer requests and less memory than xarray, but is still about 3 % slower than xarray and 7 % slower than TensorStore in wall time
+(all bandwidth-bound; the gap is not closed). Bit identity: `verify_zarr.py` on the local copy, gribtoarrow against xarray, TensorStore, Dask and zarrs, scenarios (a), (c) scattered
+and clustered, (d) scattered and clustered: 0 differences. The table of 168 h in "Results" above is the state before this update.
+
 ### Memory
 
-Peak RSS of the whole process. For (c) scattered 168 h the first gribtoarrow measurement (commit before `4b62243`) was **1,307 MB** against 150 to 260 MB for the other tools with the same
+Peak RSS of the whole process. (These paragraphs describe the build before the update above.) For (c) scattered 168 h the first gribtoarrow measurement (commit before `4b62243`) was **1,307 MB** against 150 to 260 MB for the other tools with the same
 bytes. Cause (measured with `getrusage` around a local 48 h read): it is **not a leak**; `extract_points` planned all 168 chunks in one go, so all compressed chunks (393 MB) were held
 together, all decoded chunks (4 MB each) stayed alive in the cells until the end, and the decoded-chunk cache (default 512 MiB) kept them as well. `4b62243` fetches and decodes in rounds
 of 32 cells, takes the requested values from a decoded chunk as soon as it is decoded and hands the chunk to the cache (bounded) immediately. The result is **about 915 MB** with the

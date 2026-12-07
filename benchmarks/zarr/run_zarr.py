@@ -54,7 +54,8 @@ def rss_bytes(ru) -> int:
 def run_once(a, tool, scenario, hours, timeout) -> dict:
     result_path = OUT / f"result_{os.getpid()}_{tool}_{scenario}.json"
     OUT.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, str(HERE / "run_zarr.py"), "--worker", "--tool", tool, "--scenario", scenario,
+    # ZARR_PYTHON: run the worker with another interpreter (ab.py compares two builds of gribtoarrow in one session)
+    cmd = [os.environ.get("ZARR_PYTHON", sys.executable), str(HERE / "run_zarr.py"), "--worker", "--tool", tool, "--scenario", scenario,
            "--source", a.source, "--hours", str(hours), "--result", str(result_path)]
     t0 = time.perf_counter()
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
