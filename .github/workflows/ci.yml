@@ -16,6 +16,8 @@ jobs:
         os: [ubuntu-latest, macos-15, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"

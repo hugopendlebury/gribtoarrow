@@ -12,6 +12,10 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     WINDOWS=1
     PREFIX="$(cygpath -m "$PREFIX")" # C:/... : native cmake does not understand /c/...
+    # eccodes does not configure with a multi config generator (Visual Studio), so use Ninja. That needs the MSVC
+    # environment (cl.exe on PATH): run from a "x64 Native Tools" prompt or ilammy/msvc-dev-cmd in CI.
+    command -v cl >/dev/null 2>&1 || { echo "cl.exe not found: set up the MSVC environment first" >&2; exit 1; }
+    export CMAKE_GENERATOR=Ninja
     ;;
   *) WINDOWS=0 ;;
 esac

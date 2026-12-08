@@ -1116,7 +1116,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 
     uvx cibuildwheel --platform linux      # needs docker
     uvx cibuildwheel --platform macos
-    uvx cibuildwheel --platform windows    # needs Git Bash, python and Visual Studio (MSVC) on PATH
+    uvx cibuildwheel --platform windows    # run from an x64 Native Tools prompt, with Git Bash and python on PATH
 
 ## What changed in 0.4 (unreleased)
 
