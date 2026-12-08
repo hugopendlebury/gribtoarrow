@@ -243,8 +243,12 @@ std::vector<int64_t> GribReader::getLocationsInArea(const GridArea& ga, const st
             continue;
         }
         if (!ga.m_globalLongitude) {
-            const bool lonOk = wraps ? (lon >= lonLow || lon <= lonHigh)
-                                     : (lon >= lonLow && lon <= lonHigh);
+            const auto inRange = [&](double x) {
+                return wraps ? (x >= lonLow || x <= lonHigh) : (x >= lonLow && x <= lonHigh);
+            };
+            // 180 and -180 are the same meridian: a grid edge may be written either way (GRIB1 allows -180, a
+            // normalised 0..360 location gives 180), so a location on the antimeridian is tested as both
+            const bool lonOk = inRange(lon) || (std::fabs(lon) == 180.0 && inRange(-lon));
             if (!lonOk) {
                 continue;
             }
