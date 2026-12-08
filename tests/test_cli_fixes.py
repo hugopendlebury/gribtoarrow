@@ -75,6 +75,8 @@ def _described_columns(capsys, cities, *options):
     ],
 )
 def test_describe_points_matches_the_points_output(capsys, cities, options):
+    if "--local-time" in options:
+        pytest.importorskip("tzfpy")
     described = _described_columns(capsys, cities, *options)
     written = _points_columns(capsys, cities, *options)
     assert described == written
