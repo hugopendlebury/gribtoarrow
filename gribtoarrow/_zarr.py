@@ -45,8 +45,10 @@ from ._reader import (
     _ID_FIELDS,
     TableLike,
     _BaseReader,
+    _located_columns,
     _LocationOptions,
     _predicate,
+    _prepend_identity,
     _repeat,
     _repeat_string,
     _to_table,
@@ -934,21 +936,7 @@ class ZarrField:
         `get_data_with_locations` and `get_data_in_shapes`)."""
         valid = self.valid_time
         reference = self.reference_time or valid
-        timestamp = pa.timestamp("us")
-        names = list(passthrough.column_names)
-        columns: list[Any] = list(passthrough.columns)
-        for name, column in (
-            ("parameterId", _repeat(None, pa.int32(), n)),
-            ("modelNo", _repeat(None, pa.uint8(), n)),
-            ("forecast_date", _repeat(reference, timestamp, n)),
-            ("datetime", _repeat(valid, timestamp, n)),
-            *tail,
-        ):
-            names.append(name)
-            columns.append(column)
-        return pa.Table.from_arrays(
-            [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns], names=names
-        )
+        return _located_columns(passthrough, n, (None, None, reference, valid), tail)
 
     def get_data_in_shapes(self, *, names: ColumnNames | None = None) -> pa.Table:
         """
@@ -1651,20 +1639,18 @@ class ZarrReader(_BaseReader[ZarrField]):
             "typeOfLevel": _repeat_string(field.level_type or "", n),
             "datetime": _repeat(valid, pa.timestamp("us"), n),
         }
-        for name in data.column_names:  # the location columns already hold parameterId and datetime
-            identity.pop(name, None)
-        table = data
-        for position, (name, column) in enumerate(identity.items()):
-            table = table.add_column(position, name, column)
-        return table
+        return _prepend_identity(data, identity)
 
     def _level_type(self) -> pa.DataType:
         return pa.int64() if self._level_is_int else pa.float64()
 
-    def _empty_table(self) -> pa.Table:
+    def _identity_types(self) -> dict[str, pa.DataType]:
         schema = dict(_ID_FIELDS)
         schema["level"] = self._level_type()
-        columns = {name: pa.array([], t) for name, t in schema.items()}
+        return schema
+
+    def _empty_grid_table(self) -> pa.Table:
+        columns = {name: pa.array([], t) for name, t in self._identity_types().items()}
         for name in (colnames.GRID_LATITUDE, colnames.GRID_LONGITUDE, colnames.GRID_VALUE):
             columns[name] = pa.array([], pa.float64())
         return pa.table(columns)
@@ -1871,7 +1857,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             field._prefetched = field._var.array.finish(raw)
         tables = [clone._geometry_table(clone._field_table(field, True), geometry, geometry_point) for field in fields]
         if not tables:
-            return colnames.apply(clone._geometry_table(clone._empty_table(), geometry, geometry_point), names)
+            return colnames.apply(clone._geometry_table(clone._empty_table(True), geometry, geometry_point), names)
         return colnames.apply(pa.concat_tables(tables), names)
 
     def location_cache_info(self) -> dict[str, int]:

@@ -240,7 +240,9 @@ def test_extract_points_does_not_change_the_reader():
 def test_extract_points_no_match_is_the_empty_table():
     reader = open_store("era5_blocks_v2")
     empty = reader.extract_points(one_point(), variable="nothing")
-    assert empty.num_rows == 0 and empty.schema.equals(reader._empty_table().schema)
+    full = reader.extract_points(one_point())
+    assert empty.num_rows == 0 and full.num_rows > 0
+    assert empty.schema.equals(full.schema)  # the location columns, not only the identifying ones
 
 
 # ---------------------------------------------------------------------------------------------------------------------

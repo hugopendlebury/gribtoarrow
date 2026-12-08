@@ -86,7 +86,12 @@ _EXTENSION = {
     "polygon": b"geoarrow.polygon",
     "polygon_wkb": b"geoarrow.wkb",
 }
-_POINT_TYPE = pa.struct([pa.field("x", pa.float64(), nullable=False), pa.field("y", pa.float64(), nullable=False)])
+_POINT_TYPE = pa.struct(
+    [
+        pa.field("x", pa.float64(), nullable=False),
+        pa.field("y", pa.float64(), nullable=False),
+    ]
+)
 _RING_TYPE = pa.list_(pa.field("vertices", _POINT_TYPE, nullable=False))
 _POLYGON_TYPE = pa.list_(pa.field("rings", _RING_TYPE, nullable=False))
 _WKB_POINT_SIZE = 21  # byte order (1) + geometry type (4) + x (8) + y (8)
@@ -120,7 +125,9 @@ def _check_encoding(encoding: object, *, polygons: bool = False) -> Encoding:
     return cast(Encoding, encoding)
 
 
-def geometry_field(encoding: Encoding = "point", name: str = "geometry", *, large: bool = False) -> pa.Field:
+def geometry_field(
+    encoding: Encoding = "point", name: str = "geometry", *, large: bool = False
+) -> pa.Field:
     """The Arrow field of a geometry column of ``encoding``, with its GeoArrow extension metadata (CRS OGC:CRS84).
 
     ``large`` selects ``large_binary`` storage for the WKB encodings (needed past about 100 million points per array).
@@ -132,7 +139,10 @@ def geometry_field(encoding: Encoding = "point", name: str = "geometry", *, larg
         storage = _POLYGON_TYPE
     else:
         storage = pa.large_binary() if large else pa.binary()
-    metadata = {b"ARROW:extension:name": _EXTENSION[encoding], b"ARROW:extension:metadata": json.dumps(_CRS).encode()}
+    metadata = {
+        b"ARROW:extension:name": _EXTENSION[encoding],
+        b"ARROW:extension:metadata": json.dumps(_CRS).encode(),
+    }
     return pa.field(name, storage, metadata=metadata)
 
 
@@ -155,7 +165,9 @@ def _float_bytes(values: pa.Array) -> bytes:
     data = values.buffers()[1]
     start = values.offset * 8
     raw = memoryview(data)[start : start + len(values) * 8].tobytes()  # type: ignore[arg-type]
-    if sys.byteorder != "little":  # pragma: no cover - every platform gribtoarrow ships for is little endian
+    if (
+        sys.byteorder != "little"
+    ):  # pragma: no cover - every platform gribtoarrow ships for is little endian
         swapped = array("d", raw)
         swapped.byteswap()
         raw = swapped.tobytes()
@@ -173,9 +185,13 @@ def _wkb(x: pa.Array, y: pa.Array) -> pa.Array:
         for k in range(8):
             data[start + k :: _WKB_POINT_SIZE] = raw[k::8]
     large = _WKB_POINT_SIZE * n >= 2**31
-    offsets = array("q" if large else "i", range(0, _WKB_POINT_SIZE * (n + 1), _WKB_POINT_SIZE))
+    offsets = array(
+        "q" if large else "i", range(0, _WKB_POINT_SIZE * (n + 1), _WKB_POINT_SIZE)
+    )
     storage = pa.large_binary() if large else pa.binary()
-    return pa.Array.from_buffers(storage, n, [None, pa.py_buffer(offsets), pa.py_buffer(data)])
+    return pa.Array.from_buffers(
+        storage, n, [None, pa.py_buffer(offsets), pa.py_buffer(data)]
+    )
 
 
 def points(
@@ -195,7 +211,9 @@ def points(
     lat = _flat(latitude).cast(pa.float64())
     lon = _flat(longitude).cast(pa.float64())
     if len(lat) != len(lon):
-        raise ValueError(f"latitude and longitude differ in length ({len(lat)} and {len(lon)})")
+        raise ValueError(
+            f"latitude and longitude differ in length ({len(lat)} and {len(lon)})"
+        )
     if wrap:
         lon = _wrap(lon)
     has_nulls = lat.null_count > 0 or lon.null_count > 0
@@ -207,7 +225,9 @@ def points(
         return pa.StructArray.from_arrays([x, y], fields=list(_POINT_TYPE), mask=mask)
     wkb = _wkb(lon, lat)
     if has_nulls:
-        wkb = pc.if_else(pc.and_(lat.is_valid(), lon.is_valid()), wkb, pa.scalar(None, wkb.type))
+        wkb = pc.if_else(
+            pc.and_(lat.is_valid(), lon.is_valid()), wkb, pa.scalar(None, wkb.type)
+        )
     return wkb
 
 
@@ -217,7 +237,9 @@ def _geoparquet(encoding: Encoding, name: str) -> bytes:
     column = {"encoding": "WKB" if wkb else encoding, "geometry_types": [kind]}
     # no "crs": GeoParquet's default is OGC:CRS84, longitude / latitude on WGS84
     version = "1.0.0" if wkb else "1.1.0"
-    return json.dumps({"version": version, "primary_column": name, "columns": {name: column}}).encode()
+    return json.dumps(
+        {"version": version, "primary_column": name, "columns": {name: column}}
+    ).encode()
 
 
 def _find_coordinates(table: pa.Table, point: Point = "location") -> tuple[str, str]:
@@ -230,7 +252,9 @@ def _find_coordinates(table: pa.Table, point: Point = "location") -> tuple[str, 
         if lat in names and lon in names:
             return lat, lon
     pairs = ", ".join(f"{lat}/{lon}" for lat, lon in COORDINATE_COLUMNS)
-    raise ValueError(f"the table has no coordinate columns ({pairs}): pass latitude= and longitude=")
+    raise ValueError(
+        f"the table has no coordinate columns ({pairs}): pass latitude= and longitude="
+    )
 
 
 def add_geometry(
@@ -286,20 +310,30 @@ def add_geometry(
         latitude, longitude = _find_coordinates(table, point)
     if name in table.column_names:
         raise ValueError(f"the table already has a column named {name!r}")
-    geometry = points(table.column(latitude), table.column(longitude), encoding, wrap=wrap)
-    field = geometry_field(encoding, name, large=pa.types.is_large_binary(geometry.type))
+    geometry = points(
+        table.column(latitude), table.column(longitude), encoding, wrap=wrap
+    )
+    field = geometry_field(
+        encoding, name, large=pa.types.is_large_binary(geometry.type)
+    )
     result = table.append_column(field, pa.chunked_array([geometry], type=field.type))
     metadata = dict(result.schema.metadata or {})
     metadata[b"geo"] = _geoparquet(encoding, name)
     return result.replace_schema_metadata(metadata)
 
 
-def _for_reader(table: pa.Table, encoding: Encoding, point: Point = "location") -> pa.Table:
+def _for_reader(
+    table: pa.Table, encoding: Encoding, point: Point = "location"
+) -> pa.Table:
     """`add_geometry` for the tables of the readers. The empty table of a reader that matched no field may have no
     coordinate columns (GRIB's holds only the identifying ones): it still gets the (empty) geometry column, so that the
     schema says what the rows would hold."""
-    if table.num_rows == 0 and not any(
-        lat in table.column_names and lon in table.column_names for lat, lon in COORDINATE_COLUMNS
+    if table.num_rows == 0 and (
+        _is_polygon(encoding)
+        or not any(
+            lat in table.column_names and lon in table.column_names
+            for lat, lon in COORDINATE_COLUMNS
+        )
     ):
         field = geometry_field(encoding)
         result = table.append_column(field, pa.chunked_array([], type=field.type))
