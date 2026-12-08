@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core>=0.10", "nanobind>=2.5"]
+requires = ["scikit-build-core>=0.11", "nanobind>=2.5"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -7,6 +7,8 @@ name = "gribtoarrow"
 version = "0.3.0"
 description = "gribtoarrow is a python module to export data in the GRIB format to Apache Arrow"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
     { name = "Hugo Pendlebury" },

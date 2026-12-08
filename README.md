@@ -1142,6 +1142,10 @@ its thread support (`ENABLE_ECCODES_THREADS`). Thread safety:
 - If you build against your own eccodes, it must be configured with `-DENABLE_ECCODES_THREADS=ON` (the default is OFF) for
   concurrent decoding to be safe. `scripts/build_eccodes.sh` does this.
 
+## License
+
+gribtoarrow is released under the [MIT License](LICENSE).
+
 ## Building from source
 
 The build uses scikit-build-core, CMake, nanobind and the vendored nanoarrow (`third_party/nanoarrow`). Neither Arrow C++
