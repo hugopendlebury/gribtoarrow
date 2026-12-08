@@ -15,9 +15,14 @@
 #include "cellbounds.hpp"
 #include "exceptions/invalidschemaexception.hpp"
 #include "polygons.hpp"
+#include "shapeselect.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
+
+std::shared_ptr<const PolygonSet> polygonSetFromPython(nb::handle shapes) {
+    return nb::cast<std::shared_ptr<const PolygonSet>>(shapes);
+}
 
 namespace {
 
@@ -161,3 +166,34 @@ void bind_polygons(nb::module_& m)
             }
         }, "lats"_a, "lons"_a, "nj"_a, "ni"_a);
 }
+
+namespace shapeselect {
+
+size_t shapeCount(const PolygonSet& shapes) {
+    return shapes.numShapes();
+}
+
+void selectRegular(const PolygonSet& shapes, const double* lats, size_t nlat, const double* lons, size_t nlon,
+                   Cells cells, Membership& out) {
+    if (cells == Cells::Centre) {
+        shapes.containsRegular(lats, nlat, lons, nlon, true, out.shapeIds, out.pointIndex);
+    } else {
+        shapes.cellsRegular(lats, nlat, lons, nlon, true, out.shapeIds, out.pointIndex, out.fractions);
+    }
+}
+
+void selectPoints(const PolygonSet& shapes, const double* lats, const double* lons, size_t n, Cells cells, size_t nj,
+                  size_t ni, Membership& out) {
+    if (cells == Cells::Centre) {
+        shapes.contains(lats, lons, n, out.shapeIds, out.pointIndex);
+        return;
+    }
+    if (nj == 0 || ni == 0 || nj * ni != n) {
+        throw std::invalid_argument(cellbounds::kStructuredGridError);
+    }
+    std::vector<double> cornerLat, cornerLon;
+    cellbounds::curvilinearCorners(lats, lons, nj, ni, cornerLat, cornerLon);
+    shapes.cellsGrid(cornerLat.data(), cornerLon.data(), nj, ni, out.shapeIds, out.pointIndex, out.fractions);
+}
+
+}  // namespace shapeselect

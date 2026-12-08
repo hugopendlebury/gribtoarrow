@@ -33,6 +33,9 @@ struct GribLocationData
     std::shared_ptr<std::vector<double>> distance;
     std::shared_ptr<std::vector<double>> nearestLatitude;
     std::shared_ptr<std::vector<double>> nearestLongitude;
+    // Selection by shapes only (see GribReader::setShapes): `rows` holds the shape ids, `distance` is null and
+    // `fraction` the float32 cell fractions as bytes (cells="touched" / "fraction"), else null
+    std::shared_ptr<std::vector<uint8_t>> fraction;
     // Built on first use by the options that need it (see GribReader::setLocationOptions)
     std::mutex candidatesMutex;
     std::shared_ptr<const GribCandidateTable> candidates;

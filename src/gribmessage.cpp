@@ -784,9 +784,182 @@ namespace {
     std::shared_ptr<GribLocationData> GribMessage::getLocationData(const GridArea& gridArea) {
         // Built once per grid (see GribReader::getOrBuildLocationData); the build only reads this message's handle
         return _reader->getOrBuildLocationData(gridArea, [&]() {
-            return gridArea.m_isBoundingBox ? buildBoundingBoxLocationData(gridArea)
-                                            : buildNonBoundingBoxLocationData(gridArea);
+            const auto& lats = _reader->locationLatitudes();
+            const auto& lons = _reader->locationLongitudes();
+            const bool filtering = _reader->isFilteringEnabled();
+            return gridArea.m_isBoundingBox ? buildBoundingBoxLocationData(gridArea, lats, lons, filtering)
+                                            : buildNonBoundingBoxLocationData(gridArea, lats, lons, filtering);
         });
+    }
+
+    std::shared_ptr<GribLocationData> GribMessage::getShapeData(const GridArea& gridArea) {
+        return _reader->getOrBuildLocationData(gridArea, [&]() { return buildShapeData(gridArea); });
+    }
+
+    // The grid points selected by the shapes of the reader (see GribReader::setShapes), built once per grid. The
+    // members are the points of the grid (in the order of the eccodes iterator) in each shape, by shape and then
+    // point, with their index in the "values" array. `rows` holds the shape ids.
+    std::unique_ptr<GribLocationData> GribMessage::buildShapeData(const GridArea& gridArea) {
+        const auto& options = _reader->shapeOptions();
+        const long numberOfPoints = getNumberOfPoints();
+        if (numberOfPoints < 0) {
+            throw GribException("Negative numberOfPoints in message");
+        }
+        const size_t n = static_cast<size_t>(numberOfPoints);
+
+        // The latitudes / longitudes are shared with getData (one decode per grid)
+        auto geometry = _reader->getOrBuildGeometry(gridArea, [&]() {
+            auto lats = allocateShared<double>(numberOfPoints, "latitudes");
+            auto lons = allocateShared<double>(numberOfPoints, "longitudes");
+            auto values = allocateVector<double>(numberOfPoints, "values");
+            auto err = codes_grib_get_data(h.get(), lats->data(), lons->data(), values.data());
+            if (err != 0) {
+                std::ostringstream oss;
+                oss << "Error calling codes_grib_get_data got error code " << err
+                    << " (" << codes_get_error_message(err) << ") whilst processing message id " << _message_id
+                    << " whilst processing file " << _reader->getFilePath();
+                throw GribException(oss.str());
+            }
+            auto built = std::make_unique<GridGeometry>();
+            built->latitudes = lats;
+            built->longitudes = lons;
+            built->perm = iteratorToValuesPermutation();
+            return built;
+        });
+        const std::vector<double>& lats = *geometry->latitudes;
+        const std::vector<double>& lons = *geometry->longitudes;
+        if (lats.size() != n || lons.size() != n || (!geometry->perm.empty() && geometry->perm.size() != n) ||
+            n > static_cast<size_t>(std::numeric_limits<int>::max())) {
+            throw GribException("The message has a different number of points than the grid it was cached for");
+        }
+
+        // The layout of the iterator order: Nj rows of Ni points (the cells of touched / fraction need it)
+        const string gridType = getStringParameterOrDefault("gridType", "");
+        long ni = getNumericParameterOrDefault("Ni", -1);
+        long nj = getNumericParameterOrDefault("Nj", -1);
+        if (ni < 1 || nj < 1) {
+            ni = getNumericParameterOrDefault("Nx", -1);
+            nj = getNumericParameterOrDefault("Ny", -1);
+        }
+        const bool layout = ni >= 1 && nj >= 1 && static_cast<size_t>(ni) * static_cast<size_t>(nj) == n &&
+                            gridType.find("reduced") == string::npos;
+        // A regular lat / lon (or Gaussian) grid is the product of two axes: much faster to scan
+        std::vector<double> latAxis, lonAxis;
+        bool regular = layout && (gridType == "regular_ll" || gridType == "regular_gg");
+        if (regular) {
+            const size_t w = static_cast<size_t>(ni), rows = static_cast<size_t>(nj);
+            lonAxis.assign(lons.begin(), lons.begin() + w);
+            latAxis.resize(rows);
+            for (size_t j = 0; j < rows && regular; ++j) {
+                const double lat = lats[j * w];
+                latAxis[j] = lat;
+                for (size_t i = 0; i < w; ++i) {
+                    if (lats[j * w + i] != lat || lons[j * w + i] != lonAxis[i]) {
+                        regular = false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        shapeselect::Membership members;
+        // std::invalid_argument (cells touched / fraction on a grid without a 2-D layout) reaches python as ValueError
+        if (regular) {
+            shapeselect::selectRegular(*options.shapes, latAxis.data(), latAxis.size(), lonAxis.data(),
+                                       lonAxis.size(), options.cells, members);
+        } else {
+            shapeselect::selectPoints(*options.shapes, lats.data(), lons.data(), n, options.cells,
+                                      layout ? static_cast<size_t>(nj) : 0, layout ? static_cast<size_t>(ni) : 0,
+                                      members);
+        }
+
+        // if_empty="nearest": the grid point nearest to the representative point of the shapes without a point
+        const size_t shapeCount = shapeselect::shapeCount(*options.shapes);
+        std::unique_ptr<GribLocationData> nearest;
+        std::vector<int64_t> emptyIds;
+        if (options.nearestIfEmpty && options.representativeLatitudes.size() == shapeCount) {
+            std::vector<char> hasPoint(shapeCount, 0);
+            for (const uint32_t id : members.shapeIds) {
+                hasPoint[id] = 1;
+            }
+            std::vector<double> emptyLats, emptyLons;
+            for (size_t s = 0; s < shapeCount; ++s) {
+                if (!hasPoint[s]) {
+                    emptyIds.push_back(static_cast<int64_t>(s));
+                    emptyLats.push_back(options.representativeLatitudes[s]);
+                    emptyLons.push_back(options.representativeLongitudes[s]);
+                }
+            }
+            if (!emptyIds.empty()) {
+                // a point outside the grid leaves its shape empty (filtering is always on here)
+                nearest = gridArea.m_isBoundingBox ? buildBoundingBoxLocationData(gridArea, emptyLats, emptyLons, true)
+                                                   : buildNonBoundingBoxLocationData(gridArea, emptyLats, emptyLons, true);
+            }
+        }
+        const size_t nearestRows = nearest ? nearest->rows->size() : 0;
+        const size_t total = members.shapeIds.size() + nearestRows;
+        if (total > static_cast<size_t>(std::numeric_limits<int>::max())) {
+            throw std::invalid_argument(
+                "The shapes select more than 2^31 grid points on one grid: use fewer or smaller shapes");
+        }
+
+        const bool withFraction = options.cells != shapeselect::Cells::Centre;
+        auto rows = std::make_shared<std::vector<int64_t>>();
+        auto outLats = std::make_shared<std::vector<double>>();
+        auto outLons = std::make_shared<std::vector<double>>();
+        auto fraction = std::make_shared<std::vector<uint8_t>>();
+        std::vector<int> indexes;
+        rows->reserve(total);
+        outLats->reserve(total);
+        outLons->reserve(total);
+        indexes.reserve(total);
+        if (withFraction) {
+            fraction->reserve(total * sizeof(float));
+        }
+        auto addFraction = [&](float f) {
+            const auto* bytes = reinterpret_cast<const uint8_t*>(&f);
+            fraction->insert(fraction->end(), bytes, bytes + sizeof(float));
+        };
+        // the nearest point of each empty shape, by position in emptyIds
+        std::vector<int64_t> nearestOfShape(shapeCount, -1);
+        for (size_t r = 0; r < nearestRows; ++r) {
+            nearestOfShape[emptyIds[(*nearest->rows)[r]]] = static_cast<int64_t>(r);
+        }
+        size_t p = 0;
+        for (size_t s = 0; s < shapeCount; ++s) {
+            bool any = false;
+            for (; p < members.shapeIds.size() && members.shapeIds[p] == s; ++p) {
+                any = true;
+                const size_t k = static_cast<size_t>(members.pointIndex[p]);
+                rows->push_back(static_cast<int64_t>(s));
+                indexes.push_back(geometry->perm.empty() ? static_cast<int>(k) : geometry->perm[k]);
+                outLats->push_back(lats[k]);
+                outLons->push_back(lons[k]);
+                if (withFraction) {
+                    addFraction(static_cast<float>(members.fractions[p]));
+                }
+            }
+            if (!any && nearestOfShape[s] >= 0) {
+                const size_t r = static_cast<size_t>(nearestOfShape[s]);
+                rows->push_back(static_cast<int64_t>(s));
+                indexes.push_back(nearest->indexes[r]);
+                outLats->push_back((*nearest->nearestLatitude)[r]);
+                outLons->push_back((*nearest->nearestLongitude)[r]);
+                if (withFraction) {
+                    addFraction(1.0f);
+                }
+            }
+        }
+
+        auto data = std::make_unique<GribLocationData>();
+        data->rows = std::move(rows);
+        data->indexes = std::move(indexes);
+        data->nearestLatitude = std::move(outLats);
+        data->nearestLongitude = std::move(outLons);
+        if (withFraction) {
+            data->fraction = std::move(fraction);
+        }
+        return data;
     }
 
     // The candidate grid points of the locations of `data` (see GribCandidateTable), built once per grid.
@@ -878,14 +1051,16 @@ namespace {
         throw GribException(oss.str());
     }
 
-    std::unique_ptr<GribLocationData> GribMessage::buildBoundingBoxLocationData(const GridArea& gridArea) {
+    std::unique_ptr<GribLocationData> GribMessage::buildBoundingBoxLocationData(const GridArea& gridArea,
+                                                                                const std::vector<double>& allLats,
+                                                                                const std::vector<double>& allLons,
+                                                                                bool filtering) {
 
-        auto rows = std::make_shared<std::vector<int64_t>>(_reader->getLocationsInArea(gridArea));
+        auto rows = std::make_shared<std::vector<int64_t>>(GribReader::getLocationsInArea(gridArea, allLats, allLons,
+                                                                                         filtering));
         const long numberOfPoints = static_cast<long>(rows->size());
 
         // Gather the coordinates of the locations to search for
-        const auto& allLats = _reader->locationLatitudes();
-        const auto& allLons = _reader->locationLongitudes();
         auto inlats = allocateVector<double>(numberOfPoints, "lat");
         auto inlons = allocateVector<double>(numberOfPoints, "lon");
         for (long i = 0; i < numberOfPoints; ++i) {
@@ -932,11 +1107,10 @@ namespace {
     // the domain, so the location is inside the grid only if that point is within getDomainToleranceKm().
     // With station filtering enabled the other locations are dropped. With it disabled they raise a
     // GribException (as eccodes does for locations outside a regular_ll grid).
-    std::unique_ptr<GribLocationData> GribMessage::buildNonBoundingBoxLocationData(const GridArea& gridArea) {
-
-        const auto& allLats = _reader->locationLatitudes();
-        const auto& allLons = _reader->locationLongitudes();
-        const bool filtering = _reader->isFilteringEnabled();
+    std::unique_ptr<GribLocationData> GribMessage::buildNonBoundingBoxLocationData(const GridArea& gridArea,
+                                                                                   const std::vector<double>& allLats,
+                                                                                   const std::vector<double>& allLons,
+                                                                                   bool filtering) {
 
         std::vector<int64_t> candidates;
         candidates.reserve(allLats.size());
@@ -1110,14 +1284,15 @@ namespace {
 
     std::pair<long, std::shared_ptr<ArrowData>> GribMessage::getLocationValues() {
 
-        if (!_reader->hasLocations()) {
+        const bool shapes = _reader->hasShapes();
+        if (!shapes && !_reader->hasLocations()) {
             throw GribException("getDataWithLocations called but no locations were set on the reader; use withLocations");
         }
 
         auto gridArea = getGridArea();
 
-        auto location_data = getLocationData(*gridArea);
-        if (!_reader->locationOptions().isDefault()) {
+        auto location_data = shapes ? getShapeData(*gridArea) : getLocationData(*gridArea);
+        if (!shapes && !_reader->locationOptions().isDefault()) {
             return getCandidateValues(*gridArea, *location_data);
         }
 
@@ -1170,9 +1345,14 @@ namespace {
 
         auto data = std::make_shared<ArrowData>(numberOfPoints);
         data->addInt64s("row_index", location_data->rows);
-        data->addDoubles("distance", location_data->distance);
+        if (!shapes) {
+            data->addDoubles("distance", location_data->distance);
+        }
         data->addDoubles("nearestlatitude", location_data->nearestLatitude);
         data->addDoubles("nearestlongitude", location_data->nearestLongitude);
+        if (location_data->fraction) {
+            data->addRaw("fraction", NANOARROW_TYPE_FLOAT, location_data->fraction);
+        }
         data->addDoublesWithMissing("value", std::move(values), missingValue);
         return {location_data->id, data};
     }

@@ -320,7 +320,7 @@ def to_parquet(
         raise ValueError("max_rows_per_file must be at least 1")
     if row_group_size is not None and row_group_size < 1:
         raise ValueError("row_group_size must be at least 1")
-    use_locations = reader._locations is not None if with_locations is None else with_locations
+    use_locations = reader._selects_points() if with_locations is None else with_locations
     if layout == "normalized" and use_locations:
         raise ValueError("layout='normalized' needs the whole grid, so it cannot be combined with locations")
 

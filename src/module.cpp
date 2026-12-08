@@ -26,6 +26,9 @@ void bind_zarr(nanobind::module_& m);
 #endif
 
 void bind_polygons(nanobind::module_& m);
+class PolygonSet;
+// the PolygonSet behind a python _core.PolygonSet, which the returned pointer keeps alive (polygons.cpp)
+std::shared_ptr<const PolygonSet> polygonSetFromPython(nanobind::handle shapes);
 
 #include "arrowdata.hpp"
 #include "arrowimport.hpp"
@@ -298,6 +301,20 @@ NB_MODULE(_core, m)
                 r.setLocationOptions(options);
             }, "valid"_a, "max_distance"_a, "neighbours"_a, "idw"_a)
         .def("hasLocations", &GribReader::hasLocations)
+        .def("setShapes", [](GribReader& r, nb::object shapes, bool nearestIfEmpty, int cells,
+                             nb::object representativeLats, nb::object representativeLons) {
+                auto options = std::make_shared<shapeselect::ShapeOptions>();
+                options->shapes = polygonSetFromPython(shapes);
+                options->cells = static_cast<shapeselect::Cells>(cells);
+                options->nearestIfEmpty = nearestIfEmpty;
+                options->representativeLatitudes = importDoubles(representativeLats, "lat");
+                options->representativeLongitudes = importDoubles(representativeLons, "lon");
+                if (options->representativeLatitudes.size() != options->representativeLongitudes.size()) {
+                    throw InvalidSchemaException("lat and lon must have the same length");
+                }
+                r.setShapes(std::move(options));
+            }, "shapes"_a, "nearest_if_empty"_a, "cells"_a, "representative_lats"_a, "representative_lons"_a)
+        .def("hasShapes", &GribReader::hasShapes)
         .def("startIteration", [](GribReader& r) {
                 nb::gil_scoped_release release;
                 r.startIteration();

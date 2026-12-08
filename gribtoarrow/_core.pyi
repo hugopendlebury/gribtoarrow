@@ -133,6 +133,13 @@ class GribReader:
 
     def hasLocations(self) -> bool: ...
 
+    def setShapes(
+        self, shapes: PolygonSet, nearest_if_empty: bool, cells: int, representative_lats: Any, representative_lons: Any
+    ) -> None:
+        """Selects the grid points inside `shapes` instead of locations. `cells`: 0 centre, 1 touched, 2 fraction."""
+
+    def hasShapes(self) -> bool: ...
+
     def startIteration(self) -> None: ...
 
     def next(self) -> GribMessage | None: ...
