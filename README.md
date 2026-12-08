@@ -350,6 +350,28 @@ means = duckdb.sql("""
 `with_shapes` and `with_locations` can not be combined on one reader: use one reader for each. Calling `with_shapes` again
 replaces the shapes.
 
+### Wind speed and direction
+
+Wind comes as separate u / v fields (`10u` / `10v`, `u` / `v`, `UGRD` / `VGRD`, Zarr `10m_u_component_of_wind` / ...).
+`gribtoarrow.wind` pairs them (same grid point, level, time, step and ensemble member) and adds `wind_speed` and
+`wind_direction` (meteorological: where the wind comes **from**, degrees clockwise from north in [0, 360), calm is 0):
+
+```python
+import gribtoarrow as gta
+
+table = gta.wind(gta.open("forecast.grib2"))                          # 10u / 10v, whole grid
+table = gta.wind(gta.open("forecast.grib2").with_locations(stations), keep_components=True)
+table = gta.wind(gta.open("forecast.grib2").where(level=[850, 500]), "u", "v")   # per isobaric level
+speed, direction = gta.wind_from_components(u_array, v_array)         # just the maths
+for pair in gta.wind_fields(reader):                                  # one table per u/v pair, e.g. for Parquet
+    ...
+```
+
+It also takes a `to_table()` result, with whole fields, locations or shapes. With a reader the pairs are streamed:
+the memory held is the unmatched fields (about one when u and v are adjacent in the file), so use `wind_fields` and
+write each table out for huge files. Winds that are relative to the grid (`uvRelativeToGrid=1` on projected grids,
+e.g. HRRR's Lambert) raise a `ValueError`: rotating them to east / north is not supported.
+
 ### Geometry for maps and GIS (GeoArrow, GeoParquet)
 
 `geometry=` on `to_table`, `to_parquet`, `ZarrReader.extract_points` and `extract_shapes` appends a `geometry` column of
