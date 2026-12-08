@@ -77,7 +77,7 @@ if(GRIBTOARROW_WITH_ZARR)
       "(or set ZARR_DEPS_ROOT), or configure with -DGRIBTOARROW_WITH_ZARR=OFF.")
   endif()
   if(WIN32)
-    # No system zlib: the static one built by scripts/build_zarr_deps.sh (never zlib1.dll).
+    # No system zlib: the static one built by scripts/build_zarr_deps.sh (never a zlib DLL).
     set(ZLIB_USE_STATIC_LIBS ON)
   endif()
   find_package(ZLIB REQUIRED)

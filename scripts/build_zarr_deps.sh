@@ -84,13 +84,14 @@ if [ "$WINDOWS" = 1 ]; then
   cmake --build "$WORK/zlib-build" "${BUILD[@]}" -j "$JOBS"
   cmake --install "$WORK/zlib-build" "${BUILD[@]}"
   # zlib's CMake always builds the DLL too. Drop it (and its import library, zlib.lib) so FindZLIB can only
-  # pick zlibstatic.lib and the wheel does not depend on zlib1.dll.
-  rm -f "$PREFIX/lib/zlib.lib" "$PREFIX/bin/zlib1.dll"
+  # pick zlibstatic.lib and the wheel does not depend on a zlib DLL.
+  rm -f "$PREFIX/lib/zlib.lib" "$PREFIX/bin/zlib.dll" "$PREFIX/bin/zlib1.dll"
 fi
 
 # ---- zstd (static, PIC) -----------------------------------------------------
 fetch "$ZSTD_URL" "$ZSTD_SHA256" "$WORK/zstd.tar.gz"
-mkdir "$WORK/zstd-src" && tar -xz -C "$WORK/zstd-src" --strip-components=1 < "$WORK/zstd.tar.gz"
+mkdir "$WORK/zstd-src" && # (the cli-tests hold symlinks that tar cannot create on Windows, and are not needed)
+tar -xz -C "$WORK/zstd-src" --strip-components=1 --exclude='*cli-tests*' < "$WORK/zstd.tar.gz"
 cmake -S "$WORK/zstd-src/build/cmake" -B "$WORK/zstd-build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
