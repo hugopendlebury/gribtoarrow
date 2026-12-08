@@ -38,6 +38,7 @@ import pyarrow.compute as _pc
 from . import _core, _zarr_locations
 from . import _names as colnames
 from . import geometry as _geometry
+from . import grid as _grid
 from ._core import ArrowGenericException
 from ._names import ColumnNames
 from ._reader import (
@@ -845,6 +846,44 @@ class ZarrField:
             {colnames.GRID_LATITUDE: grid.lat, colnames.GRID_LONGITUDE: grid.lon, colnames.GRID_VALUE: self._values()}
         )
         return colnames.apply(table, colnames.resolve(names))
+
+    def to_numpy_grid(self) -> _grid.Grid:
+        """
+        The values on their 2-D grid as numpy arrays (needs numpy: ``pip install gribtoarrow[grid]``).
+
+        Row 0 is the northernmost row and column 0 the westernmost; longitudes are in -180..180 (a global 0..360 grid
+        is rolled); missing values are NaN. ``lat`` / ``lon`` are 1-D when the store has 1-D latitude / longitude
+        coordinates, else 2-D (curvilinear, or the ``coords=`` of the reader). The other dimensions of the variable
+        are those selected by this field. See `gribtoarrow.Grid`.
+
+        Returns
+        -------
+        gribtoarrow.Grid
+            ``crs`` is None: Zarr stores do not carry a PROJ string.
+
+        Raises
+        ------
+        ValueError
+            For a variable on an unstructured / reduced grid (latitude and longitude along one dimension).
+        """
+        np = _grid.numpy()
+        grid = self._var.grid
+        if len(grid.shape) != 2:
+            raise _grid.unsupported("unstructured", f"({grid.size} points along one dimension)")
+        values = self._values().to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+        axes = grid.axes
+        if axes is not None:
+            lat = axes.lat.to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+            lon = axes.lon.to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+            values = values.reshape(grid.shape)
+            if not axes.lat_major:
+                values = values.T
+            return _grid.Grid(*_grid.regular(values, lat, lon), "regular_ll")
+        shape = (grid.shape[0], grid.shape[1])
+        lat = grid.lat.to_numpy(zero_copy_only=False).reshape(shape)
+        lon = grid.lon.to_numpy(zero_copy_only=False).reshape(shape)
+        oriented = _grid.oriented(values.reshape(shape), lat, lon, flip_rows=None, flip_columns=None)
+        return _grid.Grid(*oriented, "curvilinear")
 
     def _values(self) -> pa.Array:
         """The decoded values of the whole grid (float64, nulls for missing), flat in the order of the grid."""

@@ -447,6 +447,30 @@ Checked with GeoPandas 1.2, lonboard 0.17, DuckDB 2.0 and GDAL 3.12: all read th
 lonboard also read `"point"`. DuckDB and GDAL 3.12 see the `"point"` encoding only as a struct of `x` and `y`, which is
 also what they do with the same encoding written by GeoPandas.
 
+### 2-D grids (numpy)
+
+`to_numpy_grid()` returns the values of a `GribMessage` or `ZarrField` as a 2-D numpy array with its latitudes and
+longitudes (`pip install gribtoarrow[grid]`).
+
+```python
+from gribtoarrow import GribReader
+
+message = next(iter(GribReader("gfs.grib2")))
+grid = message.to_numpy_grid()
+values, lat, lon = grid             # also grid.values, grid.lat, grid.lon, grid.grid_type, grid.crs
+
+import matplotlib.pyplot as plt
+plt.pcolormesh(lon, lat, values)    # lat (ny,) and lon (nx,) for regular_ll / regular_gg, (ny, nx) for projected grids
+```
+
+- Row 0 is the northernmost row and column 0 the westernmost, whatever the scanning mode: image orientation, as
+  `imshow(origin="upper")`, rasterio and GeoTIFF expect.
+- Longitudes are in -180..180. A global 0..360 grid is rolled (the values too); a regional grid across the antimeridian keeps
+  a continuous axis (170..190).
+- Missing values are NaN. `crs` is the eccodes `projString` (None for Zarr).
+- Supported: `regular_ll`, `regular_gg`, `lambert`, `polar_stereographic`, `mercator`, `lambert_azimuthal_equal_area`,
+  `rotated_ll` and Zarr fields on a (y, x) grid. Reduced, unstructured and spectral grids raise `ValueError`.
+
 ### Column names
 
 The output columns were named differently on each path. `names="v1"` makes them the same everywhere: `latitude`,

@@ -25,6 +25,8 @@ dependencies = [
 timezones = ["tzfpy>=1.0"]
 # reads shapefiles (.shp / .zip) for with_shapes; GeoJSON and WKT / WKB need no extra
 shapes = ["pyshp>=2.3"]
+# Field.to_numpy_grid()
+grid = ["numpy"]
 
 [dependency-groups]
 dev = [
