@@ -121,7 +121,6 @@ def test_regular_grids_match_brute_force(stem):
     lat, lon = axes.lat.to_pylist(), axes.lon.to_pylist()
     extra = 60  # random points in (and a little beyond) the box of the grid, where a regional grid has its domain
     pts = [(rng.uniform(min(lat) - 1, max(lat) + 1), rng.uniform(min(lon) - 1, max(lon) + 1)) for _ in range(extra)]
-    pts = [(min(max(la, -90.0), 90.0), lo) for la, lo in pts]  # a latitude outside [-90, 90] raises
     locations = pa.table(
         {
             "lat": locations.column("lat").to_pylist() + [p[0] for p in pts],
@@ -247,7 +246,7 @@ def test_regional_grid_uses_the_bounding_box():
 def test_null_and_nan_locations_are_dropped():
     reader = open_store("era5_like_v2")
     locations = pa.table(
-        {"lat": [1.0, None, math.nan, 2.0], "lon": [1.0, 3.0, 4.0, None], "name": list("abcd")}
+        {"lat": [1.0, None, math.nan, 95.0, 2.0], "lon": [1.0, 3.0, 4.0, 5.0, None], "name": list("abcde")}
     )
     out = next(iter(reader.with_locations(locations))).get_data_with_locations()
     assert out.column("name").to_pylist() == ["a"]

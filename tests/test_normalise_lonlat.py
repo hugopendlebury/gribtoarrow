@@ -264,16 +264,44 @@ def test_string_and_integer_location_columns_are_accepted():
     assert out.num_rows > 0
 
 
-def test_invalid_latitude_in_locations_raises_naming_the_column():
+def test_invalid_latitude_in_locations_is_dropped_by_default():
+    """A latitude outside [-90, 90] finds no grid point, like a location outside the grid (no error)."""
+    out = located(GribReader(GEFS), [50.0, 91.0, -95.0], [0.0, 1.0, 2.0])
+    assert out.num_rows > 0
+    assert set(out["lat"].to_pylist()) == {50.0}
+
+
+def test_invalid_latitude_in_locations_raises_naming_the_column_on_request():
     reader = GribReader(GEFS)
-    with pytest.raises(ValueError, match=r"column 'lat'.*outside \[-90, 90\].*91\.0"):
-        reader.with_locations(pa.table({"lat": [50.0, 91.0], "lon": [0.0, 1.0]}))
+    with pytest.raises(ValueError, match=r"column 'lat'.*2 values outside \[-90, 90\].*91\.0"):
+        reader.with_locations(pa.table({"lat": [50.0, 91.0, -95.0], "lon": [0.0, 1.0, 2.0]}), invalid_lat="raise")
+
+
+def test_invalid_latitude_in_locations_is_clamped_on_request():
+    locations = pa.table({"lat": [91.0, 90.0], "lon": [10.0, 10.0]})
+    out = GribReader(GEFS).with_locations(locations, invalid_lat="clamp").to_table()
+    rows = {}
+    for r in out.to_pylist():
+        rows.setdefault(r["lat"], []).append((r["nearestlatitude"], r["nearestlongitude"], r["value"]))
+    assert set(rows) == {91.0, 90.0}  # the lat column keeps the value you passed
+    assert rows[91.0] == rows[90.0]  # looked up at the pole
+
+
+def test_invalid_lat_option_is_checked():
+    with pytest.raises(ValueError, match="invalid_lat must be 'drop', 'raise' or 'clamp'"):
+        GribReader(GEFS).with_locations(pa.table({"lat": [1.0], "lon": [1.0]}), invalid_lat="null")  # type: ignore[arg-type]
 
 
 @zarr
-def test_invalid_latitude_in_locations_raises_for_zarr():
+def test_invalid_latitude_in_locations_for_zarr():
+    locations = pa.table({"lat": [1.0, -95.0], "lon": [1.0, 0.0]})
+    out = ZarrReader(ERA5).with_locations(locations).to_table()
+    assert set(out["lat"].to_pylist()) == {1.0}
     with pytest.raises(ValueError, match=r"column 'lat'.*outside"):
-        ZarrReader(ERA5).with_locations(pa.table({"lat": [-95.0], "lon": [0.0]}))
+        ZarrReader(ERA5).with_locations(locations, invalid_lat="raise")
+    with pytest.raises(ValueError, match=r"column 'lat'.*outside"):
+        ZarrReader(ERA5).extract_points(locations, invalid_lat="raise")
+    assert ZarrReader(ERA5).extract_points(locations).equals(out)
 
 
 def test_nan_and_null_locations_are_not_rejected():

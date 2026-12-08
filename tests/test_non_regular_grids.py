@@ -113,16 +113,16 @@ class TestLambert:
             assert message.get_data_with_locations().num_rows == 0
 
     def test_invalid_coordinates_are_dropped(self, resource):
-        table = pl.DataFrame({"lat": [39.0, None, float("nan")], "lon": [-98.0, -98.0, -98.0]}).to_arrow()
+        table = pl.DataFrame({"lat": [39.0, None, 120.0, float("nan")], "lon": [-98.0, -98.0, -98.0, -98.0]}).to_arrow()
         reader = GribReader(str(resource / self.path)).with_locations(table)
         for message in reader:
             df = pl.from_arrow(message.get_data_with_locations())
             assert df["surrogate_key"].to_list() == [0]
 
-    def test_latitude_out_of_range_raises(self, resource):
+    def test_latitude_out_of_range_raises_on_request(self, resource):
         table = pl.DataFrame({"lat": [39.0, 120.0], "lon": [-98.0, -98.0]}).to_arrow()
         with pytest.raises(ValueError, match="column 'lat'.*outside"):
-            GribReader(str(resource / self.path)).with_locations(table)
+            GribReader(str(resource / self.path)).with_locations(table, invalid_lat="raise")
 
     def test_cache_is_reused_across_messages_of_a_grid(self, resource):
         reader = GribReader(str(resource / self.path)).with_locations(_locations(INSIDE))

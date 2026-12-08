@@ -23,10 +23,13 @@ import pyarrow.compute as _pc
 
 pc: Any = _pc  # the functions of pyarrow.compute are generated at import time, invisible to type checkers
 
-__all__ = ["InvalidLat", "LonRange", "normalise_lonlat"]
+__all__ = ["InvalidLat", "InvalidLocationLat", "LonRange", "normalise_lonlat"]
 
 LonRange = Literal["-180..180", "0..360"]
 InvalidLat = Literal["raise", "clamp", "null"]
+#: what `with_locations` does with a location whose latitude is outside [-90, 90]
+InvalidLocationLat = Literal["drop", "raise", "clamp"]
+_LOCATION_POLICIES: dict[str, InvalidLat] = {"drop": "null", "raise": "raise", "clamp": "clamp"}
 _LOWER_BOUND: dict[str, float] = {"-180..180": -180.0, "0..360": 0.0}  # the width of both is 360
 _POLICIES: tuple[str, ...] = get_args(InvalidLat)
 
@@ -90,6 +93,14 @@ def _check_latitude(lat: Any, policy: str, name: str) -> Any:
     if policy == "null":
         return pc.if_else(bad, pa.scalar(None, pa.float64()), lat)
     return pc.if_else(pc.greater(lat, 90.0), 90.0, pc.if_else(pc.less(lat, -90.0), -90.0, lat))
+
+
+def location_policy(invalid_lat: object) -> InvalidLat:
+    """The `normalise_lonlat` policy for ``invalid_lat`` of `with_locations` (``"drop"`` makes the latitude null, and a
+    location with a null latitude finds no grid point)."""
+    if invalid_lat not in _LOCATION_POLICIES:
+        raise ValueError(f"invalid_lat must be 'drop', 'raise' or 'clamp', not {invalid_lat!r}")
+    return _LOCATION_POLICIES[cast(str, invalid_lat)]
 
 
 def normalise_lonlat(

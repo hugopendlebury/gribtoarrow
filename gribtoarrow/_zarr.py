@@ -1748,6 +1748,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         neighbours: int = 1,
         interpolate: Literal["idw"] | None = None,
         local_time: bool = False,
+        invalid_lat: Literal["drop", "raise", "clamp"] = "drop",
         geometry: Literal["point", "wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
         names: ColumnNames | None = None,
@@ -1767,7 +1768,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             As in `with_locations`: columns ``lat`` and ``lon`` and any pass through columns.
         variables : str or sequence of str, optional
             Only these variables (as for the constructor); default all the variables of the reader.
-        nearest, max_distance, neighbours, interpolate, local_time
+        nearest, max_distance, neighbours, interpolate, local_time, invalid_lat
             As in `with_locations`. Only the blocks holding the candidate grid points of the locations are read.
         geometry : {"point", "wkb"}, optional
             As in `to_table`: append a ``geometry`` column and GeoParquet metadata.
@@ -1787,6 +1788,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             neighbours=neighbours,
             interpolate=interpolate,
             local_time=local_time,
+            invalid_lat=invalid_lat,
         ).where(**selection)
         return clone._extract(geometry, geometry_point, colnames.resolve(names))
 

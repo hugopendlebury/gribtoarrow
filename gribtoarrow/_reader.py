@@ -1048,6 +1048,7 @@ class _BaseReader(Generic[_F]):
         neighbours: int = 1,
         interpolate: Literal["idw"] | None = None,
         local_time: bool = False,
+        invalid_lat: _coords.InvalidLocationLat = "drop",
     ) -> _R:
         """
         Adds locations which will be filtered in each message.
@@ -1082,6 +1083,13 @@ class _BaseReader(Generic[_F]):
             ``datetime`` (UTC) as wall time in that zone). The zone is looked up once per location, so every row
             of a location (``neighbours``, ``interpolate``, null rows) has the same ``timezone``. Needs the optional
             dependency tzfpy (``pip install "gribtoarrow[timezones]"``), so a missing tzfpy raises ImportError here.
+        invalid_lat : {"drop", "raise", "clamp"}
+            What to do with a location whose latitude is outside [-90, 90] (a bad row, or coordinates in another
+            system). ``"drop"`` (default): it finds no grid point, so it has no rows, like a location outside the
+            grid. ``"raise"``: `with_locations` raises ``ValueError`` giving how many there are and the first one.
+            ``"clamp"``: the latitude is moved to +-90 for the lookup (the ``lat`` column keeps your value).
+            Longitudes need no option: any value is wrapped (see `normalise_lonlat`), so -0.13 and 359.87 are
+            the same place.
 
         Returns
         -------
@@ -1107,6 +1115,7 @@ class _BaseReader(Generic[_F]):
         if self._shapes is not None:
             raise ValueError(_SHAPES_AND_LOCATIONS)
         options = _location_options(nearest, max_distance, neighbours, interpolate)
+        lat_policy = _coords.location_policy(invalid_lat)
         if not isinstance(local_time, bool):
             raise TypeError(f"local_time must be True or False, got {local_time!r}")
         if isinstance(locations, (str, os.PathLike)):
@@ -1127,12 +1136,13 @@ class _BaseReader(Generic[_F]):
         if local_time:
             zones = self._location_zone_table(table)
         self._location_options = options
-        # The lookups use the coordinates normalised by `normalise_lonlat` (a latitude outside [-90, 90] raises, naming
-        # the column). The longitude is wrapped into 0..360, the convention of the nearest point search (it measures
+        # The lookups use the coordinates normalised by `normalise_lonlat` (a latitude outside [-90, 90] follows
+        # invalid_lat: dropped as a null latitude, raised naming the column, or clamped). The longitude is wrapped into 0..360, the convention of the nearest point search (it measures
         # distances from the longitude taken to 0..360), so -0.13 and 359.87 find the same grid point. The `lat` / `lon`
         # columns you passed are only passed through, as given.
         lat, lon = _coords.normalise_lonlat(
-            table.column("lat"), table.column("lon"), lon_range="0..360", _names=("column 'lat'", "column 'lon'")
+            table.column("lat"), table.column("lon"), lon_range="0..360", invalid_lat=lat_policy,
+            _names=("column 'lat'", "column 'lon'"),
         )
         self._apply_locations(_combine(lat), _combine(lon), options)
         self._locations = table

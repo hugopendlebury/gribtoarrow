@@ -159,7 +159,16 @@ lat, lon = normalise_lonlat(lats, lons, lon_range="0..360", invalid_lat="clamp")
   (a string that is not a number raises `ValueError`). The result is two float64 Arrow arrays. It needs only pyarrow, not numpy.
 
 In `with_locations` the lookups use the normalised values, but the `lat` / `lon` columns you passed come back as you gave
-them. The output grid coordinates (`Longitudes`, `nearestlongitude`) keep following the file (0..360 for most GRIB2 grids);
+them. A location whose latitude is outside [-90, 90] (a bad row, or a table in another coordinate system) follows
+`with_locations(..., invalid_lat=...)`:
+
+| `invalid_lat` | the location |
+| --- | --- |
+| `"drop"` (default) | finds no grid point, so it has no rows, like a location outside the grid |
+| `"raise"` | `with_locations` raises `ValueError` with how many there are and the first one |
+| `"clamp"` | is looked up at +-90 (its `lat` column keeps your value) |
+
+`ZarrReader.extract_points` takes the same option. The output grid coordinates (`Longitudes`, `nearestlongitude`) keep following the file (0..360 for most GRIB2 grids);
 letting the caller choose their convention could be a later option.
 
 ### Station helpers
@@ -1142,8 +1151,9 @@ eccodes handle alive for as long as you hold it. Fluent methods configure the re
   - Locations outside a message's grid are dropped. `with_enabled_station_filtering(False)` turns this off, and a location outside
     the grid then raises a `GribException` instead of returning the value of a far away grid point.
   - Longitudes may be given in any convention (-180..180, 0..360, or further around): the lookup wraps them with
-    `normalise_lonlat`, so -0.13 and 359.87 pick the same grid point on every grid. A latitude outside [-90, 90] raises
-    `ValueError` naming the column. The `lat` / `lon` you passed are returned unchanged. `nearestlongitude` is the
+    `normalise_lonlat`, so -0.13 and 359.87 pick the same grid point on every grid. A latitude outside [-90, 90] is dropped
+    like a location outside the grid (`invalid_lat="raise"` raises `ValueError` naming the column instead, and `"clamp"` looks it
+    up at +-90). The `lat` / `lon` you passed are returned unchanged. `nearestlongitude` is the
     longitude eccodes reports for the grid point (0..360 for most GRIB2 grids, -180..180 for GRIB1 and some grids).
   - A value equal to the message's `missingValue` is returned as null only when the message has a bitmap.
 - **`with_conversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
@@ -1215,7 +1225,7 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel; `scripts/build_zar
   selects Zarr dimensions by coordinate value.
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
-- **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it, so a latitude outside [-90, 90] now raises `ValueError`. See "Latitude and longitude".
+- **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".
 - **Local time:** `with_locations(local_time=True)` appends `timezone` and `local_datetime` columns. New module `gribtoarrow.timezones` (`lookup`, `to_local`); `lookup` needs the optional extra `gribtoarrow[timezones]` (tzfpy).
 - **Geometry:** `geometry="point"` or `"wkb"` on `to_table`, `to_parquet`, `extract_points` and `extract_shapes` adds a GeoArrow `geometry` column, and `to_parquet` writes GeoParquet. New module `gribtoarrow.geometry` (`add_geometry`, `points`, `geometry_field`). See "Geometry for maps and GIS".
 - **Shapes:** `with_shapes` selects the grid points inside GeoJSON, shapefile, WKT / WKB or `__geo_interface__` polygons, for GRIB and Zarr, with labels, properties, `if_empty` and `cells=` ("centre", "touched" or "fraction"). `ZarrReader.extract_shapes` is the batched form. Shapefiles need the optional extra `gribtoarrow[shapes]` (pyshp). See "Selecting regions with shapes".
