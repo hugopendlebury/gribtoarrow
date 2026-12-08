@@ -251,3 +251,9 @@ def test_polars_round_trip() -> None:
         dt.datetime(2024, 1, 24, 3),
         dt.datetime(2024, 7, 1, 8),
     ]
+
+
+def test_bundled_tzdata_version_is_an_iana_release():
+    import re
+
+    assert re.fullmatch(r"\d{4}[a-z]", timezones.bundled_tzdata_version())

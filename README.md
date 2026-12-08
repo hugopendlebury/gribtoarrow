@@ -213,6 +213,11 @@ Windows has no timezone database that pyarrow can use, so the wheel carries the 
 `gribtoarrow/_tzdata`) and points pyarrow at it when `gribtoarrow` is imported. To use a newer one, call
 `pyarrow.set_timezone_db_path(path)` before the first conversion.
 
+Timezone rules change a few times a year, so a Windows conversion can be wrong for a zone whose rules changed after the
+bundled release. `timezones.bundled_tzdata_version()` tells you which release you have, and a monthly workflow
+(`.github/workflows/update-tzdata.yml`) proposes the latest one, so new gribtoarrow releases carry a recent one. Linux and macOS use
+the operating system's database and are not affected.
+
 For a point set of your own, `NearestIndex.query_k` finds the k nearest grid points of each query, within `max_distance`
 km, on the sphere (the same distances as the nearest point):
 

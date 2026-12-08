@@ -20,12 +20,26 @@ Example::
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.compute as pc
 
+_TZDATA_DIR = Path(__file__).resolve().parent / "_tzdata"
+
 _MISSING_TZFPY = 'gribtoarrow.timezones.lookup needs the optional dependency tzfpy: pip install "gribtoarrow[timezones]"'
+
+
+def bundled_tzdata_version() -> str:
+    """Release of the IANA time zone database carried in the package, e.g. ``"2025b"``.
+
+    Only Windows uses it: pyarrow has no timezone database there, so gribtoarrow points it at this copy. Linux and
+    macOS use the operating system's database (kept current by the OS) and ignore it. Rules change a few times a year,
+    so on Windows a ``to_local`` conversion can be wrong for a zone whose rules changed after this release. Upgrade
+    gribtoarrow, or call ``pyarrow.set_timezone_db_path`` with a newer database, to fix that.
+    """
+    return (_TZDATA_DIR / "version").read_text(encoding="ascii").strip()
 
 
 def _compute(name: str, *args: Any) -> Any:
