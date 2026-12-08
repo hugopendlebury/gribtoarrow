@@ -219,6 +219,12 @@ class LocalStore(_BaseStore):
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             self.stats.add(not_found=1)
             return None
+        except PermissionError:
+            # Windows raises PermissionError, not IsADirectoryError, for open() on a directory
+            if not self._path(key).is_dir():
+                raise
+            self.stats.add(not_found=1)
+            return None
         self.stats.add(nbytes=len(data))
         return data
 
@@ -234,6 +240,10 @@ class LocalStore(_BaseStore):
                     f.seek(offset)
                     data = f.read() if length is None else f.read(length)
         except (IsADirectoryError, NotADirectoryError):
+            raise FileNotFoundError(key) from None
+        except PermissionError:
+            if not self._path(key).is_dir():  # Windows: open() on a directory
+                raise
             raise FileNotFoundError(key) from None
         self.stats.add(nbytes=len(data))
         return data
