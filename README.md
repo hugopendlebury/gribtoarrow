@@ -117,6 +117,221 @@ Each row has the location's own columns (plus a `surrogate_key`), then `paramete
 the `distance` (km) to the chosen grid point, `nearestlatitude`, `nearestlongitude` and `value`. On the HRRR file above, London
 is outside the HRRR grid, so it is dropped.
 
+### Station helpers
+
+The nearest grid point is often the wrong one for a station: a coastal station whose nearest cell is land in a sea only
+field, or a station between grid points. These options go with `with_locations`, on GRIB and Zarr alike (`ZarrReader.extract_points`
+takes the same arguments). These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
+
+| Option | Default | What it does |
+|---|---|---|
+| `nearest="valid"` | `"cell"` | the nearest grid point **that has a value**, not the nearest one |
+| `max_distance=km` | none (75 km for `"valid"`) | grid points farther away are never used; a location with none gets a row with null values |
+| `neighbours=k` | 1 | the k nearest grid points, one row each, with a `rank` column (1 is the nearest) |
+| `interpolate="idw"` | none | one row per location: the inverse distance weighted mean (weights `1 / distance ** 2`) of its neighbours |
+| `local_time=True` | `False` | adds `timezone` and `local_datetime` columns |
+
+`nearest="valid"` takes the value of the nearest of the 48 nearest grid points (or of `neighbours` points, if that is more)
+that has a value, within `max_distance`. It is evaluated per field, as the masks of two fields can differ. The
+[masked field](tests/missing_values.grib) below has about 30% of its grid points missing, and the nearest cell of this station is one of them.
+
+```python
+import polars as pl
+from gribtoarrow import GribReader
+
+stations = pl.DataFrame({"name": ["coastal station"], "lat": [51.05], "lon": [2.55]})
+
+reader = GribReader("tests/missing_values.grib").with_locations(stations, nearest="valid")
+df = pl.concat(pl.from_arrow(m.get_data_with_locations()) for m in reader)
+# value is the nearest sea cell (about 15 km away), where the default nearest="cell" gives null
+```
+
+Several neighbours, and inverse distance weighting (`interpolate="idw"` needs `neighbours >= 2`; a neighbour at distance 0 gives
+its own value, and a neighbour with no value is left out):
+
+```python
+import polars as pl
+from gribtoarrow import GribReader
+
+cities = pl.DataFrame({"name": ["London", "Houston"], "lat": [51.51, 29.76], "lon": [-0.13, -95.37]})
+
+by_rank = GribReader("tests/ecmwfaifs0h.grib").with_locations(cities, neighbours=4)
+idw = GribReader("tests/ecmwfaifs0h.grib").with_locations(cities, neighbours=4, interpolate="idw")
+```
+
+`by_rank` has 4 rows per city and `rank` as its last column. `idw` has one row per city and no `rank`.
+
+Local time: `local_time=True` appends `timezone` (the IANA name of the zone of the location, e.g. `Europe/London`, or an
+`Etc/GMT` zone at sea; null if there is none) and `local_datetime` (the row's UTC `datetime` as naive wall time in that zone).
+The zone is looked up once per location. It needs the optional dependency tzfpy:
+
+    pip install "gribtoarrow[timezones]"
+
+```python
+import polars as pl
+from gribtoarrow import GribReader
+
+cities = pl.DataFrame({"name": ["London", "Houston"], "lat": [51.51, 29.76], "lon": [-0.13, -95.37]})
+reader = GribReader("tests/ecmwfaifs0h.grib").with_locations(cities, local_time=True)
+# 2024-03-17 18:00 UTC is 13:00 in Houston (America/Chicago, CDT) and 18:00 in London (Europe/London, GMT)
+```
+
+Without tzfpy, `local_time=True` raises ImportError. The helpers are also available on their own:
+
+```python
+import pyarrow as pa
+from datetime import datetime
+from gribtoarrow import timezones
+
+names = timezones.lookup([51.5054, 40.7128], [0.0235, -74.006])   # ['Europe/London', 'America/New_York'] (needs tzfpy)
+utc = pa.array([datetime(2024, 7, 1, 9), datetime(2024, 7, 1, 9)], pa.timestamp("s"))
+local = timezones.to_local(utc, names)                           # naive wall times: 10:00 in London, 05:00 in New York
+```
+
+`timezones.lookup` returns null for coordinates out of range, and for points no zone covers. `timezones.to_local` needs
+only pyarrow. Its `tz` is one zone name, or an array of names with one name per timestamp.
+
+For a point set of your own, `NearestIndex.query_k` finds the k nearest grid points of each query, within `max_distance`
+km, on the sphere (the same distances as the nearest point):
+
+```python
+import pyarrow as pa
+from gribtoarrow import GribReader, NearestIndex
+
+grid = next(iter(GribReader("tests/ecmwfaifs0h.grib"))).get_data()
+index = NearestIndex(grid["Latitudes"].combine_chunks(), grid["Longitudes"].combine_chunks())
+rows = pa.table(index.query_k(pa.array([51.51]), pa.array([-0.13]), 3, 75.0))
+# columns: query (position of the point), rank (0 is the nearest), index (position in the grid), distance (km)
+```
+
+### Selecting regions with shapes
+
+`with_shapes` selects the grid points inside polygons, instead of the whole grid: a country, a catchment or a box. The
+result is long format, one row per (shape, grid point), so a regional mean is a single `group_by` (see the recipe below).
+
+Shapes can be given as:
+
+| Input | Example | Needs |
+|---|---|---|
+| GeoJSON file, text or dict (Geometry, Feature or FeatureCollection) | `"regions.geojson"`, `{"type": "Polygon", ...}` | nothing |
+| shapefile `.shp` or `.zip` | `"regions.shp"` | `pip install "gribtoarrow[shapes]"` (pyshp) |
+| `{label: shape}` mapping | `{"Norway": geometry, "Sweden": geometry}` | nothing; the keys are the labels |
+| any object with `__geo_interface__` | a shapely geometry, a GeoPandas GeoDataFrame | nothing |
+| WKT or WKB | `"POLYGON((...))"`, bytes | shapely |
+| a list of any of these | `[shape_a, shape_b]` | |
+
+Only Polygon and MultiPolygon shapes are accepted. Coordinates are WGS84 longitude and latitude. A projected coordinate
+system (in a .prj, or a GeoDataFrame's `crs`) is reprojected when pyproj is installed, otherwise it raises ValueError.
+
+```python
+from gribtoarrow import GribReader
+
+reader = GribReader("tests/ecmwfaifs0h.grib").with_shapes(
+    "tests/data/shapes/basic.geojson", label="name", properties=True
+)
+table = reader.to_table()
+```
+
+`label` is the name of a property holding the label of each shape, or one label per shape. By default it is the key of a
+mapping, else the feature `id` (if every feature has one), else the position of the shape. Labels need not be unique,
+`shape_id` is. `properties=True` passes all the properties of the shapes as columns, or `properties=["code"]` gives some of them.
+
+The columns are:
+
+| Column | Meaning |
+|---|---|
+| `shape_id` | `uint32`, the position of the shape in the input |
+| `shape` | the label (dictionary encoded) |
+| `fraction` | `float32`, only with `cells="fraction"`: the part of the cell inside the shape, placed after `shape` |
+| the properties | only with `properties=` |
+| `parameterId`, `modelNo`, `forecast_date`, `datetime` | as for `get_data_with_locations` (`parameterId` and `modelNo` are null for Zarr) |
+| `latitude`, `longitude` | the grid point |
+| `value` | null where missing; conversions applied |
+
+The rows are ordered by `shape_id`, then by grid point. A point inside two shapes gives a row for each. A shape with no grid point
+inside it (a small island) gets the grid point nearest to its representative point with `if_empty="nearest"` (the default),
+so every shape appears in the result. `if_empty="skip"` drops it.
+
+#### Which cells count as inside: `cells=`
+
+`cells=` says which grid cells belong to a shape. The default is `"centre"`: a cell is inside when its centre, the grid point,
+is inside the shape. `"touched"` and `"fraction"` need a grid with a 2-D layout (regular or Gaussian lat/lon, Lambert, polar
+stereographic, or a 2-D Zarr grid); other grids raise ValueError, so use `"centre"` for them.
+
+| `cells=` | A cell is in the shape when | Extra column | Other tools |
+|---|---|---|---|
+| `"centre"` (**default**) | its centre (the grid point) is inside the shape | none | regionmask (its default), rasterio with `all_touched=False` |
+| `"touched"` | the cell and the shape overlap with positive area. A border cell belongs to every shape it overlaps | none | rasterio with `all_touched=True` |
+| `"fraction"` | as `"touched"` | `fraction`: the exact share of the cell area inside the shape | exactextract, xESMF, xagg |
+
+Under `"touched"` and `"fraction"` a border cell appears once in each shape it overlaps, so counting rows counts such cells more
+than once. With `"fraction"` the fractions of a cell add up to 1 over a tiling of shapes, so the weighted mean below is exact.
+
+The boundary rule for `"centre"`: a point exactly on an edge shared by two shapes belongs to exactly one of them. A tiling of
+shapes (countries, say) never counts a grid point twice. Overlapping shapes do count a point twice, once per shape.
+
+#### Zarr
+
+`ZarrReader` has the same method, and `extract_shapes` is the batched form (like `extract_points`). Only the blocks holding the
+grid points inside the shapes are read, for all the fields at once. It takes `variables=` and conditions on the fields, as `where` does:
+
+```python
+from gribtoarrow import ZarrReader
+
+store = "tests/data/zarr/stores/era5_like_v2.zarr"
+table = ZarrReader(store).extract_shapes("tests/data/shapes/basic.geojson", variables="2m_temperature", label="name")
+```
+
+#### Area-weighted mean
+
+Grid points near the poles are close together, so a plain mean over the points is biased towards high latitudes. Weight each point
+by cos(latitude), and by its `fraction` when there is one:
+
+    mean = sum(value * f * cos(lat)) / sum(f * cos(lat))
+
+with `f = 1` for `cells="centre"`. Drop the null values first: otherwise their weights stay in the denominator.
+
+polars:
+
+```python
+import polars as pl
+from gribtoarrow import GribReader
+
+points = GribReader("tests/ecmwfaifs0h.grib").with_shapes(
+    "tests/data/shapes/basic.geojson", label="name", cells="fraction"
+).to_table()
+
+w = pl.col("fraction") * pl.col("latitude").radians().cos()    # cells="centre": use pl.lit(1.0) for the fraction
+means = (
+    pl.from_arrow(points)
+    .filter(pl.col("value").is_not_null())
+    .group_by("message_id", "shape")
+    .agg(((pl.col("value") * w).sum() / w.sum()).alias("mean"))
+)
+```
+
+duckdb, on the same table:
+
+```python
+import duckdb
+from gribtoarrow import GribReader
+
+points = GribReader("tests/ecmwfaifs0h.grib").with_shapes(
+    "tests/data/shapes/basic.geojson", label="name", cells="fraction"
+).to_table()
+
+means = duckdb.sql("""
+    select message_id, shape, sum(value * fraction * cos(radians(latitude))) / sum(fraction * cos(radians(latitude))) as mean
+    from points
+    where value is not null
+    group by message_id, shape
+    order by message_id, shape
+""").arrow()
+```
+
+`with_shapes` and `with_locations` can not be combined on one reader: use one reader for each. Calling `with_shapes` again
+replaces the shapes.
+
 ### Unit conversions
 
 ```python
@@ -828,7 +1043,10 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel; `scripts/build_zar
 - **`where` pushdown:** conditions on `variable`, `valid_time`, `reference_time`, `step`, `level`, `level_type` and `member` are
   applied before decoding: to the coordinates of a Zarr store, and to the message metadata for GRIB (`GribReader.where`, new). `sel`
   selects Zarr dimensions by coordinate value.
-- **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use.
+- **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
+- **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
+- **Local time:** `with_locations(local_time=True)` appends `timezone` and `local_datetime` columns. New module `gribtoarrow.timezones` (`lookup`, `to_local`); `lookup` needs the optional extra `gribtoarrow[timezones]` (tzfpy).
+- **Shapes:** `with_shapes` selects the grid points inside GeoJSON, shapefile, WKT / WKB or `__geo_interface__` polygons, for GRIB and Zarr, with labels, properties, `if_empty` and `cells=` ("centre", "touched" or "fraction"). `ZarrReader.extract_shapes` is the batched form. Shapefiles need the optional extra `gribtoarrow[shapes]` (pyshp). See "Selecting regions with shapes".
 
 ## What changed in 0.3
 
