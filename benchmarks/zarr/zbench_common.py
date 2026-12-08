@@ -40,6 +40,9 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "c_clustered": dict(kind="points", variables=("2m_temperature",), points="clustered1000", default_hours=168),
     "d_clustered": dict(kind="points", variables=("temperature",), points="clustered10", default_hours=6),
     "d_scattered": dict(kind="points", variables=("temperature",), points="scattered10", default_hours=6),
+    # long rows (shape_id, shape, datetime, latitude, longitude, value) of the grid points inside Natural Earth countries
+    "e_countries": dict(kind="shapes", variables=("2m_temperature",), points=None, shapes="countries", default_hours=24),
+    "e_small": dict(kind="shapes", variables=("2m_temperature",), points=None, shapes="small", default_hours=24),
 }
 
 
@@ -79,7 +82,7 @@ def source_url(source: str) -> str:
 
 
 def out_path(scenario: str, source: str, tool: str, hours: int) -> Path:
-    ext = "parquet" if SCENARIOS[scenario]["kind"] == "parquet" else "npz"
+    ext = "parquet" if SCENARIOS[scenario]["kind"] in ("parquet", "shapes") else "npz"
     return OUT / f"{scenario}_{source}_{hours}h_{tool}.{ext}"
 
 

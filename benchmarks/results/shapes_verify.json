@@ -1,0 +1,1349 @@
+[
+ {
+  "name": "e_countries_local",
+  "rows_gribtoarrow": 8272536,
+  "rows_regionmask": 8272536,
+  "files": {
+   "gribtoarrow": "/private/tmp/claude-501/s/675931602094/scratchpad/zarr-bench/out/e_countries_local_24h_gribtoarrow.parquet",
+   "regionmask": "/private/tmp/claude-501/s/675931602094/scratchpad/zarr-bench/out/e_countries_local_24h_xarray.parquet"
+  },
+  "points_gribtoarrow": 344689,
+  "points_regionmask": 344689,
+  "points_common": 344541,
+  "points_only_gribtoarrow": 148,
+  "points_only_regionmask": 148,
+  "timestamps": 24,
+  "rows_per_point_uniform": true,
+  "differing_points": 296,
+  "differing_within_1e-6": 296,
+  "differing_max_dist_deg": 5.218225761942874e-16,
+  "differing_by_side_shape_lat": {
+   "only_gribtoarrow Canada lat=49": 63,
+   "only_gribtoarrow Sudan lat=20.25": 1,
+   "only_gribtoarrow Sudan lat=20.5": 1,
+   "only_gribtoarrow Sudan lat=20.75": 1,
+   "only_gribtoarrow Sudan lat=21": 1,
+   "only_gribtoarrow Sudan lat=21.25": 1,
+   "only_gribtoarrow Sudan lat=21.5": 1,
+   "only_gribtoarrow Sudan lat=21.75": 1,
+   "only_gribtoarrow Falkland Islands lat=-51.75": 1,
+   "only_gribtoarrow Falkland Islands lat=-51.5": 1,
+   "only_gribtoarrow Egypt lat=22": 48,
+   "only_gribtoarrow Egypt lat=22.25": 1,
+   "only_gribtoarrow Egypt lat=22.5": 1,
+   "only_gribtoarrow Egypt lat=22.75": 1,
+   "only_gribtoarrow Egypt lat=23": 1,
+   "only_gribtoarrow Egypt lat=23.25": 1,
+   "only_gribtoarrow Egypt lat=23.5": 1,
+   "only_gribtoarrow Egypt lat=23.75": 1,
+   "only_gribtoarrow Egypt lat=24": 1,
+   "only_gribtoarrow Egypt lat=24.25": 1,
+   "only_gribtoarrow Egypt lat=24.5": 1,
+   "only_gribtoarrow Egypt lat=24.75": 1,
+   "only_gribtoarrow Egypt lat=25": 1,
+   "only_gribtoarrow Egypt lat=25.25": 1,
+   "only_gribtoarrow Egypt lat=25.5": 1,
+   "only_gribtoarrow Egypt lat=25.75": 1,
+   "only_gribtoarrow Egypt lat=26": 1,
+   "only_gribtoarrow Egypt lat=26.25": 1,
+   "only_gribtoarrow Egypt lat=26.5": 1,
+   "only_gribtoarrow Egypt lat=26.75": 1,
+   "only_gribtoarrow Egypt lat=27": 1,
+   "only_gribtoarrow Egypt lat=27.25": 1,
+   "only_gribtoarrow Egypt lat=27.5": 1,
+   "only_gribtoarrow Egypt lat=27.75": 1,
+   "only_gribtoarrow Egypt lat=28": 1,
+   "only_gribtoarrow Egypt lat=28.25": 1,
+   "only_gribtoarrow Egypt lat=28.5": 1,
+   "only_gribtoarrow Egypt lat=28.75": 1,
+   "only_gribtoarrow Egypt lat=29": 1,
+   "only_regionmask United States of America lat=49": 63,
+   "only_regionmask Sudan lat=22": 47,
+   "only_regionmask Russia lat=68.25": 1,
+   "only_regionmask Falkland Islands lat=-52": 1,
+   "only_regionmask Libya lat=20.25": 1,
+   "only_regionmask Libya lat=20.5": 1,
+   "only_regionmask Libya lat=20.75": 1,
+   "only_regionmask Libya lat=21": 1,
+   "only_regionmask Libya lat=21.25": 1,
+   "only_regionmask Libya lat=21.5": 1,
+   "only_regionmask Libya lat=21.75": 1,
+   "only_regionmask Libya lat=22": 1,
+   "only_regionmask Libya lat=22.25": 1,
+   "only_regionmask Libya lat=22.5": 1,
+   "only_regionmask Libya lat=22.75": 1,
+   "only_regionmask Libya lat=23": 1,
+   "only_regionmask Libya lat=23.25": 1,
+   "only_regionmask Libya lat=23.5": 1,
+   "only_regionmask Libya lat=23.75": 1,
+   "only_regionmask Libya lat=24": 1,
+   "only_regionmask Libya lat=24.25": 1,
+   "only_regionmask Libya lat=24.5": 1,
+   "only_regionmask Libya lat=24.75": 1,
+   "only_regionmask Libya lat=25": 1,
+   "only_regionmask Libya lat=25.25": 1,
+   "only_regionmask Libya lat=25.5": 1,
+   "only_regionmask Libya lat=25.75": 1,
+   "only_regionmask Libya lat=26": 1,
+   "only_regionmask Libya lat=26.25": 1,
+   "only_regionmask Libya lat=26.5": 1,
+   "only_regionmask Libya lat=26.75": 1,
+   "only_regionmask Libya lat=27": 1,
+   "only_regionmask Libya lat=27.25": 1,
+   "only_regionmask Libya lat=27.5": 1,
+   "only_regionmask Libya lat=27.75": 1,
+   "only_regionmask Libya lat=28": 1,
+   "only_regionmask Libya lat=28.25": 1,
+   "only_regionmask Libya lat=28.5": 1,
+   "only_regionmask Libya lat=28.75": 1,
+   "only_regionmask Libya lat=29": 1
+  },
+  "differing_detail": [
+   {
+    "side": "only_regionmask",
+    "shape_id": 20,
+    "shape": "Falkland Islands",
+    "lat": -52.0,
+    "lon": 301.5,
+    "dist_deg": 5.218225761942874e-16
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 237.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 237.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 237.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.75,
+    "dist_deg": 0.0
+   }
+  ],
+  "value_rows_compared": 8268984,
+  "value_rows_differing_bits": 0,
+  "value_nans_both": 0
+ },
+ {
+  "name": "e_small_local",
+  "rows_gribtoarrow": 3576,
+  "rows_regionmask": 3576,
+  "files": {
+   "gribtoarrow": "/private/tmp/claude-501/s/675931602094/scratchpad/zarr-bench/out/e_small_local_24h_gribtoarrow.parquet",
+   "regionmask": "/private/tmp/claude-501/s/675931602094/scratchpad/zarr-bench/out/e_small_local_24h_xarray.parquet"
+  },
+  "points_gribtoarrow": 149,
+  "points_regionmask": 149,
+  "points_common": 149,
+  "points_only_gribtoarrow": 0,
+  "points_only_regionmask": 0,
+  "timestamps": 24,
+  "rows_per_point_uniform": true,
+  "differing_points": 0,
+  "differing_within_1e-6": 0,
+  "differing_max_dist_deg": 0.0,
+  "differing_by_side_shape_lat": {},
+  "differing_detail": [],
+  "value_rows_compared": 3576,
+  "value_rows_differing_bits": 0,
+  "value_nans_both": 0
+ },
+ {
+  "name": "e_countries_net",
+  "rows_gribtoarrow": 8272536,
+  "rows_regionmask": 8272536,
+  "files": {
+   "gribtoarrow": "/private/tmp/claude-501/s/675931602094/scratchpad/zarr-bench/out/e_countries_net_24h_gribtoarrow.parquet",
+   "regionmask": "/private/tmp/claude-501/s/675931602094/scratchpad/zarr-bench/out/e_countries_net_24h_xarray.parquet"
+  },
+  "points_gribtoarrow": 344689,
+  "points_regionmask": 344689,
+  "points_common": 344541,
+  "points_only_gribtoarrow": 148,
+  "points_only_regionmask": 148,
+  "timestamps": 24,
+  "rows_per_point_uniform": true,
+  "differing_points": 296,
+  "differing_within_1e-6": 296,
+  "differing_max_dist_deg": 5.218225761942874e-16,
+  "differing_by_side_shape_lat": {
+   "only_gribtoarrow Canada lat=49": 63,
+   "only_gribtoarrow Sudan lat=20.25": 1,
+   "only_gribtoarrow Sudan lat=20.5": 1,
+   "only_gribtoarrow Sudan lat=20.75": 1,
+   "only_gribtoarrow Sudan lat=21": 1,
+   "only_gribtoarrow Sudan lat=21.25": 1,
+   "only_gribtoarrow Sudan lat=21.5": 1,
+   "only_gribtoarrow Sudan lat=21.75": 1,
+   "only_gribtoarrow Falkland Islands lat=-51.75": 1,
+   "only_gribtoarrow Falkland Islands lat=-51.5": 1,
+   "only_gribtoarrow Egypt lat=22": 48,
+   "only_gribtoarrow Egypt lat=22.25": 1,
+   "only_gribtoarrow Egypt lat=22.5": 1,
+   "only_gribtoarrow Egypt lat=22.75": 1,
+   "only_gribtoarrow Egypt lat=23": 1,
+   "only_gribtoarrow Egypt lat=23.25": 1,
+   "only_gribtoarrow Egypt lat=23.5": 1,
+   "only_gribtoarrow Egypt lat=23.75": 1,
+   "only_gribtoarrow Egypt lat=24": 1,
+   "only_gribtoarrow Egypt lat=24.25": 1,
+   "only_gribtoarrow Egypt lat=24.5": 1,
+   "only_gribtoarrow Egypt lat=24.75": 1,
+   "only_gribtoarrow Egypt lat=25": 1,
+   "only_gribtoarrow Egypt lat=25.25": 1,
+   "only_gribtoarrow Egypt lat=25.5": 1,
+   "only_gribtoarrow Egypt lat=25.75": 1,
+   "only_gribtoarrow Egypt lat=26": 1,
+   "only_gribtoarrow Egypt lat=26.25": 1,
+   "only_gribtoarrow Egypt lat=26.5": 1,
+   "only_gribtoarrow Egypt lat=26.75": 1,
+   "only_gribtoarrow Egypt lat=27": 1,
+   "only_gribtoarrow Egypt lat=27.25": 1,
+   "only_gribtoarrow Egypt lat=27.5": 1,
+   "only_gribtoarrow Egypt lat=27.75": 1,
+   "only_gribtoarrow Egypt lat=28": 1,
+   "only_gribtoarrow Egypt lat=28.25": 1,
+   "only_gribtoarrow Egypt lat=28.5": 1,
+   "only_gribtoarrow Egypt lat=28.75": 1,
+   "only_gribtoarrow Egypt lat=29": 1,
+   "only_regionmask United States of America lat=49": 63,
+   "only_regionmask Sudan lat=22": 47,
+   "only_regionmask Russia lat=68.25": 1,
+   "only_regionmask Falkland Islands lat=-52": 1,
+   "only_regionmask Libya lat=20.25": 1,
+   "only_regionmask Libya lat=20.5": 1,
+   "only_regionmask Libya lat=20.75": 1,
+   "only_regionmask Libya lat=21": 1,
+   "only_regionmask Libya lat=21.25": 1,
+   "only_regionmask Libya lat=21.5": 1,
+   "only_regionmask Libya lat=21.75": 1,
+   "only_regionmask Libya lat=22": 1,
+   "only_regionmask Libya lat=22.25": 1,
+   "only_regionmask Libya lat=22.5": 1,
+   "only_regionmask Libya lat=22.75": 1,
+   "only_regionmask Libya lat=23": 1,
+   "only_regionmask Libya lat=23.25": 1,
+   "only_regionmask Libya lat=23.5": 1,
+   "only_regionmask Libya lat=23.75": 1,
+   "only_regionmask Libya lat=24": 1,
+   "only_regionmask Libya lat=24.25": 1,
+   "only_regionmask Libya lat=24.5": 1,
+   "only_regionmask Libya lat=24.75": 1,
+   "only_regionmask Libya lat=25": 1,
+   "only_regionmask Libya lat=25.25": 1,
+   "only_regionmask Libya lat=25.5": 1,
+   "only_regionmask Libya lat=25.75": 1,
+   "only_regionmask Libya lat=26": 1,
+   "only_regionmask Libya lat=26.25": 1,
+   "only_regionmask Libya lat=26.5": 1,
+   "only_regionmask Libya lat=26.75": 1,
+   "only_regionmask Libya lat=27": 1,
+   "only_regionmask Libya lat=27.25": 1,
+   "only_regionmask Libya lat=27.5": 1,
+   "only_regionmask Libya lat=27.75": 1,
+   "only_regionmask Libya lat=28": 1,
+   "only_regionmask Libya lat=28.25": 1,
+   "only_regionmask Libya lat=28.5": 1,
+   "only_regionmask Libya lat=28.75": 1,
+   "only_regionmask Libya lat=29": 1
+  },
+  "differing_detail": [
+   {
+    "side": "only_regionmask",
+    "shape_id": 20,
+    "shape": "Falkland Islands",
+    "lat": -52.0,
+    "lon": 301.5,
+    "dist_deg": 5.218225761942874e-16
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 237.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 237.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 237.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.75,
+    "dist_deg": 0.0
+   }
+  ],
+  "value_rows_compared": 8268984,
+  "value_rows_differing_bits": 0,
+  "value_nans_both": 0
+ },
+ {
+  "name": "e_small_net",
+  "rows_gribtoarrow": 3576,
+  "rows_regionmask": 3576,
+  "files": {
+   "gribtoarrow": "/private/tmp/claude-501/s/675931602094/scratchpad/zarr-bench/out/e_small_net_24h_gribtoarrow.parquet",
+   "regionmask": "/private/tmp/claude-501/s/675931602094/scratchpad/zarr-bench/out/e_small_net_24h_xarray.parquet"
+  },
+  "points_gribtoarrow": 149,
+  "points_regionmask": 149,
+  "points_common": 149,
+  "points_only_gribtoarrow": 0,
+  "points_only_regionmask": 0,
+  "timestamps": 24,
+  "rows_per_point_uniform": true,
+  "differing_points": 0,
+  "differing_within_1e-6": 0,
+  "differing_max_dist_deg": 0.0,
+  "differing_by_side_shape_lat": {},
+  "differing_detail": [],
+  "value_rows_compared": 3576,
+  "value_rows_differing_bits": 0,
+  "value_nans_both": 0
+ },
+ {
+  "name": "g_countries",
+  "rows_gribtoarrow": 2068134,
+  "rows_regionmask": 2068134,
+  "files": {
+   "gribtoarrow": "data/out/g_countries_gribtoarrow.parquet",
+   "regionmask": "data/out/g_countries_xarray.parquet"
+  },
+  "points_gribtoarrow": 344689,
+  "points_regionmask": 344689,
+  "points_common": 344541,
+  "points_only_gribtoarrow": 148,
+  "points_only_regionmask": 148,
+  "timestamps": 6,
+  "rows_per_point_uniform": true,
+  "differing_points": 296,
+  "differing_within_1e-6": 296,
+  "differing_max_dist_deg": 5.218225761942874e-16,
+  "differing_by_side_shape_lat": {
+   "only_gribtoarrow Canada lat=49": 63,
+   "only_gribtoarrow Sudan lat=20.25": 1,
+   "only_gribtoarrow Sudan lat=20.5": 1,
+   "only_gribtoarrow Sudan lat=20.75": 1,
+   "only_gribtoarrow Sudan lat=21": 1,
+   "only_gribtoarrow Sudan lat=21.25": 1,
+   "only_gribtoarrow Sudan lat=21.5": 1,
+   "only_gribtoarrow Sudan lat=21.75": 1,
+   "only_gribtoarrow Falkland Islands lat=-51.75": 1,
+   "only_gribtoarrow Falkland Islands lat=-51.5": 1,
+   "only_gribtoarrow Egypt lat=22": 48,
+   "only_gribtoarrow Egypt lat=22.25": 1,
+   "only_gribtoarrow Egypt lat=22.5": 1,
+   "only_gribtoarrow Egypt lat=22.75": 1,
+   "only_gribtoarrow Egypt lat=23": 1,
+   "only_gribtoarrow Egypt lat=23.25": 1,
+   "only_gribtoarrow Egypt lat=23.5": 1,
+   "only_gribtoarrow Egypt lat=23.75": 1,
+   "only_gribtoarrow Egypt lat=24": 1,
+   "only_gribtoarrow Egypt lat=24.25": 1,
+   "only_gribtoarrow Egypt lat=24.5": 1,
+   "only_gribtoarrow Egypt lat=24.75": 1,
+   "only_gribtoarrow Egypt lat=25": 1,
+   "only_gribtoarrow Egypt lat=25.25": 1,
+   "only_gribtoarrow Egypt lat=25.5": 1,
+   "only_gribtoarrow Egypt lat=25.75": 1,
+   "only_gribtoarrow Egypt lat=26": 1,
+   "only_gribtoarrow Egypt lat=26.25": 1,
+   "only_gribtoarrow Egypt lat=26.5": 1,
+   "only_gribtoarrow Egypt lat=26.75": 1,
+   "only_gribtoarrow Egypt lat=27": 1,
+   "only_gribtoarrow Egypt lat=27.25": 1,
+   "only_gribtoarrow Egypt lat=27.5": 1,
+   "only_gribtoarrow Egypt lat=27.75": 1,
+   "only_gribtoarrow Egypt lat=28": 1,
+   "only_gribtoarrow Egypt lat=28.25": 1,
+   "only_gribtoarrow Egypt lat=28.5": 1,
+   "only_gribtoarrow Egypt lat=28.75": 1,
+   "only_gribtoarrow Egypt lat=29": 1,
+   "only_regionmask United States of America lat=49": 63,
+   "only_regionmask Sudan lat=22": 47,
+   "only_regionmask Russia lat=68.25": 1,
+   "only_regionmask Falkland Islands lat=-52": 1,
+   "only_regionmask Libya lat=20.25": 1,
+   "only_regionmask Libya lat=20.5": 1,
+   "only_regionmask Libya lat=20.75": 1,
+   "only_regionmask Libya lat=21": 1,
+   "only_regionmask Libya lat=21.25": 1,
+   "only_regionmask Libya lat=21.5": 1,
+   "only_regionmask Libya lat=21.75": 1,
+   "only_regionmask Libya lat=22": 1,
+   "only_regionmask Libya lat=22.25": 1,
+   "only_regionmask Libya lat=22.5": 1,
+   "only_regionmask Libya lat=22.75": 1,
+   "only_regionmask Libya lat=23": 1,
+   "only_regionmask Libya lat=23.25": 1,
+   "only_regionmask Libya lat=23.5": 1,
+   "only_regionmask Libya lat=23.75": 1,
+   "only_regionmask Libya lat=24": 1,
+   "only_regionmask Libya lat=24.25": 1,
+   "only_regionmask Libya lat=24.5": 1,
+   "only_regionmask Libya lat=24.75": 1,
+   "only_regionmask Libya lat=25": 1,
+   "only_regionmask Libya lat=25.25": 1,
+   "only_regionmask Libya lat=25.5": 1,
+   "only_regionmask Libya lat=25.75": 1,
+   "only_regionmask Libya lat=26": 1,
+   "only_regionmask Libya lat=26.25": 1,
+   "only_regionmask Libya lat=26.5": 1,
+   "only_regionmask Libya lat=26.75": 1,
+   "only_regionmask Libya lat=27": 1,
+   "only_regionmask Libya lat=27.25": 1,
+   "only_regionmask Libya lat=27.5": 1,
+   "only_regionmask Libya lat=27.75": 1,
+   "only_regionmask Libya lat=28": 1,
+   "only_regionmask Libya lat=28.25": 1,
+   "only_regionmask Libya lat=28.5": 1,
+   "only_regionmask Libya lat=28.75": 1,
+   "only_regionmask Libya lat=29": 1
+  },
+  "differing_detail": [
+   {
+    "side": "only_regionmask",
+    "shape_id": 20,
+    "shape": "Falkland Islands",
+    "lat": -52.0,
+    "lon": 301.5,
+    "dist_deg": 5.218225761942874e-16
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 237.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 237.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 237.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 238.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 239.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 240.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 241.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 242.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 243.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 244.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 245.75,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.0,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.25,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.5,
+    "dist_deg": 0.0
+   },
+   {
+    "side": "only_gribtoarrow",
+    "shape_id": 3,
+    "shape": "Canada",
+    "lat": 49.0,
+    "lon": 246.75,
+    "dist_deg": 0.0
+   }
+  ],
+  "value_rows_compared": 2067246,
+  "value_rows_differing_bits": 0,
+  "value_nans_both": 0
+ },
+ {
+  "name": "g_small",
+  "rows_gribtoarrow": 894,
+  "rows_regionmask": 894,
+  "files": {
+   "gribtoarrow": "data/out/g_small_gribtoarrow.parquet",
+   "regionmask": "data/out/g_small_xarray.parquet"
+  },
+  "points_gribtoarrow": 149,
+  "points_regionmask": 149,
+  "points_common": 149,
+  "points_only_gribtoarrow": 0,
+  "points_only_regionmask": 0,
+  "timestamps": 6,
+  "rows_per_point_uniform": true,
+  "differing_points": 0,
+  "differing_within_1e-6": 0,
+  "differing_max_dist_deg": 0.0,
+  "differing_by_side_shape_lat": {},
+  "differing_detail": [],
+  "value_rows_compared": 894,
+  "value_rows_differing_bits": 0,
+  "value_nans_both": 0
+ }
+]

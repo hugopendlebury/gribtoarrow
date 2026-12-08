@@ -1587,3 +1587,110 @@ Prefetching in iteration is a possible future improvement.
 * The request and byte counters differ per tool (see Method); the zarrs numbers are not available. Peak RSS includes interpreter and library imports (about 70 to 200 MB).
 * TensorStore was given integer indices (no label handling), which makes it look better by the cost of a coordinate lookup. Dask rows drop unused variables at open.
 * gribtoarrow's header probe adds a request per chunk when it then reads the whole chunk (scattered 2-D points); see above.
+
+## Shapes: grid points inside countries (gribtoarrow vs xarray + regionmask)
+
+`ZarrReader.extract_shapes` / `GribReader.with_shapes` (`cells="centre"`, plan `docs/plans/shapes.md` section 6, branch `shapes-s7`, gribtoarrow 0.3.0 at `0577bf3`)
+against **xarray 2026.12.0 + regionmask 0.13.0** (`mask_3D` on the grid, then `np.nonzero` per region to the same long rows; GRIB: + cfgrib 0.9.15.1 / eccodes 2.41.0).
+Code: `benchmarks/shapes_common.py` (shape download, the regionmask side), `benchmarks/zarr/` (`e_countries`, `e_small`, run with `run_zarr.py`), `benchmarks/run_shapes_grib.py`
+(`g_countries`, `g_small`, `g_*_frac`), `benchmarks/verify_shapes.py`. Raw data: `results/zarr_shapes_local.json`, `results/zarr_shapes_net.json`, `results/shapes_grib_shapes.json`,
+`results/shapes_grib_shapes_frac.json`; verification: `results/shapes_verify.json`, `results/shapes_verify_frac.json`.
+
+### Method
+
+* **Machine / versions:** Apple M2 Pro, 10 cores, 16 GB, macOS 27.2 arm64, Python 3.12.6; pyarrow 26.0.1, numpy 2.5.5, pandas 3.1.2, xarray 2026.12.0, zarr 3.4.2, regionmask 0.13.0,
+  geopandas 1.2.1, shapely 2.2.0, pyshp 3.1.12, cfgrib 0.9.15.1, eccodes 2.41.0 (both GRIB tools use the same libeccodes, `ECCODES_DIR` as in the other GRIB benchmarks).
+* **Shapes:** Natural Earth 110m admin-0 countries, tag **v5.1.2**, `https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson`
+  (838,726 bytes, sha256 `6866c877d39cba9c357620878839b336d569f8c662d3cfab4cb1dbe2d39c977f`), 177 features, downloaded by `shapes_common.ensure_shapes()` into the bench data dir (not committed).
+  `small` = Netherlands, Belgium, Luxembourg (13,371 bytes, generated from it). Both tools start from the same GeoJSON file (label = `ADMIN`).
+* **Scenarios:** `e_countries` / `e_small`: ARCO ERA5 `2m_temperature`, 24 h from 2020-01-01 (0.25 degree, 721 x 1440), `cells="centre"`, output = one long Parquet file
+  (`shape_id, shape, datetime, latitude, longitude, value`, zstd 3). `g_countries` / `g_small`: the 6 forecast steps of 2 m temperature of the GFS 0.25 degree file
+  (`gfs_subset.grib2`, 123 MB) with the same two shape sets. gribtoarrow uses `if_empty="skip"` because regionmask returns nothing for a country without a grid point inside
+  (the default `"nearest"` adds one row per such country; not measured here).
+* **gribtoarrow:** `ZarrReader.extract_shapes(path, label="ADMIN", if_empty="skip", valid_time=slice(...))`; GRIB: `GribReader.where(variable="2t", ...).with_shapes(path, ...).to_table()`.
+  **xarray side:** `open_zarr(chunks=None)` / `xr.open_dataset(engine="cfgrib", filter_by_keys=2t)`, `geopandas.read_file`, `regionmask.from_geopandas`, for `small` a bbox `.sel` first
+  (bbox of the three countries +- 0.5 degree), `.load()`, `mask_3D`, rows.
+* Every repetition is a fresh process (wall, CPU, peak RSS from `wait4()` as the other benchmarks), **median of 3** (min-max in brackets), tools interleaved, one timed process at a time.
+  Local = the existing local copy of ARCO (`ZARR_BENCH_DIR`, no network). Net = the real bucket, one session 06:26-06:28 UTC, link probes 6.3 and 8.4 MB/s (28 MB, 16 connections), so
+  **network wall times are bandwidth-bound and noisy** (gribtoarrow `e_small` net repetitions: 3.83, 2.30, 2.05 s).
+* Requests / bytes for Zarr: gribtoarrow `store.stats`, xarray a counter around fsspec `_cat_file` (net only; the local store does not go through fsspec HTTP).
+
+### Results: Zarr (ARCO ERA5, 24 h)
+
+| scenario | source | tool | wall s | peak RSS MB | requests | bytes read | rows | Parquet bytes |
+|---|---|---|---|---|---|---|---|---|
+| `e_countries` | local | **gribtoarrow** | **1.51** (1.50-1.61) | **748** | 48 | 56.3 MB | 8,272,536 | 21.4 MB |
+| `e_countries` | local | xarray + regionmask | 2.74 (2.65-2.93) | 1203 | n/a | n/a | 8,272,536 | 19.2 MB |
+| `e_countries` | net | **gribtoarrow** | **9.45** (9.03-9.65) | **744** | 48 | 56.3 MB | 8,272,536 | 21.4 MB |
+| `e_countries` | net | xarray + regionmask | 10.55 (10.14-10.93) | 1217 | 53 | 56.3 MB | 8,272,536 | 19.2 MB |
+| `e_small` | local | **gribtoarrow** | **0.35** (0.35-0.36) | **213** | 71 | 7.8 MB | 3,576 | 14.3 KB |
+| `e_small` | local | xarray + regionmask | 0.66 (0.66-0.66) | 305 | n/a | n/a | 3,576 | 14.4 KB |
+| `e_small` | net | **gribtoarrow** | **2.30** (2.05-3.83) | **218** | 71 | **7.8 MB** | 3,576 | 14.3 KB |
+| `e_small` | net | xarray + regionmask | 8.50 (8.45-9.12) | 289 | 53 | 56.3 MB | 3,576 | 14.4 KB |
+
+Phases (median s, local; net in brackets where it differs): gribtoarrow `e_countries` open 0.15, `extract_shapes` 0.59 (net 7.49), Parquet write 0.60; xarray open 0.04, shapes 0.04,
+load 0.02 (net 6.35), **`mask_3D` 1.01**, rows 0.44, write 0.66. The mask and the row building (about 1.4 s) are what the regionmask route pays on top of the read.
+
+### Results: GRIB (GFS 0.25 degree, 2 m temperature, 6 steps)
+
+| scenario | tool | wall s | peak RSS MB | rows | Parquet bytes |
+|---|---|---|---|---|---|
+| `g_countries` | **gribtoarrow** | **0.69** (0.69-0.69) | **357** | 2,068,134 | 4.74 MB |
+| `g_countries` | xarray + cfgrib + regionmask | 2.72 (2.70-2.74) | 986 | 2,068,134 | 4.59 MB |
+| `g_small` | **gribtoarrow** | **0.52** (0.52-0.52) | **190** | 894 | 6.1 KB |
+| `g_small` | xarray + cfgrib + regionmask | 1.12 (1.11-1.12) | 303 | 894 | 6.4 KB |
+
+xarray phases (`g_countries`): cfgrib open 0.55, `mask_3D` 1.05, rows 0.40, write 0.21; gribtoarrow: read (scan, decode, membership, table) 0.37, write 0.16 (interpreter start and imports are part of every wall time).
+
+### Optional: `cells="fraction"` vs regionmask `mask_3D_frac_approx` (GFS grid, same 6 steps)
+
+| scenario | tool | wall s | peak RSS MB | rows | cells (one step) |
+|---|---|---|---|---|---|
+| `g_countries_frac` | **gribtoarrow** `cells="fraction"` | **0.76** (0.70-0.76) | **381** | 2,196,366 | 366,061 |
+| `g_countries_frac` | regionmask `mask_3D_frac_approx` | 44.84 (44.82-46.39) | 5742 (5057-5909) | 2,183,760 | 363,960 |
+| `g_small_frac` | **gribtoarrow** | **0.50** (0.48-0.53) | **188** | 1,260 | 210 |
+| `g_small_frac` | regionmask | 1.09 (1.05-1.09) | 305 | 1,224 | 204 |
+
+About 59x faster and 15x less memory for all countries: 42.9 s of regionmask's time is the `mask_3D_frac_approx` call (its (177, 721, 1440) float64 result alone is 1.5 GB).
+The two are not the same quantity: regionmask's fraction is approximate (sub-sampled), gribtoarrow's is exact. gribtoarrow has **2,101 cells with positive fraction that regionmask omits** (all with
+fraction <= 0.043), regionmask has none that gribtoarrow lacks. On the 363,960 common cells the largest difference is 0.071 (mean 0.0007; 2,254 cells differ by more than 0.02, 7 by more than 0.05).
+This part is only timed; no claim of equality is made.
+
+### Equivalence (`verify_shapes.py`, `results/shapes_verify.json`)
+
+Membership compared per (shape, latitude, longitude); values compared as float64 bit patterns for every row whose (shape, time, latitude, longitude) exists in both outputs.
+
+| comparison (`cells="centre"`) | rows (gribtoarrow / regionmask) | points | differing points | within 1e-6 deg of the outline | max distance to outline | values compared | differing bits |
+|---|---|---|---|---|---|---|---|
+| `e_countries` (local and net identical) | 8,272,536 / 8,272,536 | 344,689 / 344,689 | **296** (148 only gribtoarrow, 148 only regionmask) | 296 | 5.2e-16 deg | 8,268,984 | **0** |
+| `e_small` (local and net) | 3,576 / 3,576 | 149 / 149 | **0** | - | - | 3,576 | **0** |
+| `g_countries` (GFS) | 2,068,134 / 2,068,134 | 344,689 / 344,689 | **296** (the same points) | 296 | 5.2e-16 deg | 2,067,246 | **0** |
+| `g_small` (GFS) | 894 / 894 | 149 / 149 | **0** | - | - | 894 | **0** |
+
+* All 296 points lie **on a border** (distance 0 for 295 of them, 5.2e-16 deg, i.e. rounding, for one Falkland Islands point). Where two countries share the line, both tools give the point to one country, but not
+  the same one. The largest groups (`differing_by_side_shape_lat` in the JSON): the 49th parallel, 63 points (gribtoarrow Canada, regionmask USA); the 22nd parallel, about 48 points (gribtoarrow Egypt, regionmask Sudan);
+  the 25 E / 24 E meridian borders of Egypt, Sudan and Libya, about 37 points (gribtoarrow Egypt / Sudan, regionmask Libya); a handful of points on the Falkland Islands and Russia outlines.
+  This is the half-open crossing rule of `shapes.md` section 3 (a border point belongs to exactly one shape) against regionmask's own edge convention; both give every such point to exactly one country, so the row counts are equal.
+  No difference lies away from an outline. The same 296 appear on the GRIB grid (same 0.25 degree grid), so the tools agree on the other 344,393 points of each.
+* `e_small`: no grid point of the three countries lies on a border, so the sets are identical.
+* For `cells="fraction"` the membership comparison (`results/shapes_verify_frac.json`) is of touched cells, not centres, so the 1e-6 criterion does not apply; see the fraction table.
+
+### What the numbers say
+
+* gribtoarrow was faster and used less memory in every row. All countries: **1.8x** (local ERA5) and **3.9x** (GFS GRIB) in wall time, with **0.62x / 0.36x** the peak RSS. Three countries: **1.9x** local, **3.7x** net,
+  **2.2x** on GRIB, with about 0.7x / 0.63x the memory.
+* **Net `e_countries` is only 1.1x** (9.45 vs 10.55 s): both tools read the same 56.3 MB (almost every chunk touches a country), so the time is the download at 6.3 to 8.4 MB/s. The
+  spread between repetitions on this link is of the same order as the gap, so read it as "not worse, a little better".
+* **`e_small` over the network** reads **7.8 MB in 71 requests against 56.3 MB in 53** (7.2x fewer bytes): the bbox `.sel` does not help xarray because a chunk is a whole hour of the globe, while gribtoarrow fetches
+  only the blosc blocks that hold the three countries (about one of the 8 blocks of a chunk). That is the 3.7x in time.
+* Memory: xarray holds the loaded 24 h field (100 MB), the boolean (177, 721, 1440) mask (184 MB) and row arrays. gribtoarrow's 748 MB for `e_countries` is probably the chunk cache (512 MiB default) plus the
+  8.3 M row output table; not profiled further.
+* The Parquet file of `e_countries` is 21.4 MB from gribtoarrow and 19.2 MB from the xarray side (row order and dictionary layout differ); not investigated.
+
+### Caveats
+
+* One machine, one link; the local runs give the reliable ratios, the net runs are one session of 3 repetitions each.
+* `if_empty="skip"` was used on the gribtoarrow side to match regionmask (see Method).
+* `mask_3D` is the route the plan prescribes; `regions.mask` (2-D integer, no overlaps) would use less memory but needs the same data loaded.
+* The GRIB scenario is one parameter (6 messages); with more messages both tools scale with the message count.
+* rioxarray clipping was not measured (optional in the plan).
