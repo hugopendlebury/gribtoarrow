@@ -2,10 +2,10 @@
 ensembles, Zarr, tables as input and the errors."""
 
 import math
+import random
 import shutil
 from pathlib import Path
 
-import numpy as np
 import pyarrow as pa
 import pytest
 
@@ -25,6 +25,23 @@ MEPS = TESTS / "meps_weatherapi_sorlandet.grb"
 NORWAY = TESTS / "norway.grb"
 GEFS = TESTS / "gep01.t00z.pgrb2a.0p50.f003"
 ERA5 = TESTS / "data" / "zarr" / "stores" / "era5_like_v2.zarr"
+
+
+def hypot(us, vs):
+    """hypot of two lists, None where either is None (pure Python: the wheel tests have no numpy)."""
+    return [
+        None if x is None or y is None else math.hypot(x, y) for x, y in zip(us, vs)
+    ]
+
+
+def assert_close(got, want):
+    got, want = list(got), list(want)
+    assert len(got) == len(want)
+    for a, b in zip(got, want):
+        if a is None or b is None or math.isnan(a) or math.isnan(b):
+            assert (a is None or math.isnan(a)) and (b is None or math.isnan(b)), (a, b)
+        else:
+            assert a == pytest.approx(b), (a, b)
 
 
 def reference(u, v):
@@ -63,8 +80,9 @@ def test_speed_calm_and_nulls():
 
 
 def test_random_components_match_the_formula():
-    rng = np.random.default_rng(1)
-    u, v = rng.normal(0, 10, 500), rng.normal(0, 10, 500)
+    rng = random.Random(1)
+    u = [rng.gauss(0, 10) for _ in range(500)]
+    v = [rng.gauss(0, 10) for _ in range(500)]
     speed, direction = wind_from_components(
         pa.chunked_array([u[:100], u[100:]]), pa.array(v)
     )
@@ -76,7 +94,7 @@ def test_random_components_match_the_formula():
 
 def raw(path, variable):
     return [
-        m.get_data()["Values"].to_numpy()
+        m.get_data()["Values"].to_pylist()
         for m in GribReader(path)
         if m.get_short_name() == variable
     ]
@@ -91,21 +109,21 @@ def test_grib_whole_field_meps():
     assert "message_id" not in out.column_names and "shortName" not in out.column_names
     assert out.column_names[-2:] == ["wind_speed", "wind_direction"]
     assert out["wind_speed"].type == pa.float64()
-    got = out["wind_speed"].to_numpy()
-    np.testing.assert_allclose(
-        got, np.hypot(np.concatenate(us), np.concatenate(vs)), equal_nan=True
+    assert_close(
+        out["wind_speed"].to_pylist(),
+        hypot([x for f in us for x in f], [y for f in vs for y in f]),
     )
     assert len(set(out["datetime"].to_pylist())) == 67
     assert out["member"].null_count == out.num_rows
-    d = out["wind_direction"].drop_null().to_numpy()
-    assert d.min() >= 0 and d.max() < 360
+    d = out["wind_direction"].drop_null().to_pylist()
+    assert min(d) >= 0 and max(d) < 360
 
 
 def test_keep_components():
     out = wind(GribReader(NORWAY).where(step=0), keep_components=True)
     assert {"u", "v", "wind_speed"} <= set(out.column_names)
-    np.testing.assert_allclose(
-        np.hypot(out["u"].to_numpy(), out["v"].to_numpy()), out["wind_speed"].to_numpy()
+    assert_close(
+        out["wind_speed"].to_pylist(), hypot(out["u"].to_pylist(), out["v"].to_pylist())
     )
 
 
@@ -128,12 +146,10 @@ def test_gefs_surface_and_isobaric():
     assert len(set(levels["level"].to_pylist())) == 12
     assert set(levels["typeOfLevel"].to_pylist()) == {"isobaricInhPa"}
     first = levels.slice(0, us[0].get_data().num_rows)
-    np.testing.assert_array_equal(
-        first["u"].to_numpy(), us[0].get_data()["Values"].to_numpy()
-    )
-    np.testing.assert_allclose(
-        first["wind_speed"].to_numpy(),
-        np.hypot(first["u"].to_numpy(), first["v"].to_numpy()),
+    assert first["u"].to_pylist() == us[0].get_data()["Values"].to_pylist()
+    assert_close(
+        first["wind_speed"].to_pylist(),
+        hypot(first["u"].to_pylist(), first["v"].to_pylist()),
     )
 
 
@@ -168,8 +184,8 @@ def test_with_locations():
     )  # a location beyond max_distance keeps its row
     assert out["wind_speed"].null_count == out["u"].null_count > 0
     ok = out.filter(pa.compute.is_valid(out["u"]))
-    np.testing.assert_allclose(
-        ok["wind_speed"].to_numpy(), np.hypot(ok["u"].to_numpy(), ok["v"].to_numpy())
+    assert_close(
+        ok["wind_speed"].to_pylist(), hypot(ok["u"].to_pylist(), ok["v"].to_pylist())
     )
 
 
@@ -226,12 +242,11 @@ def test_missing_component():
 
 def test_unpaired_field():
     table = GribReader(NORWAY).where(variable=["10u", "10v"]).to_table()
-    ids = table["message_id"].to_numpy()
     v_first = table.filter(
         pa.compute.equal(table["shortName"].cast(pa.string()), "10v")
     )["message_id"][0].as_py()
     broken = table.filter(pa.compute.not_equal(table["message_id"], v_first))
-    assert ids.size > broken.num_rows
+    assert table.num_rows > broken.num_rows
     with pytest.raises(ValueError, match="no '10v' field"):
         wind(broken)
 
@@ -242,7 +257,7 @@ def test_ambiguous_ensemble_without_member_column():
         [
             table,
             table.set_column(
-                0, "message_id", pa.array(table["message_id"].to_numpy() + 1000)
+                0, "message_id", pa.compute.add(table["message_id"], 1000)
             ),
         ]
     )
@@ -299,8 +314,8 @@ def test_zarr(tmp_path):
     assert out.num_rows == 2 * grid  # two times
     assert len(set(out["datetime"].to_pylist())) == 2
     # u and v hold the same data here, so the wind blows from the south west or north east
-    np.testing.assert_allclose(
-        out["wind_speed"].to_numpy(), np.hypot(out["u"].to_numpy(), out["v"].to_numpy())
+    assert_close(
+        out["wind_speed"].to_pylist(), hypot(out["u"].to_pylist(), out["v"].to_pylist())
     )
     d = out["wind_direction"].drop_null().to_pylist()
     assert set(round(x, 6) for x in d) <= {225.0, 45.0, 0.0}
