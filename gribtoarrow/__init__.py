@@ -7,6 +7,7 @@ except PackageNotFoundError:
 
 from . import geometry, index, shapes, timezones
 from ._api import Field, FieldReader
+from ._coords import normalise_lonlat
 from ._core import (
     ArrowGenericException,
     CodesGetDoubleValuesAsArrayException,
@@ -51,6 +52,7 @@ __all__ = [
     "get_column_names",
     "geometry",
     "index",
+    "normalise_lonlat",
     "open",
     "read_index",
     "set_column_names",
