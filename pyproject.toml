@@ -72,6 +72,9 @@ manylinux-aarch64-image = "manylinux_2_28"
 test-requires = ["pytest", "polars"]
 # Run from a temp cwd so the repo-root gribtoarrow/ source package cannot shadow the installed wheel.
 test-command = "python -m pytest {project}/tests -p no:cacheprovider -q"
+# pyarrow publishes no win_arm64 wheel, so the tests (which import it) cannot run on Windows ARM64: those wheels are built only.
+# Drop this when pyarrow has one.
+test-skip = "*-win_arm64"
 
 [tool.cibuildwheel.linux]
 before-all = "bash scripts/build_eccodes.sh /tmp/eccodes && bash scripts/build_zarr_deps.sh /tmp/eccodes"

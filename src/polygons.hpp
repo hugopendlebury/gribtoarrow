@@ -11,6 +11,10 @@
 // edge test and the same candidate longitudes, so they agree with each other and with the reference.
 
 #pragma STDC FP_CONTRACT OFF
+#if defined(_MSC_VER) && !defined(__clang__)
+// MSVC ignores the pragma above. It can fuse multiply-adds on ARM64 (and on x64 with /arch:AVX2), so turn that off too.
+#pragma fp_contract(off)
+#endif
 
 #include <algorithm>
 #include <cmath>
