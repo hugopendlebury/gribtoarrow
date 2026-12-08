@@ -53,6 +53,7 @@ else
 fi
 
 WORK="$(mktemp -d)"
+# C:/... for native cmake. (tar would read "C:" as a host name, so archives are fed to it through stdin.)
 [ "$WINDOWS" = 1 ] && WORK="$(cygpath -m "$WORK")"
 trap 'rm -rf "$WORK"' EXIT
 JOBS="$( (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2) )"
@@ -79,7 +80,7 @@ fi
 
 # ---- libaec -----------------------------------------------------------------
 fetch "$LIBAEC_URL" "$LIBAEC_SHA256" "$WORK/libaec.tar.gz"
-mkdir "$WORK/libaec-src" && tar -xzf "$WORK/libaec.tar.gz" -C "$WORK/libaec-src" --strip-components=1
+mkdir "$WORK/libaec-src" && tar -xz -C "$WORK/libaec-src" --strip-components=1 < "$WORK/libaec.tar.gz"
 cmake -S "$WORK/libaec-src" -B "$WORK/libaec-build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
   -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF ${EXTRA[@]+"${EXTRA[@]}"}
@@ -92,7 +93,7 @@ cmake --install "$WORK/libaec-build" "${BUILD[@]}"
 # threads is a data race, and gribtoarrow's parallel decoding (GribReader.map / to_table) relies on it.
 # JPG (openjpeg) is OFF: only affects JPEG2000-packed GRIB; CCSDS/AEC (via libaec) and simple/complex packing are supported.
 fetch "$ECCODES_URL" "$ECCODES_SHA256" "$WORK/eccodes.tar.gz"
-mkdir "$WORK/eccodes-src" && tar -xzf "$WORK/eccodes.tar.gz" -C "$WORK/eccodes-src" --strip-components=1
+mkdir "$WORK/eccodes-src" && tar -xz -C "$WORK/eccodes-src" --strip-components=1 < "$WORK/eccodes.tar.gz"
 cmake -S "$WORK/eccodes-src" -B "$WORK/eccodes-build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_PREFIX_PATH="$PREFIX" \

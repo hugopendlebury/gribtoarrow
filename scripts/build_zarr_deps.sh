@@ -45,6 +45,7 @@ else
 fi
 
 WORK="$(mktemp -d)"
+# C:/... for native cmake. (tar would read "C:" as a host name, so archives are fed to it through stdin.)
 [ "$WINDOWS" = 1 ] && WORK="$(cygpath -m "$WORK")"
 trap 'rm -rf "$WORK"' EXIT
 JOBS="$( (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2) )"
@@ -72,7 +73,7 @@ fi
 # ---- zlib (Windows only, static) -------------------------------------------------------------
 if [ "$WINDOWS" = 1 ]; then
   fetch "$ZLIB_URL" "$ZLIB_SHA256" "$WORK/zlib.tar.gz"
-  mkdir "$WORK/zlib-src" && tar -xzf "$WORK/zlib.tar.gz" -C "$WORK/zlib-src" --strip-components=1
+  mkdir "$WORK/zlib-src" && tar -xz -C "$WORK/zlib-src" --strip-components=1 < "$WORK/zlib.tar.gz"
   cmake -S "$WORK/zlib-src" -B "$WORK/zlib-build" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON
@@ -85,7 +86,7 @@ fi
 
 # ---- zstd (static, PIC) -----------------------------------------------------
 fetch "$ZSTD_URL" "$ZSTD_SHA256" "$WORK/zstd.tar.gz"
-mkdir "$WORK/zstd-src" && tar -xzf "$WORK/zstd.tar.gz" -C "$WORK/zstd-src" --strip-components=1
+mkdir "$WORK/zstd-src" && tar -xz -C "$WORK/zstd-src" --strip-components=1 < "$WORK/zstd.tar.gz"
 cmake -S "$WORK/zstd-src/build/cmake" -B "$WORK/zstd-build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
@@ -97,7 +98,7 @@ cmake --install "$WORK/zstd-build" "${BUILD[@]}"
 
 # ---- c-blosc2 (static, PIC, our zstd, no zlib inside, bundled lz4) -------------------------
 fetch "$BLOSC2_URL" "$BLOSC2_SHA256" "$WORK/blosc2.tar.gz"
-mkdir "$WORK/blosc2-src" && tar -xzf "$WORK/blosc2.tar.gz" -C "$WORK/blosc2-src" --strip-components=1
+mkdir "$WORK/blosc2-src" && tar -xz -C "$WORK/blosc2-src" --strip-components=1 < "$WORK/blosc2.tar.gz"
 cmake -S "$WORK/blosc2-src" -B "$WORK/blosc2-build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_PREFIX_PATH="$PREFIX" -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
