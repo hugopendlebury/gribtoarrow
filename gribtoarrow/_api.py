@@ -122,7 +122,14 @@ class FieldReader(Protocol[_F_co]):
         prefetch: int | None = None,
     ) -> Iterator[_T]: ...
 
-    def to_table(self, max_workers: int | None = None, *, with_locations: bool | None = None) -> pa.Table: ...
+    def to_table(
+        self,
+        max_workers: int | None = None,
+        *,
+        with_locations: bool | None = None,
+        geometry: Literal["point", "wkb"] | None = None,
+        geometry_point: Literal["location", "grid"] = "location",
+    ) -> pa.Table: ...
 
     def to_parquet(
         self,
@@ -141,4 +148,6 @@ class FieldReader(Protocol[_F_co]):
         row_group_size: int | None = None,
         max_rows_per_file: int | None = None,
         prefetch: int | None = None,
+        geometry: Literal["point", "wkb"] | None = None,
+        geometry_point: Literal["location", "grid"] = "location",
     ) -> ParquetResult: ...

@@ -36,6 +36,7 @@ import pyarrow as pa
 import pyarrow.compute as _pc
 
 from . import _core, _zarr_locations
+from . import geometry as _geometry
 from ._core import ArrowGenericException
 from ._reader import (
     _EPOCH,
@@ -1726,6 +1727,8 @@ class ZarrReader(_BaseReader[ZarrField]):
         neighbours: int = 1,
         interpolate: Literal["idw"] | None = None,
         local_time: bool = False,
+        geometry: Literal["point", "wkb"] | None = None,
+        geometry_point: Literal["location", "grid"] = "location",
         **selection: Any,
     ) -> pa.Table:
         """
@@ -1744,6 +1747,10 @@ class ZarrReader(_BaseReader[ZarrField]):
             Only these variables (as for the constructor); default all the variables of the reader.
         nearest, max_distance, neighbours, interpolate, local_time
             As in `with_locations`. Only the blocks holding the candidate grid points of the locations are read.
+        geometry : {"point", "wkb"}, optional
+            As in `to_table`: append a ``geometry`` column and GeoParquet metadata.
+        geometry_point : {"location", "grid"}, default "location"
+            As in `to_table`: the point of the geometry is the location itself, or the grid point its value came from.
         **selection
             Conditions on the fields, as in `where` (``variable``, ``level``, ``valid_time=slice(...)`` ...).
         """
@@ -1757,7 +1764,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             interpolate=interpolate,
             local_time=local_time,
         ).where(**selection)
-        return clone._extract()
+        return clone._extract(geometry, geometry_point)
 
     def extract_shapes(
         self,
@@ -1767,6 +1774,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         properties: Sequence[str] | bool = False,
         if_empty: Literal["nearest", "skip"] = "nearest",
         cells: Literal["centre", "touched", "fraction"] = "centre",
+        geometry: Literal["point", "wkb"] | None = None,
         **selection: Any,
     ) -> pa.Table:
         """
@@ -1780,6 +1788,8 @@ class ZarrReader(_BaseReader[ZarrField]):
         ----------
         shapes, label, properties, if_empty, cells
             As in `with_shapes`.
+        geometry : {"point", "wkb"}, optional
+            As in `to_table`: append a ``geometry`` column (the grid point) and GeoParquet metadata.
         variables : str or sequence of str, optional
             Only these variables (as for the constructor); default all the variables of the reader.
         **selection
@@ -1789,7 +1799,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         clone._locations = None
         clone._location_lat = clone._location_lon = None
         clone.with_shapes(shapes, label=label, properties=properties, if_empty=if_empty, cells=cells).where(**selection)
-        return clone._extract()
+        return clone._extract(geometry)
 
     def _clone(self, variables: str | Sequence[str] | None) -> ZarrReader:
         """A copy of the reader with its own selection state (and only ``variables``), for `extract_points` /
@@ -1809,10 +1819,15 @@ class ZarrReader(_BaseReader[ZarrField]):
             clone._vars = [v for v in self._vars if any(n in v.aliases for n in names)]
         return clone
 
-    def _extract(self) -> pa.Table:
+    def _extract(
+        self, geometry: Literal["point", "wkb"] | None = None, geometry_point: Literal["location", "grid"] = "location"
+    ) -> pa.Table:
         """The table of the selection (locations or shapes) of every field of this (cloned) reader, the points of all
         the fields read in one planned batch."""
         clone = self
+        if geometry is not None:
+            _geometry._check_encoding(geometry)
+        _geometry._check_point(geometry_point)
         fields = list(iter(clone))
         requests: list[PartialRequest] = []
         owners: list[ZarrField] = []
@@ -1824,8 +1839,10 @@ class ZarrReader(_BaseReader[ZarrField]):
                 owners.append(field)
         for field, raw in zip(owners, clone._source.gather(requests)):
             field._prefetched = field._var.array.finish(raw)
-        tables = [clone._field_table(field, True) for field in fields]
-        return pa.concat_tables(tables) if tables else clone._empty_table()
+        tables = [clone._geometry_table(clone._field_table(field, True), geometry, geometry_point) for field in fields]
+        if not tables:
+            return clone._geometry_table(clone._empty_table(), geometry, geometry_point)
+        return pa.concat_tables(tables)
 
     def location_cache_info(self) -> dict[str, int]:
         """The lookups of `with_locations` and `with_shapes`: ``grids`` held and ``builds`` done (one per grid)."""
