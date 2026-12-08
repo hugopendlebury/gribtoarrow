@@ -95,6 +95,13 @@ cmake --install "$WORK/libaec-build" "${BUILD[@]}"
 # ENABLE_ECCODES_THREADS (default OFF) makes eccodes guard its global state (context, definition / accessor
 # caches, handle bookkeeping) with pthread mutexes. Without it concurrent use of separate handles from several
 # threads is a data race, and gribtoarrow's parallel decoding (GribReader.map / to_table) relies on it.
+# MSVC has no pthreads, so on Windows the same locking is done with OpenMP nest locks (ENABLE_ECCODES_OMP_THREADS,
+# which eccodes supports with MSVC /openmp; its runtime, vcomp140.dll, is vendored into the wheel by delvewheel).
+if [ "$WINDOWS" = 1 ]; then
+  THREADS=(-DENABLE_ECCODES_THREADS=OFF -DENABLE_ECCODES_OMP_THREADS=ON)
+else
+  THREADS=(-DENABLE_ECCODES_THREADS=ON)
+fi
 # JPG (openjpeg) is OFF: only affects JPEG2000-packed GRIB; CCSDS/AEC (via libaec) and simple/complex packing are supported.
 fetch "$ECCODES_URL" "$ECCODES_SHA256" "$WORK/eccodes.tar.gz"
 mkdir "$WORK/eccodes-src" && tar -xz -C "$WORK/eccodes-src" --strip-components=1 < "$WORK/eccodes.tar.gz"
@@ -105,7 +112,7 @@ cmake -S "$WORK/eccodes-src" -B "$WORK/eccodes-build" \
   -DENABLE_MEMFS=ON \
   -DENABLE_FORTRAN=OFF -DENABLE_NETCDF=OFF -DENABLE_JPG=OFF -DENABLE_PYTHON=OFF \
   -DENABLE_AEC=ON \
-  -DENABLE_ECCODES_THREADS=ON \
+  ${THREADS[@]} \
   -DENABLE_EXAMPLES=OFF -DENABLE_BUILD_TOOLS=OFF -DENABLE_TESTS=OFF \
   ${EXTRA[@]+"${EXTRA[@]}"}
 cmake --build "$WORK/eccodes-build" "${BUILD[@]}" -j "$JOBS"
