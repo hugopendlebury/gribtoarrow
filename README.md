@@ -209,6 +209,11 @@ local = timezones.to_local(utc, names)                           # naive wall ti
 `timezones.lookup` returns null for coordinates out of range, and for points no zone covers. `timezones.to_local` needs
 only pyarrow. Its `tz` is one zone name, or an array of names with one name per timestamp.
 
+On Windows, pyarrow has no timezone database of its own, so `to_local` (and `local_time`) fail with "Timezone database not
+found" until you give it one. Download the [IANA tzdata](https://data.iana.org/time-zones/releases/) tarball and
+[windowsZones.xml](https://github.com/unicode-org/cldr/blob/main/common/supplemental/windowsZones.xml), put both in
+`%USERPROFILE%\Downloads\tzdata`, or put them anywhere and call `pyarrow.set_timezone_db_path(path)` before using them.
+
 For a point set of your own, `NearestIndex.query_k` finds the k nearest grid points of each query, within `max_distance`
 km, on the sphere (the same distances as the nearest point):
 
