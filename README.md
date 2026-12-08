@@ -58,7 +58,7 @@ The wheels bundle eccodes 2.41 (with its definitions embedded) and libaec, so ec
 
 | | |
 |---|---|
-| Platforms | manylinux_2_28 x86_64 and aarch64 (glibc >= 2.28), macOS arm64 and x86_64 |
+| Platforms | manylinux_2_28 x86_64 and aarch64 (glibc >= 2.28), macOS arm64 and x86_64, Windows x86_64 |
 | Python | 3.10, 3.11, and a single `cp312-abi3` wheel that covers every CPython >= 3.12 |
 | Runtime dependency | `pyarrow>=14`. Only its Python API is used, so any newer pyarrow works |
 
@@ -1112,10 +1112,11 @@ The code is in two parts:
 
 Relocatable wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io). The configuration is in `pyproject.toml` and
 the GitHub Actions workflow is `.github/workflows/wheels.yml`. `scripts/build_eccodes.sh` builds eccodes and libaec, which
-auditwheel (Linux) or delocate (macOS) vendor into the wheel; `scripts/build_zarr_deps.sh` builds static zstd and c-blosc2, which are linked into the extension. Pushing a `v*` tag publishes to PyPI with trusted publishing.
+auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the wheel; `scripts/build_zarr_deps.sh` builds static zstd and c-blosc2, which are linked into the extension. Pushing a `v*` tag publishes to PyPI with trusted publishing.
 
     uvx cibuildwheel --platform linux      # needs docker
     uvx cibuildwheel --platform macos
+    uvx cibuildwheel --platform windows    # needs Git Bash, python and Visual Studio (MSVC) on PATH
 
 ## What changed in 0.4 (unreleased)
 
@@ -1170,7 +1171,7 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel; `scripts/build_zar
   partitions, an optional normalized layout, atomic output), see "Write Parquet in parallel".
 - **Memory and remote reads:** `GribReader.from_bytes` reads GRIB from memory, and `GribReader.from_url` / `from_ranges` download only
   the messages you select through a wgrib2 `.idx` or ECMWF `.index` file (`gribtoarrow.read_index`).
-- **CI:** GitHub Actions runs the tests on Linux and macOS, builds every wheel and publishes on tags.
+- **CI:** GitHub Actions runs the tests on Linux, macOS and Windows, builds every wheel and publishes on tags.
 
 ## Documentation
 

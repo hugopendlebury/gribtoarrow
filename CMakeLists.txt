@@ -66,7 +66,7 @@ if(GRIBTOARROW_WITH_ZARR)
   # Only the static archives are accepted (never a system shared libzstd / libblosc2), so the wheel does not
   # depend on, or have to vendor, extra shared libraries. Looked up directly instead of through the installed
   # Blosc2 CMake config, which would also demand lz4/zlib-ng/zstd config packages.
-  find_library(GTA_BLOSC2_LIBRARY NAMES libblosc2.a blosc2-static.lib HINTS ${ZARR_DEPS_ROOT} PATH_SUFFIXES lib lib64)
+  find_library(GTA_BLOSC2_LIBRARY NAMES libblosc2.a libblosc2.lib blosc2-static.lib HINTS ${ZARR_DEPS_ROOT} PATH_SUFFIXES lib lib64)
   find_library(GTA_ZSTD_LIBRARY NAMES libzstd.a zstd_static.lib HINTS ${ZARR_DEPS_ROOT} PATH_SUFFIXES lib lib64)
   find_path(GTA_BLOSC2_INCLUDE_DIR NAMES blosc2.h HINTS ${ZARR_DEPS_ROOT} PATH_SUFFIXES include)
   find_path(GTA_ZSTD_INCLUDE_DIR NAMES zstd.h HINTS ${ZARR_DEPS_ROOT} PATH_SUFFIXES include)
@@ -75,6 +75,10 @@ if(GRIBTOARROW_WITH_ZARR)
       "Static c-blosc2 and/or zstd not found (libblosc2.a: '${GTA_BLOSC2_LIBRARY}', libzstd.a: '${GTA_ZSTD_LIBRARY}'). "
       "Build them with scripts/build_zarr_deps.sh <prefix> and add <prefix> to CMAKE_PREFIX_PATH "
       "(or set ZARR_DEPS_ROOT), or configure with -DGRIBTOARROW_WITH_ZARR=OFF.")
+  endif()
+  if(WIN32)
+    # No system zlib: the static one built by scripts/build_zarr_deps.sh (never zlib1.dll).
+    set(ZLIB_USE_STATIC_LIBS ON)
   endif()
   find_package(ZLIB REQUIRED)
   find_package(Threads REQUIRED)
@@ -103,6 +107,13 @@ if(NOT MSVC)
   set_source_files_properties(src/polygons.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 target_link_libraries(_core PRIVATE ${GTA_ECCODES_TARGET})
+
+if(MSVC)
+  # /utf-8: sources and string literals are UTF-8. /bigobj: large template heavy translation units.
+  # NOMINMAX / _USE_MATH_DEFINES keep <windows.h> and <cmath> from clashing with std::min / max and M_PI users.
+  target_compile_options(_core PRIVATE /utf-8 /bigobj /permissive-)
+  target_compile_definitions(_core PRIVATE NOMINMAX _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+endif()
 
 if(GRIBTOARROW_WITH_ZARR)
   target_sources(_core PRIVATE src/zarr/codecs.cpp src/zarr/meta.cpp src/zarr/decode.cpp

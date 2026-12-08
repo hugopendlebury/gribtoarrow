@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
 # Build libaec and eccodes (shared libraries, definitions embedded via MEMFS) into the prefix given as $1.
-# Works on manylinux_2_28 (AlmaLinux 8) and macOS. Usage: scripts/build_eccodes.sh <prefix>
+# Works on manylinux_2_28 (AlmaLinux 8), macOS and Windows (MSVC, from Git Bash; needs bash, python, cmake and a Visual Studio
+# toolchain on PATH). On Windows the DLLs are installed in <prefix>/bin and the import libraries in <prefix>/lib.
+# Usage: scripts/build_eccodes.sh <prefix>
 set -euo pipefail
 
 PREFIX="${1:?usage: $0 <install-prefix>}"
 mkdir -p "$PREFIX"
 PREFIX="$(cd "$PREFIX" && pwd)"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    WINDOWS=1
+    PREFIX="$(cygpath -m "$PREFIX")" # C:/... : native cmake does not understand /c/...
+    ;;
+  *) WINDOWS=0 ;;
+esac
 
 LIBAEC_VERSION=1.1.4
 LIBAEC_URL="https://github.com/MathisRosenhauer/libaec/releases/download/v${LIBAEC_VERSION}/libaec-${LIBAEC_VERSION}.tar.gz"
@@ -25,7 +34,10 @@ if ! command -v cmake >/dev/null 2>&1; then
 fi
 
 # eccodes' MEMFS generation needs a python3 executable (no Python libraries).
-if ! command -v python3 >/dev/null 2>&1; then
+# (python.exe is the name on Windows; the python3.exe there is often a Microsoft Store stub.)
+if [ "$WINDOWS" = 1 ]; then
+  command -v python >/dev/null 2>&1 || { echo "python is required" >&2; exit 1; }
+elif ! command -v python3 >/dev/null 2>&1; then
   if command -v dnf >/dev/null 2>&1; then
     dnf install -y python3
   else
@@ -41,8 +53,11 @@ else
 fi
 
 WORK="$(mktemp -d)"
+[ "$WINDOWS" = 1 ] && WORK="$(cygpath -m "$WORK")"
 trap 'rm -rf "$WORK"' EXIT
 JOBS="$( (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2) )"
+# --config is ignored by single config generators (Makefiles, Ninja) and picks Release for Visual Studio.
+BUILD=(--config Release)
 
 fetch() { # url sha256 dest
   curl -fsSL --retry 3 -o "$3" "$1"
@@ -68,8 +83,8 @@ mkdir "$WORK/libaec-src" && tar -xzf "$WORK/libaec.tar.gz" -C "$WORK/libaec-src"
 cmake -S "$WORK/libaec-src" -B "$WORK/libaec-build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
   -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF ${EXTRA[@]+"${EXTRA[@]}"}
-cmake --build "$WORK/libaec-build" -j "$JOBS"
-cmake --install "$WORK/libaec-build"
+cmake --build "$WORK/libaec-build" "${BUILD[@]}" -j "$JOBS"
+cmake --install "$WORK/libaec-build" "${BUILD[@]}"
 
 # ---- eccodes ----------------------------------------------------------------
 # ENABLE_ECCODES_THREADS (default OFF) makes eccodes guard its global state (context, definition / accessor
@@ -88,7 +103,7 @@ cmake -S "$WORK/eccodes-src" -B "$WORK/eccodes-build" \
   -DENABLE_ECCODES_THREADS=ON \
   -DENABLE_EXAMPLES=OFF -DENABLE_BUILD_TOOLS=OFF -DENABLE_TESTS=OFF \
   ${EXTRA[@]+"${EXTRA[@]}"}
-cmake --build "$WORK/eccodes-build" -j "$JOBS"
-cmake --install "$WORK/eccodes-build"
+cmake --build "$WORK/eccodes-build" "${BUILD[@]}" -j "$JOBS"
+cmake --install "$WORK/eccodes-build" "${BUILD[@]}"
 
 echo "eccodes ${ECCODES_VERSION} and libaec ${LIBAEC_VERSION} installed in $PREFIX"

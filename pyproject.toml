@@ -81,6 +81,14 @@ before-all = "bash scripts/build_eccodes.sh $HOME/eccodes-prefix && bash scripts
 environment = { MACOSX_DEPLOYMENT_TARGET = "12.0", CMAKE_PREFIX_PATH = "$HOME/eccodes-prefix", ECCODES_ROOT = "$HOME/eccodes-prefix" }
 repair-wheel-command = "DYLD_LIBRARY_PATH=$HOME/eccodes-prefix/lib delocate-wheel --require-archs {delocate_archs} -w {dest_dir} -v {wheel}"
 
+[tool.cibuildwheel.windows]
+# Needs bash (Git Bash, on the GitHub runners), python and the MSVC toolchain. The prefix has to be a path that both bash
+# and cmake understand, hence C:/. The DLLs (eccodes, libaec) are in <prefix>/bin, which delvewheel vendors into the wheel.
+before-all = "bash scripts/build_eccodes.sh C:/eccodes-prefix && bash scripts/build_zarr_deps.sh C:/eccodes-prefix"
+environment = { CMAKE_PREFIX_PATH = "C:/eccodes-prefix", ECCODES_ROOT = "C:/eccodes-prefix" }
+before-build = "pip install delvewheel"
+repair-wheel-command = "delvewheel repair --add-path C:/eccodes-prefix/bin -w {dest_dir} {wheel}"
+
 [tool.ty.environment]
 python-version = "3.10"
 

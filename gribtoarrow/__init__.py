@@ -5,7 +5,13 @@ try:
 except PackageNotFoundError:
     __version__ = "0.0.0+unknown"
 
-from . import geometry, index, shapes, timezones
+from . import (
+    _winpath,  # noqa: F401  (must run before the compiled module is imported)
+    geometry,
+    index,
+    shapes,
+    timezones,
+)
 from ._api import Field, FieldReader
 from ._core import (
     ArrowGenericException,

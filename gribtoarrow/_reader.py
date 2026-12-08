@@ -1576,7 +1576,7 @@ class GribReader(_BaseReader[GribMessage]):
         -----
         The bytes are **copied** when the reader is created. The reader and the messages it hands out never refer
         to your buffer, so you can modify, resize or free it straight away. (The copy keeps the lifetime rules
-        simple and costs one memcpy, small next to decoding.) Needs ``fmemopen``, so Linux and macOS.
+        simple and costs one memcpy, small next to decoding.) On Windows (no ``fmemopen``) the bytes are spooled to an anonymous temporary file instead.
         """
         reader = cls.__new__(cls)
         reader._core = _core.GribReader(memoryview(data))
