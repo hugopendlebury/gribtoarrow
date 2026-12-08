@@ -39,6 +39,8 @@ dev = [
 test = [
     "pytest>=8",
     "polars>=1.0",
+    # zoneinfo (used by the local time tests) has no system database on Windows
+    "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [tool.pytest.ini_options]

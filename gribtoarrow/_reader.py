@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime
 import math
 import os
+import threading
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -250,18 +251,21 @@ def _cell_table(
     grid = message.grid_id
     cache = reader._cells
     key = (grid, polygon, table.num_rows)
-    cells = cache.get(key) if grid else None
-    if cells is None:
-        cells = _geometry.cell_polygons(
-            table.column("Latitudes"),
-            table.column("Longitudes"),
-            _cell_shape(message, table.num_rows),
-            cast(Any, polygon),
-        )
-        if grid:
-            while len(cache) >= 2:  # a few grids at most: the arrays are large
-                cache.pop(next(iter(cache)), None)
-            cache[key] = cells
+    # Messages are converted by several threads (map). Holding the lock while building makes the polygons of a grid
+    # really built once (the others wait for them) and keeps the eviction from dropping a grid that is still in use.
+    with reader._cells_lock:
+        cells = cache.get(key) if grid else None
+        if cells is None:
+            cells = _geometry.cell_polygons(
+                table.column("Latitudes"),
+                table.column("Longitudes"),
+                _cell_shape(message, table.num_rows),
+                cast(Any, polygon),
+            )
+            if grid:
+                while len(cache) >= 2:  # a few grids at most: the arrays are large
+                    cache.pop(next(iter(cache)), None)
+                cache[key] = cells
     field = _geometry.geometry_field(
         encoding, large=pa.types.is_large_binary(cells.type)
     )
@@ -976,6 +980,8 @@ class _BaseReader(Generic[_F]):
 
     def _init_state(self) -> None:
         self._cells: dict[tuple[str, str, int], pa.Array] = {}
+        # map() builds the cell table of several messages at once: the cache is read and changed under this lock
+        self._cells_lock = threading.Lock()
         self._locations = None
         self._shapes = None
         self._location_options = _location_options("cell", None, 1, None)
