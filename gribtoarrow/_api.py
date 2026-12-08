@@ -93,6 +93,7 @@ class FieldReader(Protocol[_F_co]):
         max_distance: float | None = None,
         neighbours: int = 1,
         interpolate: Literal["idw"] | None = None,
+        local_time: bool = False,
     ) -> _R: ...
 
     def with_shapes(

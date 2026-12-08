@@ -21,6 +21,7 @@ import pyarrow.csv as pacsv
 
 from . import _core
 from . import shapes as _shapes
+from . import timezones as _timezones
 from ._core import (
     ArrowGenericException,
     InvalidCSVException,
@@ -40,6 +41,7 @@ TableLike = Union[str, "os.PathLike[str]", pa.Table, Any]
 _EPOCH = datetime.datetime(1970, 1, 1)
 
 _LOCATION_FIELDS: dict[str, pa.DataType] = {"lat": pa.float64(), "lon": pa.float64()}
+_ZONE_COLUMNS = ("timezone", "local_datetime")
 
 _CONVERSION_FIELDS: dict[str, pa.DataType] = {
     "parameterId": pa.int64(),
@@ -373,7 +375,7 @@ class GribMessage:
         ]
         if "rank" in nearest.column_names:
             tail.append(("rank", nearest.column("rank")))
-        return self._located_table(passthrough, n, tail)
+        return reader._with_local_time(self._located_table(passthrough, n, tail))
 
     def _located_table(self, passthrough: pa.Table, n: int, tail: list[tuple[str, Any]]) -> pa.Table:
         """The pass through columns, parameterId, modelNo, forecast_date, datetime, then `tail` (shared by
@@ -901,6 +903,8 @@ class _BaseReader(Generic[_F]):
     _locations: pa.Table | None
     _shapes: _ShapeSelection | None
     _location_options: _LocationOptions
+    #: with ``local_time``: (surrogate_key, timezone) of every location, the timezone looked up once per location
+    _location_zones: tuple[pa.Array, pa.Array] | None
     #: parameterId -> (pyarrow.compute function, operand)
     _conversions: dict[int, tuple[Callable[..., Any], float]]
     #: predicates added by `where`, all of which must hold for a field to be yielded
@@ -910,6 +914,7 @@ class _BaseReader(Generic[_F]):
         self._locations = None
         self._shapes = None
         self._location_options = _location_options("cell", None, 1, None)
+        self._location_zones = None
         self._conversions = {}
         self._predicates = []
 
@@ -954,6 +959,7 @@ class _BaseReader(Generic[_F]):
         max_distance: float | None = None,
         neighbours: int = 1,
         interpolate: Literal["idw"] | None = None,
+        local_time: bool = False,
     ) -> _R:
         """
         Adds locations which will be filtered in each message.
@@ -981,6 +987,13 @@ class _BaseReader(Generic[_F]):
             Needs ``neighbours >= 2``. One row per location with the inverse distance weighted (weights
             ``1 / distance ** 2``) mean of the values of the neighbours that have one (a neighbour at distance 0
             gives its own value); null if none has. There is no ``rank`` column.
+        local_time : bool
+            Default False. If True, two columns are appended last to every location result: ``timezone`` (utf8,
+            the IANA name of the zone of the location's own ``lat`` / ``lon``, null if there is none, e.g.
+            ``"Europe/London"`` or ``"Etc/GMT+3"`` at sea) and ``local_datetime`` (timestamp[us], naive, the row's
+            ``datetime`` (UTC) as wall time in that zone). The zone is looked up once per location, so every row
+            of a location (``neighbours``, ``interpolate``, null rows) has the same ``timezone``. Needs the optional
+            dependency tzfpy (``pip install "gribtoarrow[timezones]"``), so a missing tzfpy raises ImportError here.
 
         Returns
         -------
@@ -1006,6 +1019,8 @@ class _BaseReader(Generic[_F]):
         if self._shapes is not None:
             raise ValueError(_SHAPES_AND_LOCATIONS)
         options = _location_options(nearest, max_distance, neighbours, interpolate)
+        if not isinstance(local_time, bool):
+            raise TypeError(f"local_time must be True or False, got {local_time!r}")
         if isinstance(locations, (str, os.PathLike)):
             table = _read_csv(locations)
         else:
@@ -1020,10 +1035,42 @@ class _BaseReader(Generic[_F]):
             table = table.add_column(0, pa.field("surrogate_key", pa.uint32()), pa.array(range(rows), pa.uint32()))
         table = _cast_columns(table, _LOCATION_FIELDS)
 
+        zones = None
+        if local_time:
+            zones = self._location_zone_table(table)
         self._location_options = options
         self._apply_locations(table.column("lat").combine_chunks(), table.column("lon").combine_chunks(), options)
         self._locations = table
+        self._location_zones = zones
         return self
+
+    @staticmethod
+    def _location_zone_table(table: pa.Table) -> tuple[pa.Array, pa.Array]:
+        """The timezone of each location, looked up once (raises ImportError without tzfpy), keyed by surrogate_key."""
+        for name in _ZONE_COLUMNS:
+            if name in table.column_names:
+                raise ValueError(f"local_time=True adds the column {name!r}, but the locations already have one")
+        keys = table.column("surrogate_key").combine_chunks()
+        if len(keys.unique()) != len(keys):
+            raise ValueError("local_time=True needs a unique surrogate_key for every location")
+        zones = _timezones.lookup(table.column("lat").combine_chunks(), table.column("lon").combine_chunks())
+        return keys, zones
+
+    def _with_local_time(self, table: pa.Table) -> pa.Table:
+        """Appends ``timezone`` and ``local_datetime`` to a location result (no-op unless ``local_time`` was set).
+
+        Each row maps to its location by ``surrogate_key``, so rows of one location (neighbours, interpolation,
+        null rows) all get that location's zone."""
+        zones = self._location_zones
+        if zones is None:
+            return table
+        keys, names = zones
+        position = pc.call_function(
+            "index_in", [table.column("surrogate_key").combine_chunks()], options=pc.SetLookupOptions(keys)
+        )
+        timezone = pc.take(names, position)
+        local = _timezones.to_local(table.column("datetime").combine_chunks(), timezone)
+        return table.append_column("timezone", timezone).append_column("local_datetime", local)
 
     def with_shapes(
         self: _R,

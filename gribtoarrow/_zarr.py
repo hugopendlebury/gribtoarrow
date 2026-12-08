@@ -895,18 +895,20 @@ class ZarrField:
         reader = self._reader
         located = reader._located(self._var)
         if located.candidates is not None:
-            return self._with_candidates(located)
+            return reader._with_local_time(self._with_candidates(located))
         n = len(located.hits.rows)
         values = self._gather(located.hits.index)
-        return self._located_table(
-            located.passthrough,
-            n,
-            [
-                ("distance", located.hits.distance),
-                ("nearestlatitude", located.hits.nearest_latitude),
-                ("nearestlongitude", located.hits.nearest_longitude),
-                ("value", values),
-            ],
+        return reader._with_local_time(
+            self._located_table(
+                located.passthrough,
+                n,
+                [
+                    ("distance", located.hits.distance),
+                    ("nearestlatitude", located.hits.nearest_latitude),
+                    ("nearestlongitude", located.hits.nearest_longitude),
+                    ("value", values),
+                ],
+            )
         )
 
     def _located_table(self, passthrough: pa.Table, n: int, tail: list[tuple[str, Any]]) -> pa.Table:
@@ -1723,6 +1725,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         max_distance: float | None = None,
         neighbours: int = 1,
         interpolate: Literal["idw"] | None = None,
+        local_time: bool = False,
         **selection: Any,
     ) -> pa.Table:
         """
@@ -1739,7 +1742,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             As in `with_locations`: columns ``lat`` and ``lon`` and any pass through columns.
         variables : str or sequence of str, optional
             Only these variables (as for the constructor); default all the variables of the reader.
-        nearest, max_distance, neighbours, interpolate
+        nearest, max_distance, neighbours, interpolate, local_time
             As in `with_locations`. Only the blocks holding the candidate grid points of the locations are read.
         **selection
             Conditions on the fields, as in `where` (``variable``, ``level``, ``valid_time=slice(...)`` ...).
@@ -1747,7 +1750,12 @@ class ZarrReader(_BaseReader[ZarrField]):
         clone = self._clone(variables)
         clone._shapes = None
         clone.with_locations(
-            locations, nearest=nearest, max_distance=max_distance, neighbours=neighbours, interpolate=interpolate
+            locations,
+            nearest=nearest,
+            max_distance=max_distance,
+            neighbours=neighbours,
+            interpolate=interpolate,
+            local_time=local_time,
         ).where(**selection)
         return clone._extract()
 
