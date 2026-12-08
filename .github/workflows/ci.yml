@@ -40,16 +40,6 @@ jobs:
           # the eccodes / libaec DLLs are in <prefix>/bin on Windows. Python does not search PATH for them
           # (see gribtoarrow/_winpath.py)
           if command -v cygpath >/dev/null 2>&1; then echo "GRIBTOARROW_DLL_DIRS=$(cygpath -w "$HOME/eccodes-prefix/bin")" >> "$GITHUB_ENV"; fi
-      - name: Timezone database for pyarrow (Windows has none)
-        if: runner.os == 'Windows'
-        run: |
-          # pyarrow looks in ~/Downloads/tzdata for the IANA source files and windowsZones.xml
-          # (https://arrow.apache.org/docs/cpp/build_system.html#runtime-dependencies)
-          dir="$USERPROFILE/Downloads/tzdata"
-          mkdir -p "$dir"
-          curl -fsSL --retry 3 -o tzdata.tar.gz https://data.iana.org/time-zones/releases/tzdata2025b.tar.gz
-          tar -xz -C "$dir" < tzdata.tar.gz
-          curl -fsSL --retry 3 -o "$dir/windowsZones.xml" https://raw.githubusercontent.com/unicode-org/cldr/main/common/supplemental/windowsZones.xml
       - run: uv sync
       - run: uv run pytest -q
       - run: uv run ty check --error-on-warning
