@@ -1,0 +1,327 @@
+{
+ "session": {
+  "label": "shapes_frac",
+  "machine": {
+   "platform": "macOS-27.2.1-arm64-arm-64bit",
+   "python": "3.12.6",
+   "cpu_count": 10,
+   "cpu": "Apple M2 Pro",
+   "memory_gb": 16.0,
+   "versions": {
+    "gribtoarrow": "0.3.0",
+    "xarray": "2026.12.0",
+    "zarr": "3.4.2",
+    "zarrs": "0.2.3",
+    "tensorstore": "0.1.87",
+    "dask": "2026.11.0",
+    "fsspec": "2026.9.0",
+    "aiohttp": "3.14.5",
+    "numpy": "2.5.5",
+    "pyarrow": "26.0.1",
+    "numcodecs": "0.17.1"
+   }
+  },
+  "started": "2026-12-08 06:30:26",
+  "grib": "/Users/hugo/Development/cpp/grib_to_arrow/benchmarks/data/gfs_subset.grib2",
+  "shapes": {
+   "url": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson",
+   "version": "v5.1.2",
+   "files": {
+    "countries": {
+     "path": "/private/tmp/claude-501/s/675931602094/scratchpad/zarr-bench/shapes/ne_110m_admin_0_countries.geojson",
+     "bytes": 838726,
+     "sha256": "6866c877d39cba9c357620878839b336d569f8c662d3cfab4cb1dbe2d39c977f"
+    },
+    "small": {
+     "path": "/private/tmp/claude-501/s/675931602094/scratchpad/zarr-bench/shapes/ne_110m_admin_0_countries_small.geojson",
+     "bytes": 13371,
+     "sha256": "3d983ec31e27996db2463c6c3ba7ddbfce06d1caed6a150b3b9131fe0166b3e5"
+    }
+   }
+  },
+  "finished": "2026-12-08 06:32:49"
+ },
+ "results": [
+  {
+   "scenario": "g_small_frac",
+   "tool": "gribtoarrow",
+   "runs": [
+    {
+     "wall_s": 0.5324587500072084,
+     "cpu_s": 0.543721,
+     "peak_rss_bytes": 187826176,
+     "exit_code": 0,
+     "work_wall_s": 0.44919004099210724,
+     "work_cpu_s": 0.46404399999999996,
+     "phases_wall_s": {
+      "read": 0.3716207079705782,
+      "write": 0.001146291964687407
+     },
+     "info": {
+      "rows": 1260
+     },
+     "parquet_bytes": 8221,
+     "rep": 0
+    },
+    {
+     "wall_s": 0.4985628750291653,
+     "cpu_s": 0.550569,
+     "peak_rss_bytes": 191610880,
+     "exit_code": 0,
+     "work_wall_s": 0.41144558298401535,
+     "work_cpu_s": 0.46704599999999996,
+     "phases_wall_s": {
+      "read": 0.34484762500505894,
+      "write": 0.0010917910258285701
+     },
+     "info": {
+      "rows": 1260
+     },
+     "parquet_bytes": 8221,
+     "rep": 1
+    },
+    {
+     "wall_s": 0.4845477500348352,
+     "cpu_s": 0.534803,
+     "peak_rss_bytes": 187416576,
+     "exit_code": 0,
+     "work_wall_s": 0.3980922079645097,
+     "work_cpu_s": 0.452276,
+     "phases_wall_s": {
+      "read": 0.330254833039362,
+      "write": 0.001133624988142401
+     },
+     "info": {
+      "rows": 1260
+     },
+     "parquet_bytes": 8221,
+     "rep": 2
+    }
+   ],
+   "wall_median_s": 0.4985628750291653,
+   "rss_median_bytes": 187826176
+  },
+  {
+   "scenario": "g_small_frac",
+   "tool": "xarray",
+   "runs": [
+    {
+     "wall_s": 1.0912106669857167,
+     "cpu_s": 1.0450149999999998,
+     "peak_rss_bytes": 304480256,
+     "exit_code": 0,
+     "work_wall_s": 0.9853055420098826,
+     "work_cpu_s": 0.9413699999999999,
+     "phases_wall_s": {
+      "open": 0.535270499996841,
+      "shapes": 0.00659004197223112,
+      "bbox": 0.0003634170279838145,
+      "load": 0.0672963330289349,
+      "mask": 0.0595658749807626,
+      "rows": 0.0003459579893387854,
+      "write": 0.01886879204539582
+     },
+     "info": {
+      "regions": 3,
+      "regions_with_points": 3,
+      "mask_bytes": 11088,
+      "rows": 1224
+     },
+     "parquet_bytes": 7980,
+     "rep": 0
+    },
+    {
+     "wall_s": 1.093083415995352,
+     "cpu_s": 1.085939,
+     "peak_rss_bytes": 308576256,
+     "exit_code": 0,
+     "work_wall_s": 0.9830856250482611,
+     "work_cpu_s": 0.9784250000000001,
+     "phases_wall_s": {
+      "open": 0.5612821250106208,
+      "shapes": 0.006754165980964899,
+      "bbox": 0.0004099590005353093,
+      "load": 0.06761199998436496,
+      "mask": 0.05485941603546962,
+      "rows": 0.00034470902755856514,
+      "write": 0.018795999989379197
+     },
+     "info": {
+      "regions": 3,
+      "regions_with_points": 3,
+      "mask_bytes": 11088,
+      "rows": 1224
+     },
+     "parquet_bytes": 7980,
+     "rep": 1
+    },
+    {
+     "wall_s": 1.0539758750237525,
+     "cpu_s": 1.047616,
+     "peak_rss_bytes": 304562176,
+     "exit_code": 0,
+     "work_wall_s": 0.9481504170107655,
+     "work_cpu_s": 0.9456990000000001,
+     "phases_wall_s": {
+      "open": 0.533646082971245,
+      "shapes": 0.007116666994988918,
+      "bbox": 0.0003932089894078672,
+      "load": 0.06976358301471919,
+      "mask": 0.05531679099658504,
+      "rows": 0.00035283301258459687,
+      "write": 0.018809458008036017
+     },
+     "info": {
+      "regions": 3,
+      "regions_with_points": 3,
+      "mask_bytes": 11088,
+      "rows": 1224
+     },
+     "parquet_bytes": 7980,
+     "rep": 2
+    }
+   ],
+   "wall_median_s": 1.0912106669857167,
+   "rss_median_bytes": 304562176
+  },
+  {
+   "scenario": "g_countries_frac",
+   "tool": "gribtoarrow",
+   "runs": [
+    {
+     "wall_s": 0.7007735410006717,
+     "cpu_s": 0.840106,
+     "peak_rss_bytes": 400801792,
+     "exit_code": 0,
+     "work_wall_s": 0.6123204170144163,
+     "work_cpu_s": 0.756837,
+     "phases_wall_s": {
+      "read": 0.35652258299523965,
+      "write": 0.18987141601974145
+     },
+     "info": {
+      "rows": 2196366
+     },
+     "parquet_bytes": 5976799,
+     "rep": 0
+    },
+    {
+     "wall_s": 0.7600478749955073,
+     "cpu_s": 0.8520019999999999,
+     "peak_rss_bytes": 375586816,
+     "exit_code": 0,
+     "work_wall_s": 0.6592470839968883,
+     "work_cpu_s": 0.765761,
+     "phases_wall_s": {
+      "read": 0.39901029103202745,
+      "write": 0.18719920801231638
+     },
+     "info": {
+      "rows": 2196366
+     },
+     "parquet_bytes": 5976799,
+     "rep": 1
+    },
+    {
+     "wall_s": 0.7558218750054948,
+     "cpu_s": 0.8477979999999999,
+     "peak_rss_bytes": 380747776,
+     "exit_code": 0,
+     "work_wall_s": 0.6553154579596594,
+     "work_cpu_s": 0.763094,
+     "phases_wall_s": {
+      "read": 0.3961714160395786,
+      "write": 0.18743708299007267
+     },
+     "info": {
+      "rows": 2196366
+     },
+     "parquet_bytes": 5976799,
+     "rep": 2
+    }
+   ],
+   "wall_median_s": 0.7558218750054948,
+   "rss_median_bytes": 380747776
+  },
+  {
+   "scenario": "g_countries_frac",
+   "tool": "xarray",
+   "runs": [
+    {
+     "wall_s": 46.3929121659603,
+     "cpu_s": 43.550021,
+     "peak_rss_bytes": 5056905216,
+     "exit_code": 0,
+     "work_wall_s": 46.151141999987885,
+     "work_cpu_s": 43.313273,
+     "phases_wall_s": {
+      "open": 0.5307102910010144,
+      "shapes": 0.038218499976210296,
+      "load": 0.06939179101027548,
+      "mask": 44.41103387501789,
+      "rows": 0.601634583028499,
+      "write": 0.24309674999676645
+     },
+     "info": {
+      "regions": 177,
+      "regions_with_points": 177,
+      "mask_bytes": 1470147840,
+      "rows": 2183760
+     },
+     "parquet_bytes": 5059261,
+     "rep": 0
+    },
+    {
+     "wall_s": 44.81850158399902,
+     "cpu_s": 42.894966,
+     "peak_rss_bytes": 5741576192,
+     "exit_code": 0,
+     "work_wall_s": 44.581821999978274,
+     "work_cpu_s": 42.666227,
+     "phases_wall_s": {
+      "open": 0.5366138749523088,
+      "shapes": 0.039011834014672786,
+      "load": 0.0709117500227876,
+      "mask": 42.83612666698173,
+      "rows": 0.5686261669616215,
+      "write": 0.2356358750257641
+     },
+     "info": {
+      "regions": 177,
+      "regions_with_points": 177,
+      "mask_bytes": 1470147840,
+      "rows": 2183760
+     },
+     "parquet_bytes": 5059261,
+     "rep": 1
+    },
+    {
+     "wall_s": 44.84020358399721,
+     "cpu_s": 42.924895,
+     "peak_rss_bytes": 5908856832,
+     "exit_code": 0,
+     "work_wall_s": 44.6052131660399,
+     "work_cpu_s": 42.694585999999994,
+     "phases_wall_s": {
+      "open": 0.5386917499708943,
+      "shapes": 0.04135495895752683,
+      "load": 0.07101287500699982,
+      "mask": 42.849668790993746,
+      "rows": 0.5721430000266992,
+      "write": 0.23821945901727304
+     },
+     "info": {
+      "regions": 177,
+      "regions_with_points": 177,
+      "mask_bytes": 1470147840,
+      "rows": 2183760
+     },
+     "parquet_bytes": 5059261,
+     "rep": 2
+    }
+   ],
+   "wall_median_s": 44.84020358399721,
+   "rss_median_bytes": 5741576192
+  }
+ ]
+}

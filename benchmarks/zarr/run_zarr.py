@@ -128,7 +128,10 @@ def main() -> None:
             for tool in a.tools:
                 rec = run_once(a, tool, scenario, hours, a.timeout)
                 rec["rep"] = rep
-                if rec["exit_code"] == 0 and SCENARIOS[scenario]["kind"] == "parquet":
+                if rec["exit_code"] == 0 and SCENARIOS[scenario]["kind"] == "shapes":
+                    out = out_path(scenario, a.source, tool, hours)  # kept (overwritten by the next run): verify_shapes.py
+                    rec["parquet_bytes"] = out.stat().st_size
+                elif rec["exit_code"] == 0 and SCENARIOS[scenario]["kind"] == "parquet":
                     out = out_path(scenario, a.source, tool, hours)
                     rec["parquet_bytes"] = (out.stat().st_size if out.is_file()
                                             else sum(f.stat().st_size for f in out.rglob("*") if f.is_file()))

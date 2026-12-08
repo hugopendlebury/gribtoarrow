@@ -31,6 +31,8 @@ def run(tool, scenario, source, hours, out, t):
         values = table.column("Values").combine_chunks().to_numpy(zero_copy_only=False)
         save_field(out, values)
         return dict(net=_stats(reader), rows=table.num_rows)
+    if sc["kind"] == "shapes":
+        return _shapes(reader, sc, stop, out, t)
     if sc["kind"] == "parquet":
         return _parquet(tool, reader, sc, hours, stop, out, t)
     lat, lon = point_set(sc["points"])
@@ -116,3 +118,13 @@ def _parquet(tool, reader, sc, hours, stop, out, t):
         fields += 1
     writer.close()
     return dict(net=_stats(reader), rows=rows, fields=fields)
+
+
+def _shapes(reader, sc, stop, out, t):
+    from shapes_common import COLUMNS, LABEL, ensure_shapes, write_long
+    path = ensure_shapes()[sc["shapes"]]
+    with t.phase("read"):  # reads the GeoJSON, plans and fetches only the chunks touching a shape, decodes
+        table = reader.extract_shapes(str(path), label=LABEL, if_empty="skip", valid_time=slice(START, stop))
+    with t.phase("write"):
+        write_long(out, table.select(COLUMNS))
+    return dict(net=_stats(reader), rows=table.num_rows, partial=reader.cache_info())
