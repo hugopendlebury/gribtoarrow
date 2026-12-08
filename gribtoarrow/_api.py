@@ -13,6 +13,7 @@ from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
 
 import pyarrow as pa
 
+from ._names import ColumnNames
 from ._parquet import ParquetResult
 
 _T = TypeVar("_T")
@@ -64,15 +65,15 @@ class Field(Protocol):
         """Identifies the grid: fields with the same id have the same coordinates."""
         ...
 
-    def get_data(self) -> pa.Table:
-        """Columns Values, Latitudes, Longitudes (the whole grid)."""
+    def get_data(self, *, names: ColumnNames | None = None) -> pa.Table:
+        """Columns Values, Latitudes, Longitudes (the whole grid); value, latitude, longitude with ``names="v1"``."""
         ...
 
-    def get_data_with_locations(self) -> pa.Table:
+    def get_data_with_locations(self, *, names: ColumnNames | None = None) -> pa.Table:
         """The rows at the locations set on the reader."""
         ...
 
-    def get_data_in_shapes(self) -> pa.Table:
+    def get_data_in_shapes(self, *, names: ColumnNames | None = None) -> pa.Table:
         """The rows at the grid points inside the shapes set on the reader."""
         ...
 
@@ -129,6 +130,7 @@ class FieldReader(Protocol[_F_co]):
         with_locations: bool | None = None,
         geometry: Literal["point", "wkb", "polygon", "polygon_wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
+        names: ColumnNames | None = None,
     ) -> pa.Table: ...
 
     def to_parquet(
@@ -150,4 +152,5 @@ class FieldReader(Protocol[_F_co]):
         prefetch: int | None = None,
         geometry: Literal["point", "wkb", "polygon", "polygon_wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
+        names: ColumnNames | None = None,
     ) -> ParquetResult: ...

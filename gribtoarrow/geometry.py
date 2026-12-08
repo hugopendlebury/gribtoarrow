@@ -41,7 +41,7 @@ from typing import Any, Literal, cast
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _core
+from . import _core, _names
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
@@ -70,13 +70,14 @@ Point = Literal["location", "grid"]
 # (latitude, longitude) column pairs, in the order they are looked for in tables without locations: the grid of
 # `get_data` / `to_table`, the grid point of `get_data_in_shapes`, then any table with lat / lon
 COORDINATE_COLUMNS: tuple[tuple[str, str], ...] = (
-    ("Latitudes", "Longitudes"),
-    ("latitude", "longitude"),
-    ("lat", "lon"),
+    (_names.GRID_LATITUDE, _names.GRID_LONGITUDE),
+    (_names.LATITUDE, _names.LONGITUDE),
+    (_names.LOCATION_LATITUDE, _names.LOCATION_LONGITUDE),
 )
-# the columns of a location table: the location (passed through from with_locations) and its grid point
-_LOCATION = ("lat", "lon")
-_GRID_POINT = ("nearestlatitude", "nearestlongitude")
+# the columns of a location table: the location (passed through from with_locations) and its grid point (legacy
+# names)
+_LOCATION = (_names.LOCATION_LATITUDE, _names.LOCATION_LONGITUDE)
+_GRID_POINT = (_names.NEAREST_LATITUDE, _names.NEAREST_LONGITUDE)
 
 _CRS = {"crs": "OGC:CRS84", "crs_type": "authority_code"}
 _EXTENSION = {
@@ -256,7 +257,10 @@ def add_geometry(
         The coordinate columns. By default: in a table of ``get_data_with_locations`` (it has ``lat`` / ``lon`` and
         ``nearestlatitude`` / ``nearestlongitude``) the pair chosen by ``point``; otherwise the first pair found of
         ``Latitudes`` / ``Longitudes`` (whole grids), ``latitude`` / ``longitude`` (grid points inside shapes) and
-        ``lat`` / ``lon``.
+        ``lat`` / ``lon``. A table of locations with ``names="v1"`` has ``lat`` / ``lon`` *and* ``latitude`` /
+        ``longitude``, which can not be told from a table of shapes with pass through ``lat`` / ``lon``: it uses
+        ``latitude`` / ``longitude``, so pass ``latitude="lat", longitude="lon"`` for the locations. (``geometry=`` of
+        ``to_table`` / ``to_parquet`` / ``extract_*`` chooses correctly with any ``names``.)
     name : str, default "geometry"
         The name of the new column. It must not exist yet.
     wrap : bool, default True

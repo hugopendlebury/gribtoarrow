@@ -438,6 +438,41 @@ Checked with GeoPandas 1.2, lonboard 0.17, DuckDB 2.0 and GDAL 3.12: all read th
 lonboard also read `"point"`. DuckDB and GDAL 3.12 see the `"point"` encoding only as a struct of `x` and `y`, which is
 also what they do with the same encoding written by GeoPandas.
 
+### Column names
+
+The output columns were named differently on each path. `names="v1"` makes them the same everywhere: `latitude`,
+`longitude` and `value` are always **the grid point the value came from**. The columns of the locations you pass in
+(`lat`, `lon` and any others) are never renamed.
+
+| Path | Legacy names (the default for now) | `"v1"` |
+|---|---|---|
+| `get_data()`, `to_table()` (GRIB and Zarr) | `Latitudes`, `Longitudes`, `Values` | `latitude`, `longitude`, `value` |
+| `with_locations`, `extract_points` | `lat`, `lon` (yours), `nearestlatitude`, `nearestlongitude`, `value` | `lat`, `lon` (yours), `latitude`, `longitude`, `value` |
+| `with_shapes`, `extract_shapes` | `latitude`, `longitude`, `value` | the same |
+| `to_parquet`, `wind` | as the table they write | `layout="normalized"` too: `grid/` has `latitude` / `longitude`, `values/` has `value` |
+
+```python
+import gribtoarrow as gta
+
+reader = gta.open("forecast.grib2")
+reader.to_table(names="v1")                 # per call: get_data, to_table, to_parquet, extract_points, extract_shapes, wind
+
+gta.set_column_names("v1")                  # or for the whole process
+with gta.column_names("v1"):                # or for a block (restores the previous setting)
+    ...
+gta.get_column_names()                      # "legacy" until you change it
+```
+
+A per-call `names=` overrides the setting. With `"v1"` a pass through column of your locations called `latitude` or
+`longitude` would collide with the grid point columns, so it raises a `ValueError` naming the column: rename it first.
+`message.__arrow_c_stream__` (the PyCapsule protocol) has no per-call argument, so it follows the setting. `wind` accepts tables with either set of
+names (it renames only the result of a reader). `geometry=` on the readers works with either; for
+`gribtoarrow.geometry.add_geometry` on a `"v1"` table of locations, which has `lat` / `lon` and `latitude` / `longitude`,
+pass `latitude="lat", longitude="lon"` to use the locations (the default is then the grid point).
+
+**Deprecation path:** `"legacy"` stays the default for now and nothing warns. The default will switch to `"v1"` in a
+future release, so set `names` (or `set_column_names`) explicitly if you rely on a naming.
+
 ### Unit conversions
 
 ```python

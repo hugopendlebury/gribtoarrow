@@ -31,6 +31,8 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.compute as _pc
 
+from . import _names
+
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
 
@@ -44,7 +46,7 @@ _EARTH_RELATIVE_GRIDS = frozenset(
 _KEY_COLUMNS = ("step", "level", "typeOfLevel", "datetime", "member")
 #: columns which differ between the u and the v field of a pair (the rest must be identical)
 _PAIR_COLUMNS = ("message_id", "shortName", "parameterId")
-_VALUE_COLUMNS = ("Values", "value")
+_VALUE_COLUMNS = _names.VALUE_COLUMNS
 
 
 def wind_from_components(u: Any, v: Any) -> tuple[pa.Array, pa.Array]:
@@ -94,6 +96,7 @@ def wind(
     max_workers: int | None = None,
     with_locations: bool | None = None,
     keep_components: bool = False,
+    names: _names.ColumnNames | None = None,
 ) -> pa.Table:
     """
     Pairs the u and v fields of the wind and returns their speed and direction.
@@ -115,6 +118,9 @@ def wind(
         has locations or shapes set.
     keep_components : bool, default False
         Also return the components as columns ``u`` and ``v``.
+    names : {"legacy", "v1"}, optional
+        The names of the coordinate columns of the result of a reader, as in ``to_table`` (see
+        `gribtoarrow.set_column_names`). A table source is not renamed: the result keeps the names of the table.
 
     Returns
     -------
@@ -159,6 +165,7 @@ def wind(
             max_workers=max_workers,
             with_locations=with_locations,
             keep_components=keep_components,
+            names=names,
         )
     )
     if not tables:
@@ -174,6 +181,7 @@ def wind_fields(
     max_workers: int | None = None,
     with_locations: bool | None = None,
     keep_components: bool = False,
+    names: _names.ColumnNames | None = None,
 ) -> Iterator[pa.Table]:
     """
     Streams the wind of a reader: one table (the columns of `wind`) for each pair of u and v fields.
@@ -184,7 +192,7 @@ def wind_fields(
     fields: about one when u and v are adjacent in the source (the usual GFS / ECMWF / MEPS order), up to every u
     field if all the u fields precede the v fields; ``map`` may also prefetch a few decoded fields. Use this
     with ``to_parquet`` / ``pyarrow.parquet.ParquetWriter`` to process files which do not fit in memory.
-    The reader is not modified. The arguments are those of `wind`.
+    The reader is not modified. The arguments are those of `wind`; ``names`` names the coordinate columns.
 
     Raises
     ------
@@ -200,6 +208,7 @@ def wind_fields(
     use_locations = (
         reader._selects_points() if with_locations is None else with_locations
     )
+    naming = _names.resolve(names)
 
     def read(field: Any) -> tuple[Any, str, pa.Table] | None:
         if field.variable not in (u, v):
@@ -225,7 +234,7 @@ def wind_fields(
         return key, "u" if field.variable == u else "v", table
 
     pending: dict[str, dict[Any, pa.Table]] = {"u": {}, "v": {}}
-    names = {"u": u, "v": v}
+    labels = {"u": u, "v": v}
     matched = 0
     for item in reader.map(read, ordered=True, max_workers=max_workers):
         if item is None:
@@ -234,8 +243,8 @@ def wind_fields(
         other = "v" if label == "u" else "u"
         if key in pending[label]:
             raise ValueError(
-                f"several {names[label]!r} fields have the same level, level type, time, step, member and grid "
-                f"{key[:5]}: the pairing with {names[other]!r} is ambiguous"
+                f"several {labels[label]!r} fields have the same level, level type, time, step, member and grid "
+                f"{key[:5]}: the pairing with {labels[other]!r} is ambiguous"
             )
         partner = pending[other].pop(key, None)
         if partner is None:
@@ -244,9 +253,9 @@ def wind_fields(
         ut, vt = (table, partner) if label == "u" else (partner, table)
         value_name = next(n for n in _VALUE_COLUMNS if n in ut.column_names)
         matched += 1
-        yield _combine(ut, vt, value_name, keep_components)
+        yield _names.apply(_combine(ut, vt, value_name, keep_components), naming)
     leftovers = [
-        f"{names[label]} at {key[:5]} has no {names['v' if label == 'u' else 'u']}"
+        f"{labels[label]} at {key[:5]} has no {labels['v' if label == 'u' else 'u']}"
         for label in pending
         for key in pending[label]
     ]
