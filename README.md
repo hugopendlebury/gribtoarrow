@@ -58,7 +58,7 @@ The wheels bundle eccodes 2.41 (with its definitions embedded) and libaec, so ec
 
 | | |
 |---|---|
-| Platforms | manylinux_2_28 x86_64 and aarch64 (glibc >= 2.28), macOS arm64 and x86_64 |
+| Platforms | manylinux_2_28 x86_64 and aarch64 (glibc >= 2.28), macOS arm64 and x86_64, Windows x86_64 |
 | Python | 3.10, 3.11, and a single `cp312-abi3` wheel that covers every CPython >= 3.12 |
 | Runtime dependency | `pyarrow>=14`. Only its Python API is used, so any newer pyarrow works |
 
@@ -208,6 +208,15 @@ local = timezones.to_local(utc, names)                           # naive wall ti
 
 `timezones.lookup` returns null for coordinates out of range, and for points no zone covers. `timezones.to_local` needs
 only pyarrow. Its `tz` is one zone name, or an array of names with one name per timestamp.
+
+Windows has no timezone database that pyarrow can use, so the wheel carries the IANA one (tzdata 2025b, in
+`gribtoarrow/_tzdata`) and points pyarrow at it when `gribtoarrow` is imported. To use a newer one, call
+`pyarrow.set_timezone_db_path(path)` before the first conversion.
+
+Timezone rules change a few times a year, so a Windows conversion can be wrong for a zone whose rules changed after the
+bundled release. `timezones.bundled_tzdata_version()` tells you which release you have, and a monthly workflow
+(`.github/workflows/update-tzdata.yml`) proposes the latest one, so new gribtoarrow releases carry a recent one. Linux and macOS use
+the operating system's database and are not affected.
 
 For a point set of your own, `NearestIndex.query_k` finds the k nearest grid points of each query, within `max_distance`
 km, on the sphere (the same distances as the nearest point):
@@ -1169,10 +1178,11 @@ The code is in two parts:
 
 Relocatable wheels are built with [cibuildwheel](https://cibuildwheel.pypa.io). The configuration is in `pyproject.toml` and
 the GitHub Actions workflow is `.github/workflows/wheels.yml`. `scripts/build_eccodes.sh` builds eccodes and libaec, which
-auditwheel (Linux) or delocate (macOS) vendor into the wheel; `scripts/build_zarr_deps.sh` builds static zstd and c-blosc2, which are linked into the extension. Pushing a `v*` tag publishes to PyPI with trusted publishing.
+auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the wheel; `scripts/build_zarr_deps.sh` builds static zstd and c-blosc2, which are linked into the extension. Pushing a `v*` tag publishes to PyPI with trusted publishing.
 
     uvx cibuildwheel --platform linux      # needs docker
     uvx cibuildwheel --platform macos
+    uvx cibuildwheel --platform windows    # run from an x64 Native Tools prompt, with Git Bash and python on PATH
 
 ## What changed in 0.4 (unreleased)
 
@@ -1227,7 +1237,7 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel; `scripts/build_zar
   partitions, an optional normalized layout, atomic output), see "Write Parquet in parallel".
 - **Memory and remote reads:** `GribReader.from_bytes` reads GRIB from memory, and `GribReader.from_url` / `from_ranges` download only
   the messages you select through a wgrib2 `.idx` or ECMWF `.index` file (`gribtoarrow.read_index`).
-- **CI:** GitHub Actions runs the tests on Linux and macOS, builds every wheel and publishes on tags.
+- **CI:** GitHub Actions runs the tests on Linux, macOS and Windows, builds every wheel and publishes on tags.
 
 ## Documentation
 

@@ -1,0 +1,81 @@
+name: update-tzdata
+
+# Windows wheels carry the IANA time zone database (gribtoarrow/_tzdata), because pyarrow has none there. Rules change a
+# few times a year, so this refreshes it monthly: fetch the latest release, check on Windows that pyarrow can read it, and
+# open a pull request. Needs the repository setting "Allow GitHub Actions to create and approve pull requests".
+# (A pull request opened with the default token does not start the other workflows. This one's Windows check stands in.)
+
+on:
+  schedule:
+    - cron: "17 5 3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+      version: ${{ steps.diff.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/update_tzdata.sh latest
+      - id: diff
+        run: |
+          if [ -z "$(git status --porcelain -- gribtoarrow/_tzdata)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "version=$(cat gribtoarrow/_tzdata/version)" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.diff.outputs.changed == 'true'
+        with:
+          name: tzdata
+          path: gribtoarrow/_tzdata
+
+  verify:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tzdata
+          path: gribtoarrow/_tzdata
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyarrow
+      - run: python scripts/check_tzdata.py
+
+  pull-request:
+    needs: [update, verify]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.update.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tzdata
+          path: gribtoarrow/_tzdata
+      - name: Open the pull request
+        run: |
+          branch="chore/tzdata-${VERSION}"
+          if [ -n "$(gh pr list --head "$branch" --state open --json number -q '.[].number')" ]; then
+            echo "a pull request for $branch is already open"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add gribtoarrow/_tzdata
+          git commit -m "Update the bundled IANA time zone database to ${VERSION}"
+          git push --force origin "$branch"
+          gh pr create --head "$branch" --title "Update the bundled IANA time zone database to ${VERSION}" \
+            --body "Automated monthly refresh with \`scripts/update_tzdata.sh\`. The Windows job of this workflow checked that pyarrow reads the new database. Review the data and wait for the CI run before merging."

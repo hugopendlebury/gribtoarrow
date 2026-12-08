@@ -8,24 +8,48 @@
 #include "gribmessage.hpp"
 #include "exceptions/nosuchgribfileexception.hpp"
 #include "exceptions/gribexception.hpp"
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 using namespace std;
 
 GribReader::GribReader(string filepath) : filepath(filepath) {
     // Open the file before anything else is allocated so a throw leaks nothing
+#if defined(_WIN32)
+    // The path is UTF-8 (from Python). fopen would read it in the ANSI code page and fail on non-ASCII names.
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, filepath.c_str(), -1, nullptr, 0);
+    if (wlen > 0) {
+        std::wstring wpath(static_cast<size_t>(wlen), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, filepath.c_str(), -1, &wpath[0], wlen);
+        fin = _wfopen(wpath.c_str(), L"rb");
+    }
+#else
     fin = fopen(filepath.c_str(), "rb");
+#endif
     if (fin == nullptr) {
         throw NoSuchGribFileException(filepath);
     }
 }
 
 GribReader::GribReader(const unsigned char* data, size_t size) : filepath("<memory>") {
-#if defined(_WIN32)
-    throw GribException("Reading grib from memory needs fmemopen, which is not available on this platform");
-#else
     if (size == 0) {
         throw GribException("Unable to read grib messages from memory: the buffer is empty");
     }
+#if defined(_WIN32)
+    // No fmemopen on Windows: spool the bytes to an anonymous temporary file (removed when closed).
+    fin = tmpfile();
+    if (fin == nullptr || fwrite(data, 1, size, fin) != size || fflush(fin) != 0) {
+        if (fin != nullptr) {
+            fclose(fin);
+            fin = nullptr;
+        }
+        throw GribException("Unable to spool the in memory buffer to a temporary file");
+    }
+    rewind(fin);
+#else
     memory.assign(data, data + size);
     fin = fmemopen(memory.data(), memory.size(), "rb");
     if (fin == nullptr) {

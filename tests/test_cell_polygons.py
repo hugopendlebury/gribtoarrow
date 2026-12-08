@@ -255,6 +255,24 @@ def test_polygons_are_built_once_per_grid():
     assert len(reader._cells) == 2
 
 
+def test_polygons_are_built_once_per_grid_by_concurrent_workers(monkeypatch):
+    """map() converts messages on several threads: each grid is still built exactly once, and both stay cached."""
+    built = []
+    real = geometry.cell_polygons
+
+    def counting(*args, **kwargs):
+        built.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(geometry, "cell_polygons", counting)
+    for _ in range(5):
+        built.clear()
+        reader = GribReader(LAMBERT)
+        reader.to_table(geometry="polygon", max_workers=8)
+        assert len(built) == 2
+        assert len(reader._cells) == 2
+
+
 # -- the bounds are those of with_shapes(cells="touched" / "fraction") ---------------------------------------------
 
 
