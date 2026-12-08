@@ -98,6 +98,8 @@ Every row carries WGS84 latitude and longitude, so turning the output into map g
 
 The `with_shapes` output fits the common choropleth workflow: label, area-weighted mean, then join back to the same GeoJSON for drawing. The polygons that select the data also draw the map. Projected grids (HRRR Lambert) are already given as lat/lon per point, so no reprojection is needed to overlay them.
 
+The grid itself can be drawn the same way: `to_table(geometry="polygon")` (or `"polygon_wkb"`) returns the cell of every grid point as a GeoArrow polygon, the bounds `cells="touched"` uses, for lonboard, GeoPandas and QGIS choropleths, and `to_parquet(geometry="polygon_wkb")` writes them as GeoParquet for DuckDB spatial (`ST_Area`, `ST_Intersects`) and PostGIS. On projected grids the cells are the true, skewed quadrilaterals in longitude / latitude.
+
 ## Storage, serving and pipelines
 
 Parquet output plus remote subsetting turns a weather feed into an ordinary data-engineering pipeline. You fetch only the messages you need, write partitioned Parquet, and every downstream tool reads it.
@@ -193,7 +195,6 @@ The interoperability story is strong for tables and points. Raster and geometry 
 | No geometry column in the output | Users build points themselves before GeoPandas, lonboard or QGIS can use them | Emit a GeoArrow `point` column (`geometry="geoarrow"`), and write GeoParquet metadata in `to_parquet` | [#12](https://github.com/hugopendlebury/gribtoarrow/issues/12) |
 | No 2-D raster output | Contours, `pcolormesh`, GeoTIFF and map tiles need a manual pivot | A `to_numpy_grid()` or `to_xarray()` for regular grids, and a COG writer | [#13](https://github.com/hugopendlebury/gribtoarrow/issues/13) |
 | Column names differ by path | `get_data()` gives `Latitudes`/`Values`; shapes and locations give `latitude`/`value` | One documented naming convention, or an alias option | [#14](https://github.com/hugopendlebury/gribtoarrow/issues/14) |
-| No grid cell polygons | Choropleths of the grid itself (not regions) need cell outlines | Expose the cell bounds already computed for `cells="touched"` as polygons | [#15](https://github.com/hugopendlebury/gribtoarrow/issues/15) |
 | Wind as u/v components | Resolved: `gribtoarrow.wind` pairs u/v fields and adds `wind_speed` and `wind_direction` (grid-relative winds raise an error) | Rotating grid-relative winds to east / north | [#16](https://github.com/hugopendlebury/gribtoarrow/issues/16) |
 | Read only | No GRIB, Zarr or NetCDF output | Out of scope by design; use xarray for writing | |
 
