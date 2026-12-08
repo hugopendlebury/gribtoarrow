@@ -251,9 +251,9 @@ def test_to_table_geometry_with_no_messages_keeps_the_column():
 
 
 def test_invalid_geometry_raises_before_reading(tmp_path):
-    with pytest.raises(ValueError, match="'point' or 'wkb'"):
+    with pytest.raises(ValueError, match="'point', 'wkb'"):
         GribReader(GRIB).to_table(geometry=True)
-    with pytest.raises(ValueError, match="'point' or 'wkb'"):
+    with pytest.raises(ValueError, match="'point', 'wkb'"):
         GribReader(GRIB).to_parquet(tmp_path / "out", geometry="geojson")
     assert not os.path.exists(tmp_path / "out")
     with pytest.raises(ValueError, match="'location' or 'grid'"):
