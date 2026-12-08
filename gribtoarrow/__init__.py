@@ -5,7 +5,7 @@ try:
 except PackageNotFoundError:
     __version__ = "0.0.0+unknown"
 
-from . import index, shapes, timezones
+from . import geometry, index, shapes, timezones
 from ._api import Field, FieldReader
 from ._core import (
     ArrowGenericException,
@@ -45,6 +45,7 @@ __all__ = [
     "UnableToCreateArrowTableReaderException",
     "ZarrField",
     "ZarrReader",
+    "geometry",
     "index",
     "open",
     "read_index",

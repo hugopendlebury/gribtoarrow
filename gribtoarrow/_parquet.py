@@ -22,6 +22,8 @@ from urllib.parse import quote
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from . import geometry as _geometry
+
 if TYPE_CHECKING:
     from ._reader import _BaseReader
 
@@ -70,6 +72,7 @@ class _Options:
     float32: bool
     row_group_size: int | None
     max_rows_per_file: int | None
+    geometry: _geometry.Encoding | None = None
     extra: dict[str, object] = field(default_factory=dict)
 
     def writer_kwargs(self, schema: pa.Schema) -> dict[str, object]:
@@ -77,7 +80,9 @@ class _Options:
         counters = [n for n in schema.names if n == "point"]  # 0, 1, 2, ...: deltas of 1 cost almost nothing
         # BYTE_STREAM_SPLIT needs the dictionary off for those columns (pyarrow falls back from a dictionary by
         # itself when it does not pay, but only after trying)
-        plain = counters + (floats if self.byte_stream_split else [])
+        # WKB points are all distinct: a dictionary would only be tried and dropped
+        binary = [n for n in schema.names if schema.field(n).type in (pa.binary(), pa.large_binary())]
+        plain = counters + binary + (floats if self.byte_stream_split else [])
         kwargs: dict[str, object] = {
             "compression": self.compression,
             "compression_level": self.compression_level,
@@ -197,8 +202,9 @@ class _DatasetWriter:
 class _Grids:
     """Assigns a stable id to every distinct grid and writes each grid's coordinates once (normalized layout)."""
 
-    def __init__(self, writer: _DatasetWriter) -> None:
+    def __init__(self, writer: _DatasetWriter, geometry: _geometry.Encoding | None = None) -> None:
         self._writer = writer
+        self._geometry = geometry
         self._lock = threading.Lock()
         self._by_buffer: dict[tuple[int, int, int], tuple[int, pa.Array, pa.Array]] = {}
         self._written: set[int] = set()
@@ -255,6 +261,8 @@ class _Grids:
                     "Longitudes": lon,
                 }
             )
+            if self._geometry is not None:
+                grid = _geometry.add_geometry(grid, self._geometry)
             directory = os.path.join(self._writer.staging, "grid")
             os.makedirs(directory, exist_ok=True)
             pq.write_table(
@@ -303,6 +311,8 @@ def to_parquet(
     row_group_size: int | None,
     max_rows_per_file: int | None,
     prefetch: int | None,
+    geometry: _geometry.Encoding | None = None,
+    geometry_point: _geometry.Point = "location",
 ) -> ParquetResult:
 
     if layout not in ("long", "normalized"):
@@ -320,6 +330,9 @@ def to_parquet(
         raise ValueError("max_rows_per_file must be at least 1")
     if row_group_size is not None and row_group_size < 1:
         raise ValueError("row_group_size must be at least 1")
+    if geometry is not None:
+        _geometry._check_encoding(geometry)
+    _geometry._check_point(geometry_point)
     use_locations = reader._selects_points() if with_locations is None else with_locations
     if layout == "normalized" and use_locations:
         raise ValueError("layout='normalized' needs the whole grid, so it cannot be combined with locations")
@@ -331,13 +344,19 @@ def to_parquet(
     os.makedirs(parent, exist_ok=True)
     staging = os.path.join(parent, f".{os.path.basename(target)}.tmp-{uuid.uuid4().hex[:8]}")
 
-    options = _Options(compression, compression_level, byte_stream_split, float32, row_group_size, max_rows_per_file)
+    options = _Options(
+        compression, compression_level, byte_stream_split, float32, row_group_size, max_rows_per_file, geometry
+    )
     writer = _DatasetWriter(staging, options, single_file, keys)
-    grids = _Grids(writer) if layout == "normalized" else None
+    grids = _Grids(writer, geometry) if layout == "normalized" else None
+    # in the normalized layout the points belong to the grid table, not to every message's values
+    row_geometry = None if grids is not None else geometry
     subdir = "values" if layout == "normalized" else ""
 
     def work(message: Any) -> pa.Table | None:
         table = reader._field_table(message, use_locations)
+        if row_geometry is not None:
+            table = _geometry._for_reader(table, row_geometry, geometry_point)
         partition = _partition_dir(reader, message, keys) if keys else None
         if single_file:
             return table  # written by the consumer in file order
@@ -363,6 +382,8 @@ def to_parquet(
             # an empty file with the to_table schema, so that readers still get the columns
 
             empty = reader._empty_table()
+            if row_geometry is not None:
+                empty = _geometry._for_reader(empty, row_geometry, geometry_point)
             writer.write_single(empty)
             writer.close()
         if not single_file and not os.path.isdir(staging):

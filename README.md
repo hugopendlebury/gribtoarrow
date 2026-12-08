@@ -15,6 +15,24 @@ for message in GribReader("forecast.grib2"):
     print(message.get_short_name(), message.get_step(), message.get_data().num_rows)
 ```
 
+<p align="center">
+  <img alt="A globe turning once while 2 m temperature from a 3 day GFS forecast plays hour by hour: cold air over Siberia and Canada, summer heat over Australia and South America, land warming each afternoon" src="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/docs/images/t2m_globe.gif" width="480">
+</p>
+
+Three days of hourly GFS 2 m temperature: 73 messages fetched from NOAA's open data with `from_url` (1 MB each, out of
+500 MB files), written as GeoParquet with `geometry="point"`, and reprojected onto the globe by GeoPandas. The script is
+[docs/examples/temperature_globe.py](https://github.com/hugopendlebury/gribtoarrow/blob/main/docs/examples/temperature_globe.py); the gribtoarrow part is:
+
+```python
+from gribtoarrow import GribReader
+
+url = "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261201/00/atmos/gfs.t00z.pgrb2.0p25.f024"
+GribReader.from_url(url, where=r":TMP:2 m above ground:").to_parquet("t2m.parquet", single_file=True, geometry="point")
+
+import geopandas as gpd
+points = gpd.read_parquet("t2m.parquet")         # a GeoDataFrame: the grid points are geometry, CRS84
+```
+
 The API is snake_case and fully type hinted (the package ships `py.typed`). The older camelCase names (`getData`,
 `withLocations`, `tryGetKey`, ...) are kept as aliases and keep working.
 
@@ -331,6 +349,50 @@ means = duckdb.sql("""
 
 `with_shapes` and `with_locations` can not be combined on one reader: use one reader for each. Calling `with_shapes` again
 replaces the shapes.
+
+### Geometry for maps and GIS (GeoArrow, GeoParquet)
+
+`geometry=` on `to_table`, `to_parquet`, `ZarrReader.extract_points` and `extract_shapes` appends a `geometry` column of
+points, so map and GIS tools see geometry without any conversion. `to_parquet(geometry=...)` writes GeoParquet.
+
+```python
+from gribtoarrow import GribReader
+
+table = GribReader("gfs.grib2").where(variable="2t").to_table(geometry="point")
+
+import lonboard                               # about 1 million points on the GPU, no GeoPandas round trip
+lonboard.viz(table)
+
+GribReader("gfs.grib2").to_parquet("gfs_geo/", geometry="wkb")   # GeoParquet: QGIS, DuckDB spatial, GeoPandas, BigQuery
+```
+
+| `geometry=` | Column | GeoParquet | Use it for |
+|---|---|---|---|
+| `"point"` | GeoArrow `geoarrow.point`, `struct<x, y>` | 1.1, native `point` encoding | Arrow tools: lonboard, GeoPandas (`GeoDataFrame.from_arrow`), polars (an extension type). About 1 ms per million points |
+| `"wkb"` | GeoArrow `geoarrow.wkb`, 21 bytes a point | 1.0, `WKB` encoding | Files that must open everywhere: GDAL / QGIS and DuckDB read it as geometry. About 50 ms per million points |
+
+- With locations, `geometry_point=` chooses the point of each row: `"location"` (the default) is the location itself, such
+  as the station (`lat` / `lon`); `"grid"` is the grid point its value came from (`nearestlatitude` / `nearestlongitude`).
+  That is one point per rank with `neighbours=k`, the nearest one with `interpolate="idw"`, and null where no grid point
+  was within `max_distance`. Without locations every row is a grid point (`Latitudes` / `Longitudes`, or `latitude` /
+  `longitude` for shapes), so the option has no effect.
+
+  ```python
+  reader = GribReader("gfs.grib2").with_locations(stations, neighbours=4)
+  reader.to_table(geometry="point")                          # the stations
+  reader.to_table(geometry="point", geometry_point="grid")   # the 4 grid points around each station
+  ```
+- The CRS is OGC:CRS84 (WGS84 longitude, latitude). Longitudes are wrapped into [-180, 180) in the geometry, so that 0..360
+  grids land where maps expect them. The coordinate columns themselves are not changed.
+- A point is null when its latitude or longitude is null.
+- With `layout="normalized"` the geometry is written once per grid, in `grid/`.
+- Only pyarrow is needed. The GeoArrow types travel as Arrow field metadata, and the GeoParquet `geo` entry is in the
+  schema metadata of the table, so `pyarrow.parquet.write_table(table, ...)` writes GeoParquet too.
+- For a table of your own, such as the result of `get_data()`, use `gribtoarrow.geometry.add_geometry(table, "point")`.
+
+Checked with GeoPandas 1.2, lonboard 0.17, DuckDB 2.0 and GDAL 3.12: all read the `"wkb"` files and tables. GeoPandas and
+lonboard also read `"point"`. DuckDB and GDAL 3.12 see the `"point"` encoding only as a struct of `x` and `y`, which is
+also what they do with the same encoding written by GeoPandas.
 
 ### Unit conversions
 
@@ -1046,6 +1108,7 @@ auditwheel (Linux) or delocate (macOS) vendor into the wheel; `scripts/build_zar
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Local time:** `with_locations(local_time=True)` appends `timezone` and `local_datetime` columns. New module `gribtoarrow.timezones` (`lookup`, `to_local`); `lookup` needs the optional extra `gribtoarrow[timezones]` (tzfpy).
+- **Geometry:** `geometry="point"` or `"wkb"` on `to_table`, `to_parquet`, `extract_points` and `extract_shapes` adds a GeoArrow `geometry` column, and `to_parquet` writes GeoParquet. New module `gribtoarrow.geometry` (`add_geometry`, `points`, `geometry_field`). See "Geometry for maps and GIS".
 - **Shapes:** `with_shapes` selects the grid points inside GeoJSON, shapefile, WKT / WKB or `__geo_interface__` polygons, for GRIB and Zarr, with labels, properties, `if_empty` and `cells=` ("centre", "touched" or "fraction"). `ZarrReader.extract_shapes` is the batched form. Shapefiles need the optional extra `gribtoarrow[shapes]` (pyshp). See "Selecting regions with shapes".
 
 ## What changed in 0.3

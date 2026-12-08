@@ -4,6 +4,7 @@ import datetime
 
 import pyarrow as pa
 
+import gribtoarrow
 from gribtoarrow import GribMessage, GribReader
 
 
@@ -55,4 +56,6 @@ def common_api(path: str) -> None:
         print(name, level, valid, member)
     names: list[str] = list(selected.map(lambda m: m.variable))
     table: pa.Table = selected.to_table()
-    print(names, table)
+    geo: pa.Table = selected.to_table(geometry="wkb")
+    with_points: pa.Table = gribtoarrow.geometry.add_geometry(table, "point")
+    print(names, table, geo, with_points)

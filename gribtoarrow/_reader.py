@@ -20,6 +20,7 @@ import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
 from . import _core
+from . import geometry as _geometry
 from . import shapes as _shapes
 from . import timezones as _timezones
 from ._core import (
@@ -1287,7 +1288,19 @@ class _BaseReader(Generic[_F]):
                 future.cancel()
             executor.shutdown(wait=True, cancel_futures=True)
 
-    def to_table(self, max_workers: int | None = None, *, with_locations: bool | None = None) -> pa.Table:
+    def _geometry_table(
+        self, table: pa.Table, geometry: _geometry.Encoding | None, point: _geometry.Point = "location"
+    ) -> pa.Table:
+        return table if geometry is None else _geometry._for_reader(table, geometry, point)
+
+    def to_table(
+        self,
+        max_workers: int | None = None,
+        *,
+        with_locations: bool | None = None,
+        geometry: _geometry.Encoding | None = None,
+        geometry_point: _geometry.Point = "location",
+    ) -> pa.Table:
         """
         Reads every message (in parallel) into one table, in file order.
 
@@ -1298,6 +1311,15 @@ class _BaseReader(Generic[_F]):
         with_locations : bool, optional
             Use `GribMessage.get_data_with_locations` instead of `GribMessage.get_data`. Defaults to True if
             locations were set on the reader.
+        geometry : {"point", "wkb"}, optional
+            Append a ``geometry`` column of points and GeoParquet metadata, see `gribtoarrow.geometry.add_geometry`:
+            ``"point"`` is GeoArrow ``geoarrow.point`` (for lonboard, GeoPandas, DuckDB, polars), ``"wkb"`` is
+            ``geoarrow.wkb`` (GeoParquet 1.0, for files every GIS reads). Longitudes are wrapped into [-180, 180).
+        geometry_point : {"location", "grid"}, default "location"
+            With locations, the point of each row: ``"location"`` the location itself (``lat`` / ``lon``, e.g. the
+            station), ``"grid"`` the grid point its value came from (``nearestlatitude`` / ``nearestlongitude``,
+            null where none was within ``max_distance``). Without locations every row is a grid point and this has
+            no effect.
 
         Returns
         -------
@@ -1313,10 +1335,18 @@ class _BaseReader(Generic[_F]):
         The whole result is held in memory: a file with many large messages needs a lot of it.
         Use `map` to process the messages one at a time instead.
         """
+        if geometry is not None:
+            _geometry._check_encoding(geometry)
+        _geometry._check_point(geometry_point)
         use_locations = self._selects_points() if with_locations is None else with_locations
-        tables = list(self.map(lambda m: self._field_table(m, use_locations), max_workers=max_workers))
+        tables = list(
+            self.map(
+                lambda m: self._geometry_table(self._field_table(m, use_locations), geometry, geometry_point),
+                max_workers=max_workers,
+            )
+        )
         if not tables:
-            return self._empty_table()
+            return self._geometry_table(self._empty_table(), geometry, geometry_point)
         return pa.concat_tables(tables)
 
     def to_parquet(
@@ -1336,6 +1366,8 @@ class _BaseReader(Generic[_F]):
         row_group_size: int | None = None,
         max_rows_per_file: int | None = None,
         prefetch: int | None = None,
+        geometry: _geometry.Encoding | None = None,
+        geometry_point: _geometry.Point = "location",
     ) -> ParquetResult:
         """
         Writes every message to a Parquet dataset, decoding *and* writing in parallel.
@@ -1386,6 +1418,13 @@ class _BaseReader(Generic[_F]):
             exceed it by up to one message). Not used for ``partition_by`` or ``single_file``.
         prefetch : int, optional
             Passed to `map`: messages in flight at a time. Defaults to 2 * ``max_workers``.
+        geometry : {"point", "wkb"}, optional
+            Write GeoParquet: a ``geometry`` column of points (as in `to_table`) and the ``geo`` file metadata, so
+            QGIS / GDAL, DuckDB spatial, GeoPandas and BigQuery open the files as geometry. ``"wkb"`` gives
+            GeoParquet 1.0, which every reader supports; ``"point"`` gives GeoParquet 1.1's native encoding,
+            smaller and faster but newer. With ``layout="normalized"`` the geometry goes in the ``grid/`` table.
+        geometry_point : {"location", "grid"}, default "location"
+            As in `to_table`: with locations, the location itself or the grid point its value came from.
 
         Returns
         -------
@@ -1433,6 +1472,8 @@ class _BaseReader(Generic[_F]):
             row_group_size=row_group_size,
             max_rows_per_file=max_rows_per_file,
             prefetch=prefetch,
+            geometry=geometry,
+            geometry_point=geometry_point,
         )
 
 
