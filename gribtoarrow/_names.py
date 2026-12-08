@@ -1,0 +1,150 @@
+"""The names of the output columns: the ``"legacy"`` names (the default for now) and the ``"v1"`` convention.
+
+Internally every table is built with the legacy names (the C++ core produces them); `apply` renames the columns on the
+way out, which only touches the schema. Code which reads the tables of the readers must accept both sets, so the
+names live here.
+
+Legacy names, by path:
+
+=========================  =====================================  ===============================
+path                       coordinates                            value
+=========================  =====================================  ===============================
+``get_data`` (whole grid)  ``Latitudes``, ``Longitudes``          ``Values``
+locations                  ``nearestlatitude``, ``nearestlongitude`` (the grid point)  ``value``
+shapes                     ``latitude``, ``longitude``            ``value``
+=========================  =====================================  ===============================
+
+``"v1"``: ``latitude``, ``longitude`` and ``value`` always, meaning the grid point the value came from.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Generator
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Literal, cast, get_args
+
+if TYPE_CHECKING:
+    import pyarrow as pa
+
+__all__ = ["ColumnNames", "column_names", "get_column_names", "set_column_names"]
+
+ColumnNames = Literal["legacy", "v1"]
+_CHOICES: tuple[str, ...] = get_args(ColumnNames)
+
+# legacy names: the whole grid (get_data), the grid point of a location, the grid point inside a shape
+GRID_LATITUDE, GRID_LONGITUDE, GRID_VALUE = "Latitudes", "Longitudes", "Values"
+NEAREST_LATITUDE, NEAREST_LONGITUDE = "nearestlatitude", "nearestlongitude"
+LOCATION_VALUE = "value"
+# the names of v1 (and, in the shapes table, of legacy)
+LATITUDE, LONGITUDE, VALUE = "latitude", "longitude", "value"
+# the location the caller passed in (passed through unchanged)
+LOCATION_LATITUDE, LOCATION_LONGITUDE = "lat", "lon"
+
+#: legacy column -> v1 column
+_TO_V1 = {
+    GRID_LATITUDE: LATITUDE,
+    GRID_LONGITUDE: LONGITUDE,
+    GRID_VALUE: VALUE,
+    NEAREST_LATITUDE: LATITUDE,
+    NEAREST_LONGITUDE: LONGITUDE,
+}
+
+#: (latitude, longitude) of the grid point, in the order they are looked for (either naming)
+GRID_COORDINATES: tuple[tuple[str, str], ...] = (
+    (GRID_LATITUDE, GRID_LONGITUDE),
+    (LATITUDE, LONGITUDE),
+)
+#: the columns holding the (data) value, either naming
+VALUE_COLUMNS: tuple[str, ...] = (GRID_VALUE, VALUE)
+#: float64 columns of the output, either naming
+FLOAT_COLUMNS: tuple[str, ...] = (
+    GRID_LATITUDE,
+    GRID_LONGITUDE,
+    GRID_VALUE,
+    NEAREST_LATITUDE,
+    NEAREST_LONGITUDE,
+    "distance",
+    VALUE,
+    LATITUDE,
+    LONGITUDE,
+)
+
+_lock = threading.Lock()
+_current: ColumnNames = "legacy"
+
+
+def check(names: object) -> ColumnNames:
+    if names not in _CHOICES:
+        raise ValueError(f"names must be 'v1' or 'legacy', not {names!r}")
+    return cast(ColumnNames, names)
+
+
+def set_column_names(names: ColumnNames) -> None:
+    """
+    Sets the naming of the output columns of every reader, for the whole process (a ``names=`` argument of a call
+    takes precedence).
+
+    ``"legacy"`` (the default for now) keeps the historical names: ``Latitudes`` / ``Longitudes`` / ``Values`` for
+    whole grids, ``nearestlatitude`` / ``nearestlongitude`` / ``value`` for locations and ``latitude`` /
+    ``longitude`` / ``value`` for shapes. ``"v1"`` uses ``latitude`` / ``longitude`` / ``value`` everywhere, always the
+    grid point the value came from; the ``lat`` / ``lon`` (and other) columns of the locations you pass in are
+    untouched. The default will change to ``"v1"`` in a future release: set it explicitly to keep a naming.
+    """
+    global _current
+    names = check(names)
+    with _lock:
+        _current = names
+
+
+def get_column_names() -> ColumnNames:
+    """The naming set by `set_column_names` (``"legacy"`` until it is called)."""
+    return _current
+
+
+@contextmanager
+def column_names(names: ColumnNames) -> Generator[None]:
+    """Sets the naming of the output columns for a ``with`` block (see `set_column_names`), then restores the
+    previous one. The setting is process wide, not per thread."""
+    previous = get_column_names()
+    set_column_names(names)
+    try:
+        yield
+    finally:
+        set_column_names(previous)
+
+
+def resolve(names: ColumnNames | None) -> ColumnNames:
+    """The naming of a call: its ``names=`` argument, else the module setting."""
+    return _current if names is None else check(names)
+
+
+def apply(table: pa.Table, names: ColumnNames) -> pa.Table:
+    """``table`` (built with the legacy names) with the columns named as ``names``.
+
+    Raises
+    ------
+    ValueError
+        With ``"v1"``, a column which is not an output column (e.g. a pass through column of the locations) already
+        has the name of an output column.
+    """
+    if names == "legacy":
+        return table
+    old = table.column_names
+    new = [_TO_V1.get(c, c) for c in old]
+    if new == old:
+        return table
+    for target in {t for c, t in zip(old, new) if c != t}:
+        clashing = [c for c, t in zip(old, new) if t == target]
+        if len(clashing) > 1:
+            own = [c for c in clashing if c in _TO_V1]
+            other = [c for c in clashing if c not in _TO_V1]
+            raise ValueError(
+                f"names='v1' renames {own[0]!r} to {target!r}, but the table already has a column {target!r}: "
+                f"rename that column (e.g. in the locations / shapes properties) or use names='legacy'"
+                if other
+                else f"names='v1' gives several columns the name {target!r}: {clashing}"
+            )
+    renamed = table.rename_columns(new)
+    # rename_columns drops the schema metadata (e.g. GeoParquet's "geo")
+    return renamed.replace_schema_metadata(table.schema.metadata) if table.schema.metadata else renamed

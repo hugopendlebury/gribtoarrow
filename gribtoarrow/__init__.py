@@ -19,6 +19,7 @@ from ._core import (
     NoSuchLocationsFileException,
     UnableToCreateArrowTableReaderException,
 )
+from ._names import column_names, get_column_names, set_column_names
 from ._open import open
 from ._parquet import ParquetResult
 from ._reader import GribMessage, GribReader
@@ -46,10 +47,13 @@ __all__ = [
     "UnableToCreateArrowTableReaderException",
     "ZarrField",
     "ZarrReader",
+    "column_names",
+    "get_column_names",
     "geometry",
     "index",
     "open",
     "read_index",
+    "set_column_names",
     "shapes",
     "timezones",
     "wind",

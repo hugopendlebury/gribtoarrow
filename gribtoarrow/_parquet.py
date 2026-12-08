@@ -22,13 +22,14 @@ from urllib.parse import quote
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from . import _names
 from . import geometry as _geometry
 
 if TYPE_CHECKING:
     from ._reader import _BaseReader
 
-_FLOAT_COLUMNS = ("Latitudes", "Longitudes", "Values", "nearestlatitude", "nearestlongitude", "distance", "value")
-_VALUE_COLUMNS = ("Values", "value")
+_FLOAT_COLUMNS = _names.FLOAT_COLUMNS
+_VALUE_COLUMNS = _names.VALUE_COLUMNS
 _MAX_REMEMBERED_GRIDS = 16
 
 
@@ -202,9 +203,15 @@ class _DatasetWriter:
 class _Grids:
     """Assigns a stable id to every distinct grid and writes each grid's coordinates once (normalized layout)."""
 
-    def __init__(self, writer: _DatasetWriter, geometry: _geometry.Encoding | None = None) -> None:
+    def __init__(
+        self,
+        writer: _DatasetWriter,
+        geometry: _geometry.Encoding | None = None,
+        names: _names.ColumnNames = "legacy",
+    ) -> None:
         self._writer = writer
         self._geometry = geometry
+        self._names = names
         self._lock = threading.Lock()
         self._by_buffer: dict[tuple[int, int, int], tuple[int, pa.Array, pa.Array]] = {}
         self._written: set[int] = set()
@@ -235,8 +242,8 @@ class _Grids:
 
     def grid_id(self, table: pa.Table) -> int:
         """The id of the grid of ``table`` (its Latitudes / Longitudes); writes the grid the first time it is seen."""
-        lat = self._flat(table.column("Latitudes"))
-        lon = self._flat(table.column("Longitudes"))
+        lat = self._flat(table.column(_names.GRID_LATITUDE))
+        lon = self._flat(table.column(_names.GRID_LONGITUDE))
         n = len(lat)
         # the geometry of a grid is computed once per reader and shared by its messages, so the buffer address
         # identifies it for free; a content hash (computed once per distinct buffer) gives the stable id
@@ -257,12 +264,13 @@ class _Grids:
                 {
                     "grid_id": pa.repeat(pa.scalar(gid, pa.int64()), n),
                     "point": self.points(n),
-                    "Latitudes": lat,
-                    "Longitudes": lon,
+                    _names.GRID_LATITUDE: lat,
+                    _names.GRID_LONGITUDE: lon,
                 }
             )
             if self._geometry is not None:
                 grid = _geometry.add_geometry(grid, self._geometry)
+            grid = _names.apply(grid, self._names)
             directory = os.path.join(self._writer.staging, "grid")
             os.makedirs(directory, exist_ok=True)
             pq.write_table(
@@ -313,6 +321,7 @@ def to_parquet(
     prefetch: int | None,
     geometry: _geometry.Encoding | None = None,
     geometry_point: _geometry.Point = "location",
+    names: _names.ColumnNames = "legacy",
 ) -> ParquetResult:
 
     if layout not in ("long", "normalized"):
@@ -348,7 +357,7 @@ def to_parquet(
         compression, compression_level, byte_stream_split, float32, row_group_size, max_rows_per_file, geometry
     )
     writer = _DatasetWriter(staging, options, single_file, keys)
-    grids = _Grids(writer, geometry) if layout == "normalized" else None
+    grids = _Grids(writer, geometry, names) if layout == "normalized" else None
     # in the normalized layout the points belong to the grid table, not to every message's values
     row_geometry = None if grids is not None else geometry
     subdir = "values" if layout == "normalized" else ""
@@ -359,15 +368,16 @@ def to_parquet(
             table = _geometry._for_reader(table, row_geometry, geometry_point)
         partition = _partition_dir(reader, message, keys) if keys else None
         if single_file:
-            return table  # written by the consumer in file order
+            return _names.apply(table, names)  # written by the consumer in file order
         if grids is not None:
             gid = grids.grid_id(table)
             n = table.num_rows
-            i = table.schema.get_field_index("Latitudes")
+            i = table.schema.get_field_index(_names.GRID_LATITUDE)
             table = table.remove_column(i).remove_column(i)  # Latitudes, Longitudes (adjacent)
-            i = table.schema.get_field_index("Values")
+            i = table.schema.get_field_index(_names.GRID_VALUE)
             table = table.add_column(i, "grid_id", pa.repeat(pa.scalar(gid, pa.int64()), n))
             table = table.add_column(i + 1, "point", grids.points(n))
+        table = _names.apply(table, names)
         writer.write(table, subdir, partition, reader._field_id(message))
         writer.count(table.num_rows)
         return None
@@ -384,7 +394,7 @@ def to_parquet(
             empty = reader._empty_table()
             if row_geometry is not None:
                 empty = _geometry._for_reader(empty, row_geometry, geometry_point)
-            writer.write_single(empty)
+            writer.write_single(_names.apply(empty, names))
             writer.close()
         if not single_file and not os.path.isdir(staging):
             os.makedirs(staging)

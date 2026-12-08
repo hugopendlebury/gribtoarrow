@@ -30,7 +30,7 @@ The library covers the weather-specific work: decoding, picking points and regio
 
 | Capability | API | What you get |
 | --- | --- | --- |
-| Decode whole fields | `get_data()`, `to_table()`, `map()` | `Latitudes`, `Longitudes`, `Values` per message, plus metadata columns; parallel on threads without a global lock |
+| Decode whole fields | `get_data()`, `to_table()`, `map()` | `Latitudes`, `Longitudes`, `Values` per message (`latitude`, `longitude`, `value` with `names="v1"`), plus metadata columns; parallel on threads without a global lock |
 | Values at stations | `with_locations(...)`, `ZarrReader.extract_points` | Nearest grid point, `nearest="valid"` (skips masked cells), `neighbours=k`, `interpolate="idw"`, `max_distance`, distance in km |
 | Local time | `with_locations(local_time=True)`, `gribtoarrow.timezones` | `timezone` (IANA name) and `local_datetime` columns |
 | Regions and polygons | `with_shapes(...)`, `extract_shapes` | Grid points inside GeoJSON, shapefile, WKT/WKB or GeoPandas polygons; `cells=` centre, touched or fraction (exact area share) |
@@ -192,7 +192,7 @@ The interoperability story is strong for tables and points. Raster and geometry 
 | --- | --- | --- | --- |
 | No geometry column in the output | Users build points themselves before GeoPandas, lonboard or QGIS can use them | Emit a GeoArrow `point` column (`geometry="geoarrow"`), and write GeoParquet metadata in `to_parquet` | [#12](https://github.com/hugopendlebury/gribtoarrow/issues/12) |
 | No 2-D raster output | Contours, `pcolormesh`, GeoTIFF and map tiles need a manual pivot | A `to_numpy_grid()` or `to_xarray()` for regular grids, and a COG writer | [#13](https://github.com/hugopendlebury/gribtoarrow/issues/13) |
-| Column names differ by path | `get_data()` gives `Latitudes`/`Values`; shapes and locations give `latitude`/`value` | One documented naming convention, or an alias option | [#14](https://github.com/hugopendlebury/gribtoarrow/issues/14) |
+| Column names differ by path | Resolved, opt-in: `names="v1"` (per call) or `gribtoarrow.set_column_names("v1")` gives `latitude`, `longitude`, `value` on every path (the grid point). The legacy names stay the default and will change in a future release | Switch the default to `"v1"` | [#14](https://github.com/hugopendlebury/gribtoarrow/issues/14) |
 | No grid cell polygons | Choropleths of the grid itself (not regions) need cell outlines | Expose the cell bounds already computed for `cells="touched"` as polygons | [#15](https://github.com/hugopendlebury/gribtoarrow/issues/15) |
 | Wind as u/v components | Resolved: `gribtoarrow.wind` pairs u/v fields and adds `wind_speed` and `wind_direction` (grid-relative winds raise an error) | Rotating grid-relative winds to east / north | [#16](https://github.com/hugopendlebury/gribtoarrow/issues/16) |
 | Read only | No GRIB, Zarr or NetCDF output | Out of scope by design; use xarray for writing | |

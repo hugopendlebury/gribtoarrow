@@ -36,8 +36,10 @@ import pyarrow as pa
 import pyarrow.compute as _pc
 
 from . import _core, _zarr_locations
+from . import _names as colnames
 from . import geometry as _geometry
 from ._core import ArrowGenericException
+from ._names import ColumnNames
 from ._reader import (
     _EPOCH,
     _ID_FIELDS,
@@ -822,9 +824,15 @@ class ZarrField:
         """The attributes of the array (as stored)."""
         return dict(self._var.array.attrs)
 
-    def get_data(self) -> pa.Table:
+    def get_data(self, *, names: ColumnNames | None = None) -> pa.Table:
         """
         The data of the field.
+
+        Parameters
+        ----------
+        names : {"legacy", "v1"}, optional
+            The column names, see `gribtoarrow.set_column_names`; defaults to that setting. ``"v1"`` gives
+            ``latitude``, ``longitude`` and ``value``.
 
         Returns
         -------
@@ -833,7 +841,10 @@ class ZarrField:
             per grid point in the C order of the spatial dimensions of the variable. Missing values are null.
         """
         grid = self._var.grid
-        return pa.table({"Latitudes": grid.lat, "Longitudes": grid.lon, "Values": self._values()})
+        table = pa.table(
+            {colnames.GRID_LATITUDE: grid.lat, colnames.GRID_LONGITUDE: grid.lon, colnames.GRID_VALUE: self._values()}
+        )
+        return colnames.apply(table, colnames.resolve(names))
 
     def _values(self) -> pa.Array:
         """The decoded values of the whole grid (float64, nulls for missing), flat in the order of the grid."""
@@ -876,10 +887,11 @@ class ZarrField:
         return self._var.array.finish(raw)
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
-        """Arrow PyCapsule protocol: the same data as `get_data`."""
+        """Arrow PyCapsule protocol: the same data as `get_data`, with the column names of
+        `gribtoarrow.set_column_names` (there is no per-call ``names=`` on a protocol method)."""
         return self.get_data().__arrow_c_stream__(requested_schema)
 
-    def get_data_with_locations(self) -> pa.Table:
+    def get_data_with_locations(self, *, names: ColumnNames | None = None) -> pa.Table:
         """
         The values at the locations given to `ZarrReader.with_locations` which are inside the grid.
 
@@ -891,8 +903,13 @@ class ZarrField:
             ``modelNo`` (uint8, null), ``forecast_date`` (the reference time, else the valid time), ``datetime`` (the
             valid time), ``distance`` (km to the nearest grid point), ``nearestlatitude``, ``nearestlongitude``
             and ``value`` (null where missing). One row per location inside the grid, in the order of the locations,
-            including locations that share a grid point.
+            including locations that share a grid point. With ``names="v1"`` ``nearestlatitude`` /
+            ``nearestlongitude`` are called ``latitude`` / ``longitude``; a pass through column with one of those names
+            raises ``ValueError``.
         """
+        return colnames.apply(self._data_with_locations(), colnames.resolve(names))
+
+    def _data_with_locations(self) -> pa.Table:
         reader = self._reader
         located = reader._located(self._var)
         if located.candidates is not None:
@@ -933,7 +950,7 @@ class ZarrField:
             [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns], names=names
         )
 
-    def get_data_in_shapes(self) -> pa.Table:
+    def get_data_in_shapes(self, *, names: ColumnNames | None = None) -> pa.Table:
         """
         The values at the grid points inside the shapes given to `ZarrReader.with_shapes`.
 
@@ -944,8 +961,12 @@ class ZarrField:
             ``cells="fraction"``), the requested properties, ``parameterId`` (null: Zarr has none), ``modelNo`` (null),
             ``forecast_date``, ``datetime``, ``latitude``, ``longitude`` (the grid point) and ``value`` (null where
             missing). One row per (shape, grid point), by shape and then C order of the spatial dimensions. Only the
-            chunks, blocks or inner chunks holding those points are read.
+            chunks, blocks or inner chunks holding those points are read. These names are also those of
+            ``names="v1"`` (the argument is accepted for consistency).
         """
+        return colnames.apply(self._data_in_shapes(), colnames.resolve(names))
+
+    def _data_in_shapes(self) -> pa.Table:
         if self._reader._shapes is None:
             raise ArrowGenericException("No shapes have been set on the reader: use with_shapes")
         located = self._reader._located(self._var)
@@ -1612,11 +1633,11 @@ class ZarrReader(_BaseReader[ZarrField]):
 
     def _field_table(self, field: ZarrField, with_locations: bool) -> pa.Table:
         if not with_locations:
-            data = field.get_data()
+            data = field.get_data(names="legacy")
         elif self._shapes is not None:
-            data = field.get_data_in_shapes()
+            data = field.get_data_in_shapes(names="legacy")
         else:
-            data = field.get_data_with_locations()
+            data = field.get_data_with_locations(names="legacy")
         n = data.num_rows
         level = field.level
         valid = field.valid_time
@@ -1644,7 +1665,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         schema = dict(_ID_FIELDS)
         schema["level"] = self._level_type()
         columns = {name: pa.array([], t) for name, t in schema.items()}
-        for name in ("Latitudes", "Longitudes", "Values"):
+        for name in (colnames.GRID_LATITUDE, colnames.GRID_LONGITUDE, colnames.GRID_VALUE):
             columns[name] = pa.array([], pa.float64())
         return pa.table(columns)
 
@@ -1729,6 +1750,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         local_time: bool = False,
         geometry: Literal["point", "wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
+        names: ColumnNames | None = None,
         **selection: Any,
     ) -> pa.Table:
         """
@@ -1751,6 +1773,8 @@ class ZarrReader(_BaseReader[ZarrField]):
             As in `to_table`: append a ``geometry`` column and GeoParquet metadata.
         geometry_point : {"location", "grid"}, default "location"
             As in `to_table`: the point of the geometry is the location itself, or the grid point its value came from.
+        names : {"legacy", "v1"}, optional
+            As in `to_table`: the column names, defaulting to `gribtoarrow.set_column_names`.
         **selection
             Conditions on the fields, as in `where` (``variable``, ``level``, ``valid_time=slice(...)`` ...).
         """
@@ -1764,7 +1788,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             interpolate=interpolate,
             local_time=local_time,
         ).where(**selection)
-        return clone._extract(geometry, geometry_point)
+        return clone._extract(geometry, geometry_point, colnames.resolve(names))
 
     def extract_shapes(
         self,
@@ -1775,6 +1799,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         if_empty: Literal["nearest", "skip"] = "nearest",
         cells: Literal["centre", "touched", "fraction"] = "centre",
         geometry: Literal["point", "wkb"] | None = None,
+        names: ColumnNames | None = None,
         **selection: Any,
     ) -> pa.Table:
         """
@@ -1790,6 +1815,8 @@ class ZarrReader(_BaseReader[ZarrField]):
             As in `with_shapes`.
         geometry : {"point", "wkb"}, optional
             As in `to_table`: append a ``geometry`` column (the grid point) and GeoParquet metadata.
+        names : {"legacy", "v1"}, optional
+            As in `to_table`: the column names, defaulting to `gribtoarrow.set_column_names`.
         variables : str or sequence of str, optional
             Only these variables (as for the constructor); default all the variables of the reader.
         **selection
@@ -1799,7 +1826,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         clone._locations = None
         clone._location_lat = clone._location_lon = None
         clone.with_shapes(shapes, label=label, properties=properties, if_empty=if_empty, cells=cells).where(**selection)
-        return clone._extract(geometry)
+        return clone._extract(geometry, names=colnames.resolve(names))
 
     def _clone(self, variables: str | Sequence[str] | None) -> ZarrReader:
         """A copy of the reader with its own selection state (and only ``variables``), for `extract_points` /
@@ -1820,7 +1847,10 @@ class ZarrReader(_BaseReader[ZarrField]):
         return clone
 
     def _extract(
-        self, geometry: Literal["point", "wkb"] | None = None, geometry_point: Literal["location", "grid"] = "location"
+        self,
+        geometry: Literal["point", "wkb"] | None = None,
+        geometry_point: Literal["location", "grid"] = "location",
+        names: ColumnNames = "legacy",
     ) -> pa.Table:
         """The table of the selection (locations or shapes) of every field of this (cloned) reader, the points of all
         the fields read in one planned batch."""
@@ -1841,8 +1871,8 @@ class ZarrReader(_BaseReader[ZarrField]):
             field._prefetched = field._var.array.finish(raw)
         tables = [clone._geometry_table(clone._field_table(field, True), geometry, geometry_point) for field in fields]
         if not tables:
-            return clone._geometry_table(clone._empty_table(), geometry, geometry_point)
-        return pa.concat_tables(tables)
+            return colnames.apply(clone._geometry_table(clone._empty_table(), geometry, geometry_point), names)
+        return colnames.apply(pa.concat_tables(tables), names)
 
     def location_cache_info(self) -> dict[str, int]:
         """The lookups of `with_locations` and `with_shapes`: ``grids`` held and ``builds`` done (one per grid)."""
