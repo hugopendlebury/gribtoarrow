@@ -128,7 +128,7 @@ class FieldReader(Protocol[_F_co]):
         max_workers: int | None = None,
         *,
         with_locations: bool | None = None,
-        geometry: Literal["point", "wkb"] | None = None,
+        geometry: Literal["point", "wkb", "polygon", "polygon_wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
         names: ColumnNames | None = None,
     ) -> pa.Table: ...
@@ -150,7 +150,7 @@ class FieldReader(Protocol[_F_co]):
         row_group_size: int | None = None,
         max_rows_per_file: int | None = None,
         prefetch: int | None = None,
-        geometry: Literal["point", "wkb"] | None = None,
+        geometry: Literal["point", "wkb", "polygon", "polygon_wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
         names: ColumnNames | None = None,
     ) -> ParquetResult: ...

@@ -16,7 +16,7 @@ import threading
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import quote
 
 import pyarrow as pa
@@ -206,10 +206,12 @@ class _Grids:
     def __init__(
         self,
         writer: _DatasetWriter,
+        reader: Any,
         geometry: _geometry.Encoding | None = None,
         names: _names.ColumnNames = "legacy",
     ) -> None:
         self._writer = writer
+        self._reader = reader
         self._geometry = geometry
         self._names = names
         self._lock = threading.Lock()
@@ -240,7 +242,7 @@ class _Grids:
                 self._points[n] = points
             return points
 
-    def grid_id(self, table: pa.Table) -> int:
+    def grid_id(self, table: pa.Table, message: Any = None) -> int:
         """The id of the grid of ``table`` (its Latitudes / Longitudes); writes the grid the first time it is seen."""
         lat = self._flat(table.column(_names.GRID_LATITUDE))
         lon = self._flat(table.column(_names.GRID_LONGITUDE))
@@ -269,7 +271,12 @@ class _Grids:
                 }
             )
             if self._geometry is not None:
-                grid = _geometry.add_geometry(grid, self._geometry)
+                if _geometry._is_polygon(self._geometry):
+                    grid = self._reader._geometry_table(
+                        grid, self._geometry, "location", message
+                    )
+                else:
+                    grid = _geometry.add_geometry(grid, cast(Any, self._geometry))
             grid = _names.apply(grid, self._names)
             directory = os.path.join(self._writer.staging, "grid")
             os.makedirs(directory, exist_ok=True)
@@ -340,7 +347,9 @@ def to_parquet(
     if row_group_size is not None and row_group_size < 1:
         raise ValueError("row_group_size must be at least 1")
     if geometry is not None:
-        _geometry._check_encoding(geometry)
+        _geometry._check_encoding(
+            geometry, polygons=getattr(reader, "_cell_polygons", False)
+        )
     _geometry._check_point(geometry_point)
     use_locations = reader._selects_points() if with_locations is None else with_locations
     if layout == "normalized" and use_locations:
@@ -357,7 +366,7 @@ def to_parquet(
         compression, compression_level, byte_stream_split, float32, row_group_size, max_rows_per_file, geometry
     )
     writer = _DatasetWriter(staging, options, single_file, keys)
-    grids = _Grids(writer, geometry, names) if layout == "normalized" else None
+    grids = _Grids(writer, reader, geometry, names) if layout == "normalized" else None
     # in the normalized layout the points belong to the grid table, not to every message's values
     row_geometry = None if grids is not None else geometry
     subdir = "values" if layout == "normalized" else ""
@@ -365,12 +374,12 @@ def to_parquet(
     def work(message: Any) -> pa.Table | None:
         table = reader._field_table(message, use_locations)
         if row_geometry is not None:
-            table = _geometry._for_reader(table, row_geometry, geometry_point)
+            table = reader._geometry_table(table, row_geometry, geometry_point, message)
         partition = _partition_dir(reader, message, keys) if keys else None
         if single_file:
             return _names.apply(table, names)  # written by the consumer in file order
         if grids is not None:
-            gid = grids.grid_id(table)
+            gid = grids.grid_id(table, message)
             n = table.num_rows
             i = table.schema.get_field_index(_names.GRID_LATITUDE)
             table = table.remove_column(i).remove_column(i)  # Latitudes, Longitudes (adjacent)

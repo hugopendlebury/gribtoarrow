@@ -13,7 +13,16 @@ import os
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from typing import TYPE_CHECKING, Any, Generic, Literal, NamedTuple, TypeVar, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Generic,
+    Literal,
+    NamedTuple,
+    TypeVar,
+    Union,
+    cast,
+)
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -210,6 +219,57 @@ def _message_table(message: GribMessage, with_locations: bool) -> pa.Table:
     for position, (name, column) in enumerate(identity.items()):
         table = table.add_column(position, name, column)
     return table
+
+
+def _cell_shape(message: GribMessage, n: int) -> tuple[int, int]:
+    """(Nj, Ni) of the 2-D layout of a message's ``n`` points, as the cells of ``with_shapes(cells="touched")`` need it."""
+    grid_type = message.get_string_parameter_or_default("gridType", "")
+    for rows, columns in (("Nj", "Ni"), ("Ny", "Nx")):
+        nj = message.get_numeric_parameter_or_default(rows, -1)
+        ni = message.get_numeric_parameter_or_default(columns, -1)
+        if nj >= 1 and ni >= 1:
+            break
+    if nj < 2 or ni < 2 or nj * ni != n or "reduced" in grid_type:
+        raise ValueError(
+            f"geometry='polygon' needs a grid with a 2-D layout (cells='touched' has the same restriction), "
+            f"not gridType {grid_type!r} with {n} points"
+        )
+    return nj, ni
+
+
+def _cell_table(
+    reader: Any, table: pa.Table, encoding: _geometry.Encoding, message: GribMessage
+) -> pa.Table:
+    """``table`` (the whole grid of ``message``) with the polygons of its cells. The polygons of a grid are built once
+    per reader and shared by its messages."""
+    if "Latitudes" not in table.column_names:
+        raise ValueError(
+            "geometry='polygon' / 'polygon_wkb' is the cells of whole grids: it can not be combined with "
+            "with_locations or with_shapes (use geometry='point' or 'wkb' for their rows)"
+        )
+    polygon = encoding  # "polygon" or "polygon_wkb"
+    grid = message.grid_id
+    cache = reader._cells
+    key = (grid, polygon, table.num_rows)
+    cells = cache.get(key) if grid else None
+    if cells is None:
+        cells = _geometry.cell_polygons(
+            table.column("Latitudes"),
+            table.column("Longitudes"),
+            _cell_shape(message, table.num_rows),
+            cast(Any, polygon),
+        )
+        if grid:
+            while len(cache) >= 2:  # a few grids at most: the arrays are large
+                cache.pop(next(iter(cache)), None)
+            cache[key] = cells
+    field = _geometry.geometry_field(
+        encoding, large=pa.types.is_large_binary(cells.type)
+    )
+    result = table.append_column(field, pa.chunked_array([cells], type=field.type))
+    metadata = dict(result.schema.metadata or {})
+    metadata[b"geo"] = _geometry._geoparquet(encoding, field.name)
+    return result.replace_schema_metadata(metadata)
 
 
 def _comparable(value: Any) -> Any:
@@ -930,7 +990,11 @@ class _BaseReader(Generic[_F]):
     #: predicates added by `where`, all of which must hold for a field to be yielded
     _predicates: list[Callable[[_F], bool]]
 
+    #: whether ``geometry="polygon"`` (the cells of a whole grid) is available: GRIB messages know their grid layout
+    _cell_polygons: bool = False
+
     def _init_state(self) -> None:
+        self._cells: dict[tuple[str, str, int], pa.Array] = {}
         self._locations = None
         self._shapes = None
         self._location_options = _location_options("cell", None, 1, None)
@@ -1308,9 +1372,17 @@ class _BaseReader(Generic[_F]):
             executor.shutdown(wait=True, cancel_futures=True)
 
     def _geometry_table(
-        self, table: pa.Table, geometry: _geometry.Encoding | None, point: _geometry.Point = "location"
+        self,
+        table: pa.Table,
+        geometry: _geometry.Encoding | None,
+        point: _geometry.Point = "location",
+        message: Any = None,
     ) -> pa.Table:
-        return table if geometry is None else _geometry._for_reader(table, geometry, point)
+        if geometry is None:
+            return table
+        if message is not None and _geometry._is_polygon(geometry):
+            return _cell_table(self, table, geometry, message)
+        return _geometry._for_reader(table, geometry, point)
 
     def to_table(
         self,
@@ -1331,10 +1403,15 @@ class _BaseReader(Generic[_F]):
         with_locations : bool, optional
             Use `GribMessage.get_data_with_locations` instead of `GribMessage.get_data`. Defaults to True if
             locations were set on the reader.
-        geometry : {"point", "wkb"}, optional
-            Append a ``geometry`` column of points and GeoParquet metadata, see `gribtoarrow.geometry.add_geometry`:
-            ``"point"`` is GeoArrow ``geoarrow.point`` (for lonboard, GeoPandas, DuckDB, polars), ``"wkb"`` is
-            ``geoarrow.wkb`` (GeoParquet 1.0, for files every GIS reads). Longitudes are wrapped into [-180, 180).
+        geometry : {"point", "wkb", "polygon", "polygon_wkb"}, optional
+            Append a ``geometry`` column and GeoParquet metadata, see `gribtoarrow.geometry`: ``"point"`` is GeoArrow
+            ``geoarrow.point`` (for lonboard, GeoPandas, DuckDB, polars), ``"wkb"`` is ``geoarrow.wkb`` (GeoParquet 1.0,
+            for files every GIS reads). Longitudes are wrapped into [-180, 180). ``"polygon"`` and ``"polygon_wkb"`` are
+            the same two encodings for the grid *cell* of every row (the bounds of ``cells="touched"``: midpoints
+            between neighbouring points, latitudes clamped to +-90; skewed quadrilaterals on projected grids) instead of
+            its point. They need whole grids with a 2-D layout (not reduced / unstructured grids, and not combined with
+            ``with_locations`` / ``with_shapes``), else ValueError. A cell on the antimeridian reaches past +-180
+            instead of being split.
         geometry_point : {"location", "grid"}, default "location"
             With locations, the point of each row: ``"location"`` the location itself (``lat`` / ``lon``, e.g. the
             station), ``"grid"`` the grid point its value came from (``nearestlatitude`` / ``nearestlongitude``,
@@ -1360,13 +1437,13 @@ class _BaseReader(Generic[_F]):
         Use `map` to process the messages one at a time instead.
         """
         if geometry is not None:
-            _geometry._check_encoding(geometry)
+            _geometry._check_encoding(geometry, polygons=self._cell_polygons)
         _geometry._check_point(geometry_point)
         names = _names.resolve(names)
         use_locations = self._selects_points() if with_locations is None else with_locations
         tables = list(
             self.map(
-                lambda m: self._geometry_table(self._field_table(m, use_locations), geometry, geometry_point),
+                lambda m: self._geometry_table(self._field_table(m, use_locations), geometry, geometry_point, m),
                 max_workers=max_workers,
             )
         )
@@ -1444,8 +1521,9 @@ class _BaseReader(Generic[_F]):
             exceed it by up to one message). Not used for ``partition_by`` or ``single_file``.
         prefetch : int, optional
             Passed to `map`: messages in flight at a time. Defaults to 2 * ``max_workers``.
-        geometry : {"point", "wkb"}, optional
-            Write GeoParquet: a ``geometry`` column of points (as in `to_table`) and the ``geo`` file metadata, so
+        geometry : {"point", "wkb", "polygon", "polygon_wkb"}, optional
+            Write GeoParquet: a ``geometry`` column of points or, with ``"polygon"`` / ``"polygon_wkb"``, of grid cells
+            (as in `to_table`) and the ``geo`` file metadata, so
             QGIS / GDAL, DuckDB spatial, GeoPandas and BigQuery open the files as geometry. ``"wkb"`` gives
             GeoParquet 1.0, which every reader supports; ``"point"`` gives GeoParquet 1.1's native encoding,
             smaller and faster but newer. With ``layout="normalized"`` the geometry goes in the ``grid/`` table.
@@ -1525,6 +1603,8 @@ class GribReader(_BaseReader[GribMessage]):
 
     The old camelCase names (``withLocations`` ...) are kept as aliases of the snake_case methods.
     """
+
+    _cell_polygons = True
 
     def __init__(self, filepath: str | os.PathLike[str]) -> None:
         """
