@@ -23,6 +23,7 @@ from ._open import open
 from ._parquet import ParquetResult
 from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
+from ._wind import wind, wind_fields, wind_from_components
 from ._zarr import ZarrField, ZarrReader
 from .index import read_index
 
@@ -51,4 +52,7 @@ __all__ = [
     "read_index",
     "shapes",
     "timezones",
+    "wind",
+    "wind_fields",
+    "wind_from_components",
 ]

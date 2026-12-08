@@ -194,7 +194,7 @@ The interoperability story is strong for tables and points. Raster and geometry 
 | No 2-D raster output | Contours, `pcolormesh`, GeoTIFF and map tiles need a manual pivot | A `to_numpy_grid()` or `to_xarray()` for regular grids, and a COG writer | [#13](https://github.com/hugopendlebury/gribtoarrow/issues/13) |
 | Column names differ by path | `get_data()` gives `Latitudes`/`Values`; shapes and locations give `latitude`/`value` | One documented naming convention, or an alias option | [#14](https://github.com/hugopendlebury/gribtoarrow/issues/14) |
 | No grid cell polygons | Choropleths of the grid itself (not regions) need cell outlines | Expose the cell bounds already computed for `cells="touched"` as polygons | [#15](https://github.com/hugopendlebury/gribtoarrow/issues/15) |
-| Wind as u/v components | Wind barbs and arrows need speed and direction | A helper that pairs u/v messages and adds speed and direction | [#16](https://github.com/hugopendlebury/gribtoarrow/issues/16) |
+| Wind as u/v components | Resolved: `gribtoarrow.wind` pairs u/v fields and adds `wind_speed` and `wind_direction` (grid-relative winds raise an error) | Rotating grid-relative winds to east / north | [#16](https://github.com/hugopendlebury/gribtoarrow/issues/16) |
 | Read only | No GRIB, Zarr or NetCDF output | Out of scope by design; use xarray for writing | |
 
 The first two would remove most of the glue in the maps and charts sections. They would make the library work directly with lonboard, kepler.gl, QGIS and tile servers.
