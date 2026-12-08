@@ -12,6 +12,7 @@
 class GribReader;
 class GridArea;
 struct GribLocationData;
+struct GribCandidateTable;
 class ArrowData;
 
 // How getLocationValues reads the values at the nearest points (selectable so tests can compare the paths)
@@ -111,11 +112,29 @@ class GribMessage
         // A simple packed copy of the message (cheap to search), or nullptr to use the message itself
         std::unique_ptr<codes_handle, CodesHandleDeleter> makeNearestSearchHandle();
         std::vector<int> iteratorToValuesPermutation();
+        // The coordinates of every grid point in the order of the eccodes iterator and the earth radius (km);
+        // `perm` maps the iterator order to the position in the "values" array (empty: the same). False if the
+        // grid can't be read.
+        bool readGridPoints(std::vector<double>& gridLats, std::vector<double>& gridLons, std::vector<int>& perm,
+                            double& radiusKm);
+        std::shared_ptr<const GribCandidateTable> getCandidates(GribLocationData& data);
+        std::pair<long, std::shared_ptr<ArrowData>> getCandidateValues(const GridArea& gridArea,
+                                                                       GribLocationData& data);
         bool findNearestWithKdTree(const std::vector<double>& inlats, const std::vector<double>& inlons,
                                    std::vector<double>& outlats, std::vector<double>& outlons,
                                    std::vector<double>& distances, std::vector<int>& indexes);
-        std::unique_ptr<GribLocationData> buildBoundingBoxLocationData(const GridArea& gridArea);
-        std::unique_ptr<GribLocationData> buildNonBoundingBoxLocationData(const GridArea& gridArea);
+        // The nearest points of the locations (lats[i], lons[i]); `filtering` drops the ones outside the grid
+        // (otherwise they raise)
+        std::unique_ptr<GribLocationData> buildBoundingBoxLocationData(const GridArea& gridArea,
+                                                                       const std::vector<double>& allLats,
+                                                                       const std::vector<double>& allLons,
+                                                                       bool filtering);
+        std::unique_ptr<GribLocationData> buildNonBoundingBoxLocationData(const GridArea& gridArea,
+                                                                          const std::vector<double>& allLats,
+                                                                          const std::vector<double>& allLons,
+                                                                          bool filtering);
+        std::shared_ptr<GribLocationData> getShapeData(const GridArea& gridArea);
+        std::unique_ptr<GribLocationData> buildShapeData(const GridArea& gridArea);
         std::string getGridIdentity();
         double getDomainToleranceKm();
         GribReader* _reader;

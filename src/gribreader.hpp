@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <atomic>
 #include <cstdio>
 #include <functional>
@@ -12,6 +14,7 @@
 #include <vector>
 #include "gridarea.hpp"
 #include "griblocationdata.hpp"
+#include "shapeselect.hpp"
 
 class GribMessage;
 
@@ -51,6 +54,27 @@ public:
 
     // Replaces the locations. Any cached nearest point lookups are discarded.
     void setLocations(std::vector<double> lats, std::vector<double> lons);
+    // What each location gets from a field (see candidates.hpp). The default is the nearest grid point, exactly
+    // as without options. `valid`: the nearest point with a value. `maxDistanceKm`: candidates farther than this are
+    // not used. `neighbours`: how many points per location. `idw`: one inverse distance weighted value per location.
+    struct LocationOptions
+    {
+        bool valid = false;
+        double maxDistanceKm = std::numeric_limits<double>::infinity();
+        size_t neighbours = 1;
+        bool idw = false;
+        bool isDefault() const {
+            return !valid && std::isinf(maxDistanceKm) && neighbours == 1 && !idw;
+        }
+    };
+    // Discards the cached lookups
+    void setLocationOptions(const LocationOptions& options);
+    const LocationOptions& locationOptions() const;
+    // Selects the grid points inside the shapes instead of the nearest points of locations (the two exclude each
+    // other: each call clears the other). Any cached lookups are discarded.
+    void setShapes(std::shared_ptr<const shapeselect::ShapeOptions> options);
+    bool hasShapes() const;
+    const shapeselect::ShapeOptions& shapeOptions() const;
     void withRepeatableIterator(bool repeatable);
     void withEnabledStationFiltering(bool enableFiltering);
 
@@ -68,6 +92,9 @@ public:
 
     // Rows of the locations which are within the grid area (all of them if filtering is disabled)
     std::vector<int64_t> getLocationsInArea(const GridArea& area) const;
+    // The same for any coordinates, with the filtering choice given (the shapes' representative points)
+    static std::vector<int64_t> getLocationsInArea(const GridArea& area, const std::vector<double>& lats,
+                                                   const std::vector<double>& lons, bool filtering);
 
     // The cached nearest point lookups of a grid, built with `build` on a miss. The build runs without the cache
     // lock held, and at most once per grid even if several threads miss at the same time (the others wait for
@@ -105,8 +132,10 @@ public:
         // Serialises startIteration / next (they move the FILE*)
         std::mutex iterationMutex;
         std::unique_ptr<GribMessage> pendingMessage;
+        LocationOptions locOptions;
         std::vector<double> locationLats;
         std::vector<double> locationLons;
+        std::shared_ptr<const shapeselect::ShapeOptions> shapeSelection;
         // One slot per grid: `built` is filled in under the slot's own mutex, so the cache mutex is never held
         // while a lookup is being computed.
         struct CacheSlot

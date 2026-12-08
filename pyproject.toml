@@ -18,12 +18,23 @@ dependencies = [
     "pyarrow>=14",
 ]
 
+[project.optional-dependencies]
+# gribtoarrow.timezones.lookup (UTC to local time needs only pyarrow)
+timezones = ["tzfpy>=1.0"]
+# reads shapefiles (.shp / .zip) for with_shapes; GeoJSON and WKT / WKB need no extra
+shapes = ["pyshp>=2.3"]
+
 [dependency-groups]
 dev = [
     "ruff>=0.6",
     "ty>=1.2",
     # only for regenerating / checking gribtoarrow/_core.pyi (python -m nanobind.stubgen)
     "nanobind>=2.5",
+    # gribtoarrow.timezones tests run in CI
+    "tzfpy>=1.0",
+    # tests/data/shapes (fixture generator) and the shapely cross-check in tests/test_shapes.py
+    "pyshp>=2.3",
+    "shapely>=2.0",
 ]
 test = [
     "pytest>=8",
@@ -43,7 +54,7 @@ wheel.packages = ["gribtoarrow"]
 wheel.py-api = "cp312"
 cmake.version = ">=3.26"
 build-dir = "build/{wheel_tag}"
-sdist.include = ["tests/*.py", "tests/data/zarr/**"]
+sdist.include = ["tests/*.py", "tests/data/zarr/**", "tests/data/shapes/**"]
 sdist.exclude = ["tests/*.grib", "tests/10times*", "temp_*", "*.ipynb", "dist", "build"]
 
 # eccodes + libaec are built by scripts/build_eccodes.sh. No Arrow libraries are linked (data is exchanged

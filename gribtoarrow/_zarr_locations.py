@@ -25,12 +25,12 @@ The semantics are those of ``GribMessage.get_data_with_locations`` (see ``src/gr
 from __future__ import annotations
 
 import math
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _core
+from . import _core, shapes
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
@@ -58,6 +58,22 @@ class Hits(NamedTuple):
     distance: pa.Array  # float64, km
     nearest_latitude: pa.Array
     nearest_longitude: pa.Array
+
+
+class Candidates(NamedTuple):
+    """The k nearest grid points within a distance of the locations of `Hits`, nearest first (the cached table
+    behind ``nearest="valid"`` and ``neighbours=k``). One entry per candidate, grouped by location."""
+
+    query: pa.Array  # int64: position of the location in `Hits`
+    index: pa.Array  # int64: flat position of the grid point (the items the partial read planner must fetch)
+    distance: pa.Array  # float64, km
+    latitude: pa.Array
+    longitude: pa.Array
+
+
+#: how many candidates per location nearest="valid" keeps at least (the same constant as ``kValidCandidateDepth`` in
+#: gribmessage.cpp): the nearest cells, more than a 75 km radius holds on a 0.25 degree grid
+VALID_CANDIDATE_DEPTH = 48
 
 
 def _f64(values: pa.Array) -> pa.Array:
@@ -275,3 +291,102 @@ def find_nearest(
     keep = pc.and_(pc.greater_equal(index, 0), pc.less_equal(d, tolerance))
     rows, index, d = pc.filter(rows, keep), pc.filter(index, keep), pc.filter(d, keep)
     return Hits(rows, index, d, lat.take(index), lon.take(index))
+
+
+#: the most (shape, grid point) memberships of one grid: the indexes are int32 on the GRIB side, and a bigger selection
+#: is a mistake in nearly every case
+MAX_MEMBERSHIPS = 2**31 - 1
+
+
+def find_in_shapes(
+    lat: pa.Array,
+    lon: pa.Array,
+    shape: tuple[int, ...],
+    axes: GridAxes | None,
+    radius: float,
+    shape_set: shapes.ShapeSet,
+    cells: Literal["centre", "touched", "fraction"],
+    nearest_if_empty: bool,
+) -> tuple[Hits, pa.Array | None]:
+    """The grid points inside the shapes (``cells`` as in `gribtoarrow.shapes.contains`), by shape then grid point.
+
+    Returns `Hits` with ``rows`` the shape ids, ``index`` the flat positions of the points in the spatial dimensions
+    and a null ``distance``, and the float32 ``fraction`` of each (None unless ``cells="fraction"``). With
+    ``nearest_if_empty`` a shape without any point gets the point nearest to its representative point (as locations
+    do, including the domain test: a representative point outside the grid leaves the shape empty), in its place.
+    """
+    if axes is not None and len(axes.lat) > 0 and len(axes.lon) > 0:
+        member = shapes.contains_regular(shape_set, axes.lat, axes.lon, axes.lat_major, cells)
+    else:
+        member = shapes.contains(shape_set, lat, lon, cells, shape if len(shape) == 2 else None)
+    ids = member.column("shape_id").combine_chunks().cast(pa.int64())
+    index = member.column("point_index").combine_chunks()
+    fraction = member.column("fraction").combine_chunks() if cells == "fraction" else None
+
+    if nearest_if_empty:
+        empty = pc.indices_nonzero(pc.invert(pc.is_in(pa.array(range(len(shape_set)), pa.int64()), ids)))
+        if len(empty):
+            rep_lat, rep_lon = shapes.representative_points(shape_set)
+            qlat = pa.array(rep_lat, pa.float64()).take(empty)
+            qlon = pa.array(rep_lon, pa.float64()).take(empty)
+            found = find_nearest(lat, lon, shape, axes, radius, qlat, qlon)
+            if len(found.rows):
+                ids = pa.concat_arrays([ids, empty.take(found.rows).cast(pa.int64())])
+                index = pa.concat_arrays([index, found.index])
+                if fraction is not None:
+                    fraction = pa.concat_arrays([fraction, pa.array([1.0] * len(found.rows), pa.float32())])
+                # the shapes were empty, so putting them in their place is a sort by shape id
+                order = pc.sort_indices(pa.table({"s": ids, "n": pa.array(range(len(ids)), pa.int64())}), [("s", "ascending"), ("n", "ascending")])
+                ids, index = ids.take(order), index.take(order)
+                if fraction is not None:
+                    fraction = fraction.take(order)
+    if len(ids) > MAX_MEMBERSHIPS:
+        raise ValueError("The shapes select more than 2^31 grid points on one grid: use fewer or smaller shapes")
+    nulls = pa.nulls(len(ids), pa.float64())
+    return Hits(ids, index, nulls, lat.take(index), lon.take(index)), fraction
+
+
+def find_candidates(
+    lat: pa.Array,
+    lon: pa.Array,
+    radius: float,
+    hits: Hits,
+    locations_lat: pa.Array,
+    locations_lon: pa.Array,
+    depth: int,
+    max_distance: float | None,
+) -> Candidates:
+    """The ``depth`` nearest grid points within ``max_distance`` km (None: no limit) of the locations inside the grid
+    (``hits.rows``), by the k-d tree, with the distances of the nearest point search."""
+    qlat, qlon = _f64(locations_lat).take(hits.rows), _f64(locations_lon).take(hits.rows)
+    tree = _core.NearestIndex(lat, lon, radius)
+    found = pa.table(tree.query_k(qlat, qlon, depth, max_distance))
+    index = found.column("index").combine_chunks()
+    return Candidates(
+        found.column("query").combine_chunks(),
+        index,
+        found.column("distance").combine_chunks(),
+        lat.take(index),
+        lon.take(index),
+    )
+
+
+def select(
+    candidates: Candidates, values: pa.Array, locations: int, neighbours: int, valid: bool, idw: bool
+) -> pa.Table:
+    """The rows of the locations from the values at their candidates (aligned with ``candidates.index``): the same
+    choice as GRIB makes (see ``src/candidates.hpp``). Columns ``row_index`` (position in `Hits`), ``distance``,
+    ``nearestlatitude``, ``nearestlongitude``, ``value`` and, when there are several rows per location, ``rank``."""
+    return pa.table(
+        _core._selectCandidates(
+            locations,
+            candidates.query.cast(pa.float64()),
+            candidates.distance,
+            candidates.latitude,
+            candidates.longitude,
+            values.cast(pa.float64()),
+            neighbours,
+            valid,
+            idw,
+        )
+    )

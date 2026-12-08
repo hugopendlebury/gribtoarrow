@@ -47,7 +47,33 @@ void GribReader::setLocations(std::vector<double> lats, std::vector<double> lons
     locationLats = std::move(lats);
     locationLons = std::move(lons);
     locationsSet = true;
+    shapeSelection.reset();
     clearCache();
+}
+
+void GribReader::setShapes(std::shared_ptr<const shapeselect::ShapeOptions> options) {
+    shapeSelection = std::move(options);
+    locationLats.clear();
+    locationLons.clear();
+    locationsSet = false;
+    clearCache();
+}
+
+bool GribReader::hasShapes() const {
+    return shapeSelection != nullptr;
+}
+
+const shapeselect::ShapeOptions& GribReader::shapeOptions() const {
+    return *shapeSelection;
+}
+
+void GribReader::setLocationOptions(const LocationOptions& options) {
+    locOptions = options;
+    clearCache();
+}
+
+const GribReader::LocationOptions& GribReader::locationOptions() const {
+    return locOptions;
 }
 
 void GribReader::withEnabledStationFiltering(bool enableFiltering) {
@@ -173,6 +199,11 @@ std::shared_ptr<GribLocationData> GribReader::getOrBuildLocationData(
 }
 
 std::vector<int64_t> GribReader::getLocationsInArea(const GridArea& ga) const {
+    return getLocationsInArea(ga, locationLats, locationLons, filteringEnabled);
+}
+
+std::vector<int64_t> GribReader::getLocationsInArea(const GridArea& ga, const std::vector<double>& locationLats,
+                                                    const std::vector<double>& locationLons, bool filteringEnabled) {
 
     const int64_t n = static_cast<int64_t>(locationLats.size());
     std::vector<int64_t> rows;

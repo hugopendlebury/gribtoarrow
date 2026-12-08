@@ -41,6 +41,8 @@ def run(tool, scenario, source, hours, out, t):
         with t.phase("read"):
             values = ds[sc["variables"][0]].sel(time=START).values
         save_field(out, values)
+    elif sc["kind"] == "shapes":
+        info = _shapes(ds, sc, hours, last, out, t)
     elif sc["kind"] == "parquet":
         info = _parquet(ds, sc, hours, last, out, t)
     else:
@@ -77,3 +79,14 @@ def _parquet(ds, sc, hours, last, out, t):
             fields += 1
     writer.close()
     return dict(rows=rows, fields=fields)
+
+
+def _shapes(ds, sc, hours, last, out, t):
+    """xarray + regionmask: mask_3D on the grid (bbox .sel first for the small set), then the long rows."""
+    from shapes_common import ensure_shapes, regionmask_long, write_long
+    path = ensure_shapes()[sc["shapes"]]
+    da = ds[sc["variables"][0]].sel(time=slice(START, last))
+    table, info = regionmask_long(da, path, sc["shapes"] == "small", t, "latitude", "longitude", "time")
+    with t.phase("write"):
+        write_long(out, table)
+    return dict(info, rows=table.num_rows)

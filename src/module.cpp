@@ -15,6 +15,8 @@
 #include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/shared_ptr.h>
 
+#include <cstring>
+#include <stdexcept>
 #include "nanoarrow/nanoarrow.h"
 
 #ifdef GRIBTOARROW_WITH_ZARR
@@ -23,10 +25,17 @@
 void bind_zarr(nanobind::module_& m);
 #endif
 
+void bind_polygons(nanobind::module_& m);
+class PolygonSet;
+// the PolygonSet behind a python _core.PolygonSet, which the returned pointer keeps alive (polygons.cpp)
+std::shared_ptr<const PolygonSet> polygonSetFromPython(nanobind::handle shapes);
+
 #include "arrowdata.hpp"
+#include "arrowimport.hpp"
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
 #include "nearestindex.hpp"
+#include "candidates.hpp"
 #include "exceptions/nosuchgribfileexception.hpp"
 #include "exceptions/nosuchlocationsfileexception.hpp"
 #include "exceptions/arrowtablereadercreationexception.hpp"
@@ -84,61 +93,6 @@ nb::object streamCapsule(const ArrowData& data) {
     auto stream = std::make_unique<ArrowArrayStream>();
     data.exportStream(stream.get());
     return nb::capsule(stream.release(), "arrow_array_stream", &releaseStreamCapsule);
-}
-
-// Reads a float64 Arrow array exposing __arrow_c_array__ (e.g. a pyarrow Array) into a vector.
-// Nulls become NaN.
-std::vector<double> importDoubles(nb::handle obj, const char* what) {
-    if (!nb::hasattr(obj, "__arrow_c_array__")) {
-        // numpy float64 arrays (or anything else with a contiguous float64 buffer)
-        Py_buffer view;
-        if (PyObject_GetBuffer(obj.ptr(), &view, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) != 0) {
-            PyErr_Clear();
-            throw InvalidSchemaException(std::string(what) +
-                                         " must be an Arrow array (it has no __arrow_c_array__) or a float64 buffer");
-        }
-        struct BufGuard {
-            Py_buffer* v;
-            ~BufGuard() { PyBuffer_Release(v); }
-        } bufGuard{&view};
-        if (view.format == nullptr || std::string(view.format) != "d" || view.itemsize != sizeof(double)) {
-            throw InvalidSchemaException(std::string(what) + " must be float64");
-        }
-        const auto* p = static_cast<const double*>(view.buf);
-        return std::vector<double>(p, p + view.len / static_cast<Py_ssize_t>(sizeof(double)));
-    }
-    nb::tuple capsules = nb::cast<nb::tuple>(obj.attr("__arrow_c_array__")());
-    if (capsules.size() != 2) {
-        throw InvalidSchemaException(std::string("Unexpected result from __arrow_c_array__ for ") + what);
-    }
-    auto* schema = static_cast<ArrowSchema*>(PyCapsule_GetPointer(capsules[0].ptr(), "arrow_schema"));
-    auto* array = static_cast<ArrowArray*>(PyCapsule_GetPointer(capsules[1].ptr(), "arrow_array"));
-    if (schema == nullptr || array == nullptr) {
-        throw nb::python_error();
-    }
-
-    ArrowError error;
-    error.message[0] = '\0';
-    ArrowArrayView view;
-    ArrowArrayViewInitFromType(&view, NANOARROW_TYPE_UNINITIALIZED);
-    struct ViewGuard {
-        ArrowArrayView* v;
-        ~ViewGuard() { ArrowArrayViewReset(v); }
-    } guard{&view};
-
-    if (ArrowArrayViewInitFromSchema(&view, schema, &error) != NANOARROW_OK ||
-        ArrowArrayViewSetArray(&view, array, &error) != NANOARROW_OK) {
-        throw ArrowGenericException(std::string("Unable to import ") + what + ": " + error.message);
-    }
-    if (view.storage_type != NANOARROW_TYPE_DOUBLE) {
-        throw InvalidSchemaException(std::string(what) + " must be float64");
-    }
-
-    std::vector<double> result(static_cast<size_t>(view.length));
-    for (int64_t i = 0; i < view.length; ++i) {
-        result[i] = ArrowArrayViewIsNull(&view, i) ? std::nan("") : ArrowArrayViewGetDoubleUnsafe(&view, i);
-    }
-    return result;
 }
 
 }
@@ -232,7 +186,81 @@ NB_MODULE(_core, m)
                 data->addInt64s("index", index);
                 data->addDoubles("distance", distance);
                 return data;
-            }, "lats"_a, "lons"_a);
+            }, "lats"_a, "lons"_a)
+        .def("query_k", [](const NearestIndex& n, nb::object lats, nb::object lons, size_t k,
+                           std::optional<double> maxDistance) {
+                auto qlats = importDoubles(lats, "lats");
+                auto qlons = importDoubles(lons, "lons");
+                if (qlats.size() != qlons.size()) {
+                    throw InvalidSchemaException("lats and lons must have the same length");
+                }
+                const double limit = maxDistance.value_or(n.maxDistanceKm());
+                auto query = std::make_shared<std::vector<int64_t>>();
+                auto rank = std::make_shared<std::vector<int64_t>>();
+                auto index = std::make_shared<std::vector<int64_t>>();
+                auto distance = std::make_shared<std::vector<double>>();
+                {
+                    nb::gil_scoped_release release;
+                    std::vector<std::pair<int64_t, double>> found;
+                    for (size_t i = 0; i < qlats.size(); ++i) {
+                        found.clear();
+                        n.queryK(qlats[i], qlons[i], k, limit, found);
+                        for (size_t r = 0; r < found.size(); ++r) {
+                            query->push_back(static_cast<int64_t>(i));
+                            rank->push_back(static_cast<int64_t>(r));
+                            index->push_back(found[r].first);
+                            distance->push_back(found[r].second);
+                        }
+                    }
+                }
+                auto data = std::make_shared<ArrowData>(static_cast<int64_t>(query->size()));
+                data->addInt64s("query", query);
+                data->addInt64s("rank", rank);
+                data->addInt64s("index", index);
+                data->addDoubles("distance", distance);
+                return data;
+            }, "lats"_a, "lons"_a, "k"_a, "max_distance"_a = nb::none(), R"EOL(
+            The k nearest points to each query within `max_distance` km (default: the index's own), nearest first
+            (same distance and tie break as `query`). A table of one row per neighbour found: `query` (position of
+            the query), `rank` (0 is the nearest), `index` and `distance` (km).
+        )EOL");
+
+    // Internal: the per field choice among candidate points, shared with the GRIB reader (see candidates.hpp).
+    // The candidates are rows sorted by `query` (the location, as float64), each with its distance, coordinates and
+    // value (NaN for a missing value). Returns the row_index (location), distance, nearestlatitude, nearestlongitude,
+    // value and (if neighbours > 1 and not idw) rank columns.
+    m.def("_selectCandidates", [](size_t locations, nb::object query, nb::object distance, nb::object lat,
+                                  nb::object lon, nb::object values, size_t neighbours, bool valid, bool idw) {
+            auto q = importDoubles(query, "query");
+            auto d = importDoubles(distance, "distance");
+            auto la = importDoubles(lat, "lat");
+            auto lo = importDoubles(lon, "lon");
+            auto v = importDoubles(values, "values");
+            if (d.size() != q.size() || la.size() != q.size() || lo.size() != q.size() || v.size() != q.size()) {
+                throw InvalidSchemaException("the candidate columns must have the same length");
+            }
+            std::shared_ptr<ArrowData> data;
+            {
+                nb::gil_scoped_release release;
+                std::vector<int64_t> offsets(locations + 1, 0);
+                for (double x : q) {
+                    ++offsets[static_cast<size_t>(x) + 1];
+                }
+                for (size_t i = 0; i < locations; ++i) {
+                    offsets[i + 1] += offsets[i];
+                }
+                std::vector<int32_t> idx(q.size());
+                for (size_t i = 0; i < idx.size(); ++i) {
+                    idx[i] = static_cast<int32_t>(i);
+                }
+                auto selection = selectCandidates(locations, offsets.data(), idx.data(), d.data(), la.data(),
+                                                  lo.data(), v.data(), std::nan(""), neighbours, valid, idw);
+                data = selectionToArrow(std::move(selection), nullptr, neighbours > 1 && !idw);
+            }
+            return data;
+        }, "locations"_a, "query"_a, "distance"_a, "lat"_a, "lon"_a, "values"_a, "neighbours"_a, "valid"_a, "idw"_a);
+
+    bind_polygons(m);
 
     nb::class_<GribReader>(m, "GribReader")
         .def("__init__", [](GribReader* self, const std::string& path) {
@@ -263,7 +291,30 @@ NB_MODULE(_core, m)
             }, "lat"_a, "lon"_a)
         .def("withEnabledStationFiltering", &GribReader::withEnabledStationFiltering, "enableFiltering"_a)
         .def("withRepeatableIterator", &GribReader::withRepeatableIterator, "repeatable"_a)
+        .def("setLocationOptions", [](GribReader& r, bool valid, std::optional<double> maxDistance, size_t neighbours,
+                                      bool idw) {
+                GribReader::LocationOptions options;
+                options.valid = valid;
+                options.maxDistanceKm = maxDistance.value_or(std::numeric_limits<double>::infinity());
+                options.neighbours = neighbours;
+                options.idw = idw;
+                r.setLocationOptions(options);
+            }, "valid"_a, "max_distance"_a, "neighbours"_a, "idw"_a)
         .def("hasLocations", &GribReader::hasLocations)
+        .def("setShapes", [](GribReader& r, nb::object shapes, bool nearestIfEmpty, int cells,
+                             nb::object representativeLats, nb::object representativeLons) {
+                auto options = std::make_shared<shapeselect::ShapeOptions>();
+                options->shapes = polygonSetFromPython(shapes);
+                options->cells = static_cast<shapeselect::Cells>(cells);
+                options->nearestIfEmpty = nearestIfEmpty;
+                options->representativeLatitudes = importDoubles(representativeLats, "lat");
+                options->representativeLongitudes = importDoubles(representativeLons, "lon");
+                if (options->representativeLatitudes.size() != options->representativeLongitudes.size()) {
+                    throw InvalidSchemaException("lat and lon must have the same length");
+                }
+                r.setShapes(std::move(options));
+            }, "shapes"_a, "nearest_if_empty"_a, "cells"_a, "representative_lats"_a, "representative_lons"_a)
+        .def("hasShapes", &GribReader::hasShapes)
         .def("startIteration", [](GribReader& r) {
                 nb::gil_scoped_release release;
                 r.startIteration();

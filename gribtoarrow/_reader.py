@@ -13,13 +13,15 @@ import os
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Generic, Literal, NamedTuple, TypeVar, Union
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
 from . import _core
+from . import shapes as _shapes
+from . import timezones as _timezones
 from ._core import (
     ArrowGenericException,
     InvalidCSVException,
@@ -39,6 +41,7 @@ TableLike = Union[str, "os.PathLike[str]", pa.Table, Any]
 _EPOCH = datetime.datetime(1970, 1, 1)
 
 _LOCATION_FIELDS: dict[str, pa.DataType] = {"lat": pa.float64(), "lon": pa.float64()}
+_ZONE_COLUMNS = ("timezone", "local_datetime")
 
 _CONVERSION_FIELDS: dict[str, pa.DataType] = {
     "parameterId": pa.int64(),
@@ -181,7 +184,12 @@ _ID_FIELDS: dict[str, pa.DataType] = {
 
 def _message_table(message: GribMessage, with_locations: bool) -> pa.Table:
     """The data of a message with columns identifying it in front (used by `GribReader.to_table`)."""
-    data = message.get_data_with_locations() if with_locations else message.get_data()
+    if not with_locations:
+        data = message.get_data()
+    elif message._reader._shapes is not None:
+        data = message.get_data_in_shapes()
+    else:
+        data = message.get_data_with_locations()
     n = data.num_rows
     core = message._core
     level = message.try_get_key("level")
@@ -334,21 +342,24 @@ class GribMessage:
         -------
         pyarrow.Table
             The pass through columns of the locations, followed by parameterId, modelNo, forecast_date,
-            datetime, distance, nearestlatitude, nearestlongitude and value.
+            datetime, distance, nearestlatitude, nearestlongitude and value; and ``rank`` when
+            `GribReader.with_locations` was given ``neighbours`` > 1 (see there for the options).
         """
         reader = self._reader
         key, data = self._core.getLocationValues()
         nearest = _to_table(data)
         n = nearest.num_rows
 
-        passthrough = reader._passthrough.get(key)
+        # key < 0: the rows depend on the values of this field (nearest="valid" with several neighbours)
+        passthrough = reader._passthrough.get(key) if key >= 0 else None
         if passthrough is None:
             if reader._locations is None:  # pragma: no cover - the core only returns keys once locations are set
                 raise ArrowGenericException("No locations have been set on the reader")
             rows = nearest.column("row_index").combine_chunks()
             passthrough = reader._locations.take(rows)
-            # several threads may get here for the same grid: they build identical tables, the first one wins
-            passthrough = reader._passthrough.setdefault(key, passthrough)
+            if key >= 0:
+                # several threads may get here for the same grid: they build identical tables, the first one wins
+                passthrough = reader._passthrough.setdefault(key, passthrough)
 
         values = nearest.column("value")
         conversion = reader._conversions.get(self._core.getParameterId())
@@ -356,6 +367,19 @@ class GribMessage:
             operation, operand = conversion
             values = operation(values, pa.scalar(operand, pa.float64()))
 
+        tail = [
+            ("distance", nearest.column("distance")),
+            ("nearestlatitude", nearest.column("nearestlatitude")),
+            ("nearestlongitude", nearest.column("nearestlongitude")),
+            ("value", values),
+        ]
+        if "rank" in nearest.column_names:
+            tail.append(("rank", nearest.column("rank")))
+        return reader._with_local_time(self._located_table(passthrough, n, tail))
+
+    def _located_table(self, passthrough: pa.Table, n: int, tail: list[tuple[str, Any]]) -> pa.Table:
+        """The pass through columns, parameterId, modelNo, forecast_date, datetime, then `tail` (shared by
+        `get_data_with_locations` and `get_data_in_shapes`)."""
         timestamp = pa.timestamp("us")
         names = list(passthrough.column_names)
         columns = list(passthrough.columns)
@@ -364,16 +388,56 @@ class GribMessage:
             ("modelNo", _repeat(self._core.getModelNumber(), pa.uint8(), n)),
             ("forecast_date", _repeat(self._core.getChronoDateMicros(), timestamp, n)),
             ("datetime", _repeat(self._core.getObsDateMicros(), timestamp, n)),
-            ("distance", nearest.column("distance")),
-            ("nearestlatitude", nearest.column("nearestlatitude")),
-            ("nearestlongitude", nearest.column("nearestlongitude")),
-            ("value", values),
+            *tail,
         ):
             names.append(name)
             columns.append(column)
         return pa.Table.from_arrays(
             [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns],
             names=names,
+        )
+
+    def get_data_in_shapes(self) -> pa.Table:
+        """
+        Gets the values at the grid points inside the shapes given to `GribReader.with_shapes`.
+
+        Returns
+        -------
+        pyarrow.Table
+            ``shape_id`` (uint32), ``shape`` (the label, dictionary encoded), ``fraction`` (float32, only with
+            ``cells="fraction"``), the requested shape properties, then parameterId, modelNo, forecast_date,
+            datetime, latitude, longitude (the grid point) and value (null where missing, conversions applied).
+            One row per (shape, grid point), ordered by shape and then the order of the grid points.
+        """
+        reader = self._reader
+        selection = reader._shapes
+        if selection is None:
+            raise ArrowGenericException("No shapes have been set on the reader: use with_shapes")
+        key, data = self._core.getLocationValues()
+        points = _to_table(data)
+        n = points.num_rows
+
+        passthrough = reader._passthrough.get(key)
+        if passthrough is None:
+            rows = points.column("row_index").combine_chunks()
+            passthrough = selection.passthrough.take(rows)
+            if selection.cells == "fraction":
+                passthrough = passthrough.add_column(2, "fraction", points.column("fraction"))
+            passthrough = reader._passthrough.setdefault(key, passthrough)
+
+        values = points.column("value")
+        conversion = reader._conversions.get(self._core.getParameterId())
+        if conversion is not None:
+            operation, operand = conversion
+            values = operation(values, pa.scalar(operand, pa.float64()))
+        return self._located_table(
+            passthrough,
+            n,
+            [
+                ("latitude", points.column("nearestlatitude")),
+                ("longitude", points.column("nearestlongitude")),
+                ("value", values),
+            ],
         )
 
     def get_codes_handle_address(self) -> str:
@@ -708,6 +772,7 @@ class GribMessage:
     getPerturbationNumber = get_perturbation_number
     getData = get_data
     getDataWithLocations = get_data_with_locations
+    getDataInShapes = get_data_in_shapes
     # These camelCase aliases are wrappers, not plain aliases, so the old keyword names (parameterName, defaultValue) still work
     def getNumericParameterOrDefault(self, parameterName: str, defaultValue: int = -9999) -> int:  # noqa: N802, N803
         """Alias of :meth:`get_numeric_parameter_or_default`."""
@@ -748,6 +813,80 @@ class GribMessage:
     getEditionNumber = get_edition_number
 
 
+#: nearest="valid" looks at most this far (km) when no ``max_distance`` is given (polarsgeotools' default)
+DEFAULT_VALID_DISTANCE_KM = 75.0
+
+
+class _LocationOptions(NamedTuple):
+    """The validated options of ``with_locations`` other than the locations themselves."""
+
+    valid: bool  # nearest="valid"
+    max_distance: float | None  # km; None: no limit
+    neighbours: int
+    idw: bool  # interpolate="idw"
+
+    @property
+    def is_default(self) -> bool:
+        """The nearest grid point of each location, exactly as without options."""
+        return not self.valid and self.max_distance is None and self.neighbours == 1 and not self.idw
+
+    @property
+    def rank(self) -> bool:
+        """The output has a ``rank`` column (several neighbours per location, not interpolated)."""
+        return self.neighbours > 1 and not self.idw
+
+
+def _location_options(nearest: str, max_distance: float | None, neighbours: int, interpolate: str | None) -> _LocationOptions:
+    if nearest not in ("cell", "valid"):
+        raise ValueError(f"nearest must be 'cell' or 'valid', got {nearest!r}")
+    if interpolate not in (None, "idw"):
+        raise ValueError(f"interpolate must be None or 'idw', got {interpolate!r}")
+    if isinstance(neighbours, bool) or not isinstance(neighbours, int) or neighbours < 1:
+        raise ValueError(f"neighbours must be a positive integer, got {neighbours!r}")
+    if interpolate is not None and neighbours < 2:
+        raise ValueError("interpolate='idw' needs neighbours >= 2")
+    if max_distance is not None:
+        if isinstance(max_distance, bool) or not isinstance(max_distance, (int, float)) or not max_distance > 0:
+            raise ValueError(f"max_distance must be a positive number of km, got {max_distance!r}")
+        max_distance = float(max_distance)
+    if nearest == "valid" and max_distance is None:
+        max_distance = DEFAULT_VALID_DISTANCE_KM
+    return _LocationOptions(nearest == "valid", max_distance, neighbours, interpolate == "idw")
+
+
+class _ShapeSelection(NamedTuple):
+    """What ``with_shapes`` sets on a reader."""
+
+    shape_set: _shapes.ShapeSet
+    #: one row per shape: shape_id (uint32), shape (dictionary<int32, utf8>), the properties asked for
+    passthrough: pa.Table
+    if_empty: Literal["nearest", "skip"]
+    cells: Literal["centre", "touched", "fraction"]
+
+
+_SHAPES_AND_LOCATIONS = "with_shapes and with_locations can not be used together on one reader: use one reader for each"
+
+
+def _shape_passthrough(shape_set: _shapes.ShapeSet) -> pa.Table:
+    """The pass through columns of the shapes: ``shape_id``, ``shape`` and the properties."""
+    labels = shape_set.labels
+    unique = list(dict.fromkeys(labels))
+    position = {label: i for i, label in enumerate(unique)}
+    shape = pa.DictionaryArray.from_arrays(
+        pa.array([position[label] for label in labels], pa.int32()), pa.array(unique, pa.string())
+    )
+    columns = {"shape_id": pa.array(range(len(labels)), pa.uint32()), "shape": shape}
+    table = pa.table(columns)
+    props = shape_set.properties
+    for name in props.column_names:
+        table = table.append_column(name, props.column(name))
+    return table
+
+
+def _cells_code(cells: str) -> int:
+    return ("centre", "touched", "fraction").index(cells)
+
+
 class _BaseReader(Generic[_F]):
     """
     What is not specific to one file format: iteration with ``where`` filtering, the parallel `map`, `to_table`
@@ -762,6 +901,10 @@ class _BaseReader(Generic[_F]):
     """
 
     _locations: pa.Table | None
+    _shapes: _ShapeSelection | None
+    _location_options: _LocationOptions
+    #: with ``local_time``: (surrogate_key, timezone) of every location, the timezone looked up once per location
+    _location_zones: tuple[pa.Array, pa.Array] | None
     #: parameterId -> (pyarrow.compute function, operand)
     _conversions: dict[int, tuple[Callable[..., Any], float]]
     #: predicates added by `where`, all of which must hold for a field to be yielded
@@ -769,6 +912,9 @@ class _BaseReader(Generic[_F]):
 
     def _init_state(self) -> None:
         self._locations = None
+        self._shapes = None
+        self._location_options = _location_options("cell", None, 1, None)
+        self._location_zones = None
         self._conversions = {}
         self._predicates = []
 
@@ -787,18 +933,34 @@ class _BaseReader(Generic[_F]):
     def _empty_table(self) -> pa.Table:
         raise NotImplementedError
 
-    def _apply_locations(self, lat: pa.Array, lon: pa.Array) -> None:
+    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: _LocationOptions) -> None:
+        raise NotImplementedError
+
+    def _apply_shapes(self, shape_set: _shapes.ShapeSet, if_empty: str, cells: str) -> None:
         raise NotImplementedError
 
     def _raw_key(self, field: _F, name: str) -> Any:
         """The value of a format specific key of ``field`` (None if it has none)."""
         raise NotImplementedError
 
+    def _selects_points(self) -> bool:
+        """Locations or shapes are set: the fields give the rows of the selection instead of the whole grid."""
+        return self._locations is not None or self._shapes is not None
+
     def _field_id(self, field: _F) -> int:
         """A number which identifies the field within the source (the ``message_id`` of `to_table`)."""
         raise NotImplementedError
 
-    def with_locations(self: _R, locations: TableLike) -> _R:
+    def with_locations(
+        self: _R,
+        locations: TableLike,
+        *,
+        nearest: Literal["cell", "valid"] = "cell",
+        max_distance: float | None = None,
+        neighbours: int = 1,
+        interpolate: Literal["idw"] | None = None,
+        local_time: bool = False,
+    ) -> _R:
         """
         Adds locations which will be filtered in each message.
 
@@ -807,6 +969,31 @@ class _BaseReader(Generic[_F]):
         locations : str, os.PathLike or Arrow-like
             A path to a csv, or anything Arrow-like (pyarrow Table, polars DataFrame, anything exposing
             ``__arrow_c_stream__``) which contains a minimum of 2 columns called lat and lon.
+        nearest : {"cell", "valid"}
+            ``"cell"`` (default): the value of the nearest grid point, which is null if that point is masked
+            (missing). ``"valid"``: the value of the nearest grid point which *has* a value (a coastal station
+            whose nearest cell is land gets the nearest sea cell of a sea only field). Evaluated per field, as the
+            masks of fields differ; the candidate cells of each location are found once per grid.
+        max_distance : float, optional
+            Km. Grid points farther than this from a location are never used. Default: no limit, except that
+            ``nearest="valid"`` looks at most 75 km. A location with no grid point within the distance still gets a
+            row, with null ``distance``, ``nearestlatitude``, ``nearestlongitude`` and ``value`` (rank 1).
+        neighbours : int
+            How many grid points per location (default 1). With more than one, the output has one row per
+            neighbour, nearest first, and an extra last column ``rank``, unless ``interpolate`` is used.
+            With ``nearest="valid"`` they are the nearest ``neighbours`` points that have a value.
+            A location has fewer rows if fewer grid points are within ``max_distance``.
+        interpolate : {"idw"}, optional
+            Needs ``neighbours >= 2``. One row per location with the inverse distance weighted (weights
+            ``1 / distance ** 2``) mean of the values of the neighbours that have one (a neighbour at distance 0
+            gives its own value); null if none has. There is no ``rank`` column.
+        local_time : bool
+            Default False. If True, two columns are appended last to every location result: ``timezone`` (utf8,
+            the IANA name of the zone of the location's own ``lat`` / ``lon``, null if there is none, e.g.
+            ``"Europe/London"`` or ``"Etc/GMT+3"`` at sea) and ``local_datetime`` (timestamp[us], naive, the row's
+            ``datetime`` (UTC) as wall time in that zone). The zone is looked up once per location, so every row
+            of a location (``neighbours``, ``interpolate``, null rows) has the same ``timezone``. Needs the optional
+            dependency tzfpy (``pip install "gribtoarrow[timezones]"``), so a missing tzfpy raises ImportError here.
 
         Returns
         -------
@@ -816,12 +1003,24 @@ class _BaseReader(Generic[_F]):
         Notes
         -----
         The grib will be filtered by any of the coordinates given by lat and lon which are within the grid of
-        the underlying message.
-        Any additional columns passed in the table will be passed through in the results when
-        `GribMessage.get_data_with_locations` is called. e.g. if you passed a table with the columns
-        "LocationName, Country, lat, lon" then the fields LocationName and Country would also be present
-        in the results of the message.
+        the underlying message (the same rule with any option). Any additional columns passed in the table will
+        be passed through in the results when `GribMessage.get_data_with_locations` is called. e.g. if you passed
+        a table with the columns "LocationName, Country, lat, lon" then the fields LocationName and Country would
+        also be present in the results of the message.
+
+        The result schema is the same for GRIB and Zarr. Without options the columns are the pass through columns,
+        parameterId, modelNo, forecast_date, datetime, distance, nearestlatitude, nearestlongitude and value, one
+        row per location. With the options ``distance`` is the distance in km to the grid point of the row,
+        ``nearestlatitude`` / ``nearestlongitude`` are its coordinates and ``value`` its value (all null if there
+        is none); with ``interpolate`` they describe the nearest neighbour used. ``rank`` (int32, 1 is the nearest)
+        is added last when there are several rows per location. Distances are great circle distances (spherical
+        law of cosines, the radius of the grid) as for the nearest point.
         """
+        if self._shapes is not None:
+            raise ValueError(_SHAPES_AND_LOCATIONS)
+        options = _location_options(nearest, max_distance, neighbours, interpolate)
+        if not isinstance(local_time, bool):
+            raise TypeError(f"local_time must be True or False, got {local_time!r}")
         if isinstance(locations, (str, os.PathLike)):
             table = _read_csv(locations)
         else:
@@ -836,8 +1035,97 @@ class _BaseReader(Generic[_F]):
             table = table.add_column(0, pa.field("surrogate_key", pa.uint32()), pa.array(range(rows), pa.uint32()))
         table = _cast_columns(table, _LOCATION_FIELDS)
 
-        self._apply_locations(table.column("lat").combine_chunks(), table.column("lon").combine_chunks())
+        zones = None
+        if local_time:
+            zones = self._location_zone_table(table)
+        self._location_options = options
+        self._apply_locations(table.column("lat").combine_chunks(), table.column("lon").combine_chunks(), options)
         self._locations = table
+        self._location_zones = zones
+        return self
+
+    @staticmethod
+    def _location_zone_table(table: pa.Table) -> tuple[pa.Array, pa.Array]:
+        """The timezone of each location, looked up once (raises ImportError without tzfpy), keyed by surrogate_key."""
+        for name in _ZONE_COLUMNS:
+            if name in table.column_names:
+                raise ValueError(f"local_time=True adds the column {name!r}, but the locations already have one")
+        keys = table.column("surrogate_key").combine_chunks()
+        if len(keys.unique()) != len(keys):
+            raise ValueError("local_time=True needs a unique surrogate_key for every location")
+        zones = _timezones.lookup(table.column("lat").combine_chunks(), table.column("lon").combine_chunks())
+        return keys, zones
+
+    def _with_local_time(self, table: pa.Table) -> pa.Table:
+        """Appends ``timezone`` and ``local_datetime`` to a location result (no-op unless ``local_time`` was set).
+
+        Each row maps to its location by ``surrogate_key``, so rows of one location (neighbours, interpolation,
+        null rows) all get that location's zone."""
+        zones = self._location_zones
+        if zones is None:
+            return table
+        keys, names = zones
+        position = pc.call_function(
+            "index_in", [table.column("surrogate_key").combine_chunks()], options=pc.SetLookupOptions(keys)
+        )
+        timezone = pc.take(names, position)
+        local = _timezones.to_local(table.column("datetime").combine_chunks(), timezone)
+        return table.append_column("timezone", timezone).append_column("local_datetime", local)
+
+    def with_shapes(
+        self: _R,
+        shapes: Any,
+        label: str | Sequence[str] | None = None,
+        properties: Sequence[str] | bool = False,
+        if_empty: Literal["nearest", "skip"] = "nearest",
+        cells: Literal["centre", "touched", "fraction"] = "centre",
+    ) -> _R:
+        """
+        Selects the grid points inside shapes (polygons) instead of the whole grid.
+
+        Parameters
+        ----------
+        shapes
+            A GeoJSON file / text / dict, a shapefile (``.shp`` or ``.zip``, needs pyshp:
+            ``pip install 'gribtoarrow[shapes]'``), a ``{label: geometry}`` mapping, WKT / WKB (needs shapely), an
+            object with ``__geo_interface__`` (shapely, GeoPandas) or a list of those. Only Polygon and MultiPolygon
+            shapes are accepted, in WGS84 lon / lat (see `gribtoarrow.shapes.read`).
+        label : str or sequence of str, optional
+            The property holding the label of each shape, or one label per shape. Default: the mapping key, the
+            feature ``id``, else the position of the shape.
+        properties : bool or sequence of str
+            Pass through the properties of the shapes as columns (all of them, or the names given).
+        if_empty : {"nearest", "skip"}
+            ``"nearest"`` (default): a shape with no grid point gets the grid point nearest to its representative
+            point, so every shape appears in the result (a shape outside the grid stays empty). ``"skip"`` drops it.
+        cells : {"centre", "touched", "fraction"}
+            Which grid cells count as inside a shape. ``"centre"`` (the default): the grid point (the cell centre) is
+            inside, and a point on an edge shared by two shapes belongs to exactly one of them. ``"touched"``: the
+            cell and the shape overlap with positive area (a border cell belongs to every shape it overlaps).
+            ``"fraction"``: as ``"touched"`` plus a ``fraction`` column (float32), the fraction of the cell area inside
+            the shape (planar in lon / lat). ``"touched"`` and ``"fraction"`` need a structured grid.
+
+        Returns
+        -------
+        GribReader
+            This reader, so calls can be chained.
+
+        Notes
+        -----
+        The fields then give one row per (shape, grid point) instead of the whole grid: ``shape_id``, ``shape``,
+        ``fraction`` (``cells="fraction"``), the properties, parameterId, modelNo, forecast_date, datetime, latitude,
+        longitude and value, ordered by shape and then by grid point. A point inside several shapes appears once
+        for each of them. The selection is computed once per grid. Mutually exclusive with `with_locations`; calling
+        `with_shapes` again replaces the shapes.
+        """
+        if self._locations is not None:
+            raise ValueError(_SHAPES_AND_LOCATIONS)
+        if if_empty not in ("nearest", "skip"):
+            raise ValueError("if_empty must be 'nearest' or 'skip'")
+        _shapes._check_cells(cells)
+        shape_set = _shapes.read(shapes, label=label, properties=properties)
+        self._shapes = _ShapeSelection(shape_set, _shape_passthrough(shape_set), if_empty, cells)
+        self._apply_shapes(shape_set, if_empty, cells)
         return self
 
     def with_conversions(self: _R, conversions: TableLike) -> _R:
@@ -1025,7 +1313,7 @@ class _BaseReader(Generic[_F]):
         The whole result is held in memory: a file with many large messages needs a lot of it.
         Use `map` to process the messages one at a time instead.
         """
-        use_locations = self._locations is not None if with_locations is None else with_locations
+        use_locations = self._selects_points() if with_locations is None else with_locations
         tables = list(self.map(lambda m: self._field_table(m, use_locations), max_workers=max_workers))
         if not tables:
             return self._empty_table()
@@ -1149,6 +1437,7 @@ class _BaseReader(Generic[_F]):
 
 
     withLocations = with_locations
+    withShapes = with_shapes
     withConversions = with_conversions
 
 
@@ -1199,8 +1488,20 @@ class GribReader(_BaseReader[GribMessage]):
     def _empty_table(self) -> pa.Table:
         return pa.table({name: pa.array([], type) for name, type in _ID_FIELDS.items()})
 
-    def _apply_locations(self, lat: pa.Array, lon: pa.Array) -> None:
+    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: _LocationOptions) -> None:
         self._core.setLocations(lat, lon)
+        self._core.setLocationOptions(options.valid, options.max_distance, options.neighbours, options.idw)
+        self._passthrough.clear()
+
+    def _apply_shapes(self, shape_set: _shapes.ShapeSet, if_empty: str, cells: str) -> None:
+        lats, lons = _shapes.representative_points(shape_set)
+        self._core.setShapes(
+            _shapes._polygon_set(shape_set),
+            if_empty == "nearest",
+            _cells_code(cells),
+            pa.array(lats, pa.float64()),
+            pa.array(lons, pa.float64()),
+        )
         self._passthrough.clear()
 
     def _raw_key(self, field: GribMessage, name: str) -> Any:

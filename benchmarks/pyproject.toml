@@ -26,6 +26,10 @@ dependencies = [
     "requests",
     "tensorstore",
     "zarrs",
+    "regionmask==0.13.*",
+    "geopandas>=1.2.1",
+    "shapely>=2.2.0",
+    "pyshp>=3.1.12",
 ]
 
 [tool.uv]
