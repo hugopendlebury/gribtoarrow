@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 import pyarrow as pa
 
-from . import _core
+from . import _coords, _core
 
 __all__ = ["ShapeSet", "contains", "contains_regular", "read", "representative_points"]
 
@@ -577,8 +577,9 @@ def read(
 # Derived data
 
 
-def _wrap_lon(lon: float) -> float:
-    return ((lon + 180.0) % 360.0) - 180.0
+def _wrap_lons(lons: Sequence[float]) -> list[float]:
+    """``lons`` wrapped into [-180, 180) by `normalise_lonlat`, with the same rule as everywhere else."""
+    return _coords.normalise_lonlat(lons, lons, lon_range="-180..180", invalid_lat="null")[1].to_pylist()
 
 
 def representative_points(shape_set: ShapeSet) -> tuple[list[float], list[float]]:
@@ -603,9 +604,9 @@ def representative_points(shape_set: ShapeSet) -> tuple[list[float], list[float]
             if area > best_area:
                 best_area, best = area, (lo, hi)
         lo, hi = best
-        lons.append(_wrap_lon(sum(x[lo:hi]) / (hi - lo)))
+        lons.append(sum(x[lo:hi]) / (hi - lo))
         lats.append(sum(y[lo:hi]) / (hi - lo))
-    return lats, lons
+    return lats, _wrap_lons(lons)
 
 
 def _polygon_set(shape_set: ShapeSet) -> _core.PolygonSet:
@@ -759,6 +760,9 @@ def _reference_contains(shape_set: ShapeSet, lats: Any, lons: Any) -> pa.Table:
     points = []
     for index, (lat, lon) in enumerate(zip(lat_list, lon_list, strict=True)):
         py = min(max(lat, low), high)
+        # not `normalise_lonlat`: this is the arithmetic of the C++ test (polygons.hpp), bit for bit, so that a grid
+        # point exactly on a polygon edge falls on the same side in both. `normalise_lonlat` leaves a longitude inside
+        # [-180, 180) untouched, this form can move it by an ulp.
         px0 = ((lon + 180.0) % 360.0) - 180.0
         points.append((index, py, (px0, px0 + 360.0, px0 - 360.0)))
 

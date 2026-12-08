@@ -29,7 +29,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
-from . import _core, _names
+from . import _coords, _core, _names
 from . import geometry as _geometry
 from . import shapes as _shapes
 from . import timezones as _timezones
@@ -162,6 +162,10 @@ def _cast_columns(table: pa.Table, field_types: dict[str, pa.DataType]) -> pa.Ta
             raise InvalidSchemaException(f"Unable to cast conversion column {name} {e}") from None
         table = table.set_column(i, pa.field(name, wanted), column)
     return table
+
+
+def _combine(values: pa.Array | pa.ChunkedArray) -> pa.Array:
+    return values.combine_chunks() if isinstance(values, pa.ChunkedArray) else values
 
 
 def _micros_to_datetime(micros: int) -> datetime.datetime:
@@ -1050,6 +1054,7 @@ class _BaseReader(Generic[_F]):
         neighbours: int = 1,
         interpolate: Literal["idw"] | None = None,
         local_time: bool = False,
+        invalid_lat: _coords.InvalidLocationLat = "drop",
     ) -> _R:
         """
         Adds locations which will be filtered in each message.
@@ -1084,6 +1089,13 @@ class _BaseReader(Generic[_F]):
             ``datetime`` (UTC) as wall time in that zone). The zone is looked up once per location, so every row
             of a location (``neighbours``, ``interpolate``, null rows) has the same ``timezone``. Needs the optional
             dependency tzfpy (``pip install "gribtoarrow[timezones]"``), so a missing tzfpy raises ImportError here.
+        invalid_lat : {"drop", "raise", "clamp"}
+            What to do with a location whose latitude is outside [-90, 90] (a bad row, or coordinates in another
+            system). ``"drop"`` (default): it finds no grid point, so it has no rows, like a location outside the
+            grid. ``"raise"``: `with_locations` raises ``ValueError`` giving how many there are and the first one.
+            ``"clamp"``: the latitude is moved to +-90 for the lookup (the ``lat`` column keeps your value).
+            Longitudes need no option: any value is wrapped (see `normalise_lonlat`), so -0.13 and 359.87 are
+            the same place.
 
         Returns
         -------
@@ -1109,6 +1121,7 @@ class _BaseReader(Generic[_F]):
         if self._shapes is not None:
             raise ValueError(_SHAPES_AND_LOCATIONS)
         options = _location_options(nearest, max_distance, neighbours, interpolate)
+        lat_policy = _coords.location_policy(invalid_lat)
         if not isinstance(local_time, bool):
             raise TypeError(f"local_time must be True or False, got {local_time!r}")
         if isinstance(locations, (str, os.PathLike)):
@@ -1129,7 +1142,15 @@ class _BaseReader(Generic[_F]):
         if local_time:
             zones = self._location_zone_table(table)
         self._location_options = options
-        self._apply_locations(table.column("lat").combine_chunks(), table.column("lon").combine_chunks(), options)
+        # The lookups use the coordinates normalised by `normalise_lonlat` (a latitude outside [-90, 90] follows
+        # invalid_lat: dropped as a null latitude, raised naming the column, or clamped). The longitude is wrapped into 0..360, the convention of the nearest point search (it measures
+        # distances from the longitude taken to 0..360), so -0.13 and 359.87 find the same grid point. The `lat` / `lon`
+        # columns you passed are only passed through, as given.
+        lat, lon = _coords.normalise_lonlat(
+            table.column("lat"), table.column("lon"), lon_range="0..360", invalid_lat=lat_policy,
+            _names=("column 'lat'", "column 'lon'"),
+        )
+        self._apply_locations(_combine(lat), _combine(lon), options)
         self._locations = table
         self._location_zones = zones
         return self
@@ -1143,7 +1164,8 @@ class _BaseReader(Generic[_F]):
         keys = table.column("surrogate_key").combine_chunks()
         if len(keys.unique()) != len(keys):
             raise ValueError("local_time=True needs a unique surrogate_key for every location")
-        zones = _timezones.lookup(table.column("lat").combine_chunks(), table.column("lon").combine_chunks())
+        lat, lon = _coords.normalise_lonlat(table.column("lat"), table.column("lon"), invalid_lat="null")
+        zones = _timezones.lookup(_combine(lat), _combine(lon))
         return keys, zones
 
     def _with_local_time(self, table: pa.Table) -> pa.Table:
