@@ -34,6 +34,7 @@ from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
 from ._wind import wind, wind_fields, wind_from_components
 from ._zarr import ZarrField, ZarrReader
+from .grid import Grid
 from .index import read_index
 
 __all__ = [
@@ -42,6 +43,7 @@ __all__ = [
     "Field",
     "FieldReader",
     "GribException",
+    "Grid",
     "GribMessage",
     "GribReader",
     "InvalidCSVException",

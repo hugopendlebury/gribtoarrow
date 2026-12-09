@@ -35,9 +35,10 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _coords, _core, _longitudes, _zarr_locations
+from . import _coords, _core, _gridio, _longitudes, _zarr_locations
 from . import _names as colnames
 from . import geometry as _geometry
+from . import grid as _grid
 from ._core import ArrowGenericException
 from ._longitudes import Longitudes
 from ._names import ColumnNames
@@ -877,6 +878,92 @@ class ZarrField:
             {colnames.GRID_LATITUDE: grid.lat, colnames.GRID_LONGITUDE: grid.lon, colnames.GRID_VALUE: self._values()}
         )
         return colnames.apply(table, colnames.resolve(names), _longitudes.resolve(longitudes))
+
+    def to_numpy_grid(self) -> _grid.Grid:
+        """
+        The values on their 2-D grid as numpy arrays (needs numpy: ``pip install gribtoarrow[grid]``).
+
+        Row 0 is the northernmost row and column 0 the westernmost; longitudes are in -180..180 (a global 0..360 grid
+        is rolled); missing values are NaN. ``lat`` / ``lon`` are 1-D when the store has 1-D latitude / longitude
+        coordinates, else 2-D (curvilinear, or the ``coords=`` of the reader). The other dimensions of the variable
+        are those selected by this field. See `gribtoarrow.Grid`.
+
+        Returns
+        -------
+        gribtoarrow.Grid
+            ``crs`` is None: Zarr stores do not carry a PROJ string.
+
+        Raises
+        ------
+        ValueError
+            For a variable on an unstructured / reduced grid (latitude and longitude along one dimension).
+        """
+        np = _grid.numpy()
+        grid = self._var.grid
+        if len(grid.shape) != 2:
+            raise _grid.unsupported("unstructured", f"({grid.size} points along one dimension)")
+        values = self._values().to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+        axes = grid.axes
+        if axes is not None:
+            lat = axes.lat.to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+            lon = axes.lon.to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+            values = values.reshape(grid.shape)
+            if not axes.lat_major:
+                values = values.T
+            return _grid.Grid(*_grid.regular(values, lat, lon), "regular_ll")
+        shape = (grid.shape[0], grid.shape[1])
+        lat = grid.lat.to_numpy(zero_copy_only=False).reshape(shape)
+        lon = grid.lon.to_numpy(zero_copy_only=False).reshape(shape)
+        oriented = _grid.oriented(values.reshape(shape), lat, lon, flip_rows=None, flip_columns=None)
+        return _grid.Grid(*oriented, "curvilinear")
+
+    def _field_meta(self) -> _gridio.FieldMeta:
+        attrs = self._var.array.attrs
+
+        def text(*keys: str) -> str | None:
+            for key in keys:
+                value = attrs.get(key)
+                if isinstance(value, str) and value:
+                    return value
+            return None
+
+        grib = {"shortName": self.variable, "paramId": attrs.get("GRIB_paramId")}
+        return _gridio.FieldMeta(
+            name=self.variable,
+            units=self.units,
+            long_name=text("long_name", "GRIB_name"),
+            standard_name=text("standard_name", "GRIB_cfName"),
+            grib=grib,
+            level_type=self.level_type,
+            level=self.level,
+            reference_time=self.reference_time,
+            valid_time=self.valid_time,
+        )
+
+    def to_xarray(self) -> Any:
+        """
+        The field as a CF-style `xarray.DataArray` (needs xarray: ``pip install gribtoarrow[xarray]``).
+
+        Built from `to_numpy_grid`: dims ``("latitude", "longitude")`` with 1-D coordinates when the store has them,
+        else ``("y", "x")`` with 2-D coordinates. Scalar coordinates ``time``, ``step``, ``valid_time`` (when the
+        field has them) and the level (named after the level coordinate). ``name`` is the variable name; attrs have
+        ``units``, ``long_name`` and ``standard_name`` (from the array attributes), ``GRIB_shortName`` and
+        ``GRIB_gridType``.
+        """
+        return _gridio.to_xarray(self.to_numpy_grid(), self._field_meta())
+
+    def to_geotiff(
+        self, path: str | os.PathLike[str], *, cog: bool = False, compress: str = "deflate", nodata: float = math.nan
+    ) -> None:
+        """
+        Writes the field as a float32 single band GeoTIFF (needs rasterio: ``pip install gribtoarrow[geotiff]``).
+
+        Only fields on a regular grid (1-D, evenly spaced latitude / longitude, EPSG:4326) are supported, else
+        ``NotImplementedError``. See `GribMessage.to_geotiff` for the parameters.
+        """
+        _gridio.to_geotiff(
+            self.to_numpy_grid(), self._field_meta(), path, cog=cog, compress=compress, nodata=nodata
+        )
 
     def _values(self) -> pa.Array:
         """The decoded values of the whole grid (float64, nulls for missing), flat in the order of the grid."""

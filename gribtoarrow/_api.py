@@ -16,6 +16,7 @@ import pyarrow as pa
 from ._longitudes import Longitudes
 from ._names import ColumnNames
 from ._parquet import ParquetResult
+from .grid import Grid
 
 _T = TypeVar("_T")
 _F_co = TypeVar("_F_co", bound="Field", covariant=True)
@@ -76,6 +77,20 @@ class Field(Protocol):
         self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
     ) -> pa.Table:
         """The rows at the locations set on the reader."""
+        ...
+
+    def to_numpy_grid(self) -> Grid:
+        """The values as a numpy `Grid` (north-up, west-to-east, NaN for missing); ValueError without a 2-D layout."""
+        ...
+
+    def to_xarray(self) -> Any:
+        """The field as a CF-style `xarray.DataArray` (needs xarray); ValueError without a 2-D layout."""
+        ...
+
+    def to_geotiff(
+        self, path: str | os.PathLike[str], *, cog: bool = False, compress: str = "deflate", nodata: float = ...
+    ) -> None:
+        """Writes a float32 GeoTIFF / COG of a ``regular_ll`` field (needs rasterio); NotImplementedError otherwise."""
         ...
 
     def get_data_in_shapes(

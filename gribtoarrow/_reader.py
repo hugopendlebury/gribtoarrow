@@ -29,8 +29,9 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
-from . import _coords, _core, _longitudes, _names
+from . import _coords, _core, _gridio, _longitudes, _names
 from . import geometry as _geometry
+from . import grid as _grid
 from . import shapes as _shapes
 from . import timezones as _timezones
 from ._core import (
@@ -276,8 +277,8 @@ def _located_columns(
     )
 
 
-def _cell_shape(message: GribMessage, n: int) -> tuple[int, int]:
-    """(Nj, Ni) of the 2-D layout of a message's ``n`` points, as the cells of ``with_shapes(cells="touched")`` need it."""
+def _layout(message: GribMessage, n: int) -> tuple[int, int] | None:
+    """(Nj, Ni) of the 2-D layout of a message's ``n`` points, None for reduced / unstructured grids."""
     grid_type = message.get_string_parameter_or_default("gridType", "")
     for rows, columns in (("Nj", "Ni"), ("Ny", "Nx")):
         nj = message.get_numeric_parameter_or_default(rows, -1)
@@ -285,11 +286,20 @@ def _cell_shape(message: GribMessage, n: int) -> tuple[int, int]:
         if nj >= 1 and ni >= 1:
             break
     if nj < 2 or ni < 2 or nj * ni != n or "reduced" in grid_type:
+        return None
+    return nj, ni
+
+
+def _cell_shape(message: GribMessage, n: int) -> tuple[int, int]:
+    """(Nj, Ni) of the 2-D layout of a message's ``n`` points, as the cells of ``with_shapes(cells="touched")`` need it."""
+    layout = _layout(message, n)
+    if layout is None:
+        grid_type = message.get_string_parameter_or_default("gridType", "")
         raise ValueError(
             f"geometry='polygon' needs a grid with a 2-D layout (cells='touched' has the same restriction), "
             f"not gridType {grid_type!r} with {n} points"
         )
-    return nj, ni
+    return layout
 
 
 def _cell_table(
@@ -459,6 +469,123 @@ class GribMessage:
             ``Latitudes``, ``Longitudes``; ``value``, ``latitude``, ``longitude`` with ``names="v1"``).
         """
         return _names.apply(_to_table(self._core.getData()), _names.resolve(names), _longitudes.resolve(longitudes))
+
+    def to_numpy_grid(self) -> _grid.Grid:
+        """
+        The values on their 2-D grid as numpy arrays (needs numpy: ``pip install gribtoarrow[grid]``).
+
+        Row 0 is the northernmost row and column 0 the westernmost, whatever the scanning mode; longitudes are in
+        -180..180 (a global 0..360 regular grid is rolled); missing values are NaN. ``lat`` / ``lon`` are 1-D for
+        ``regular_ll`` and ``regular_gg``, else 2-D. See `gribtoarrow.Grid`.
+
+        Returns
+        -------
+        gribtoarrow.Grid
+            ``values``, ``lat``, ``lon``, ``grid_type`` and ``crs`` (eccodes ``projString``, None if unavailable).
+            It unpacks as ``values, lat, lon = message.to_numpy_grid()``.
+
+        Raises
+        ------
+        ValueError
+            For reduced Gaussian, reduced lat / lon, unstructured and spectral grids, which have no 2-D layout.
+        """
+        np = _grid.numpy()
+        grid_type = self.get_string_parameter_or_default("gridType", "")
+        table = self.get_data(names="legacy", longitudes="file")  # independent of set_longitudes
+        layout = _layout(self, table.num_rows)
+        if grid_type not in _grid.GRID_TYPES or layout is None:
+            raise _grid.unsupported(grid_type, f"with {table.num_rows} points")
+
+        def column(name: str) -> Any:
+            return table.column(name).to_numpy().astype(np.float64, copy=False)
+
+        values, lat, lon = column("Values"), column("Latitudes"), column("Longitudes")
+        # get_data() leaves the missing points of a bitmap at missingValue (a value equal to it without a bitmap is data)
+        if self.get_numeric_parameter_or_default("bitmapPresent", 0) == 1:
+            missing = self.get_double_parameter_or_default("missingValue", 9999.0)
+            values = np.where(values == missing, np.nan, values)
+        if grid_type in _grid.AXIS_GRIDS:
+            values, lat, lon = _grid.from_points(values, lat, lon, layout, grid_type)
+        else:
+            shape = layout
+            values, lat, lon = (a.reshape(shape) for a in (values, lat, lon))
+            if grid_type == "rotated_ll":
+                values, lat, lon = _grid.oriented(values, lat, lon, flip_rows=None, flip_columns=None)
+            else:  # the iterator gives +i, +j (y up): the rows are flipped to start at the top
+                values, lat, lon = _grid.oriented(values, lat, lon, flip_rows=True, flip_columns=False)
+        crs = self.get_string_parameter_or_default("projString", "") or None
+        return _grid.Grid(values, lat, lon, grid_type, crs)
+
+    def _field_meta(self) -> _gridio.FieldMeta:
+        def text(key: str) -> str | None:
+            value = self.try_get_key(key)
+            return value if isinstance(value, str) else None
+
+        grib: dict[str, Any] = {
+            "paramId": self.try_get_key("paramId"),
+            "shortName": self.variable,
+            "dataDate": self.try_get_key("dataDate"),
+            "dataTime": self.try_get_key("dataTime"),
+        }
+        return _gridio.FieldMeta(
+            name=self.variable,
+            units=self.units,
+            long_name=text("name"),
+            standard_name=text("cfName"),
+            grib=grib,
+            level_type=self.level_type,
+            level=self.level,
+            reference_time=self.reference_time,
+            valid_time=self.valid_time,
+        )
+
+    def to_xarray(self) -> Any:
+        """
+        The message as a CF-style `xarray.DataArray` (needs xarray: ``pip install gribtoarrow[xarray]``).
+
+        Built from `to_numpy_grid`. Dims ``("latitude", "longitude")`` with 1-D coordinates for ``regular_ll`` /
+        ``regular_gg``, else ``("y", "x")`` with 2-D ``latitude`` / ``longitude`` coordinates. Scalar coordinates:
+        ``time`` (reference time), ``step``, ``valid_time`` and the level (named after ``typeOfLevel``). ``name`` is
+        the shortName; attrs have ``units``, ``long_name``, ``standard_name`` (when eccodes knows the ``cfName``),
+        ``GRIB_paramId``, ``GRIB_shortName``, ``GRIB_gridType`` and ``crs_wkt`` when the CRS is known.
+
+        Raises
+        ------
+        ValueError
+            For grids without a 2-D layout, as `to_numpy_grid`.
+        ImportError
+            Without xarray.
+        """
+        return _gridio.to_xarray(self.to_numpy_grid(), self._field_meta())
+
+    def to_geotiff(
+        self, path: str | os.PathLike[str], *, cog: bool = False, compress: str = "deflate", nodata: float = math.nan
+    ) -> None:
+        """
+        Writes the message as a float32 single band GeoTIFF (needs rasterio: ``pip install gribtoarrow[geotiff]``).
+
+        Only ``regular_ll`` grids (EPSG:4326, evenly spaced axes) are supported; the band description is the
+        shortName and the tags hold paramId, units, typeOfLevel, level, dataDate, dataTime and step.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            The file to write.
+        cog : bool
+            Write a Cloud Optimized GeoTIFF (GDAL's COG driver, else a tiled GeoTIFF with overviews).
+        compress : str
+            The GDAL compression, ``"deflate"`` by default.
+        nodata : float
+            The nodata value; missing values are written as NaN when it is NaN (the default).
+
+        Raises
+        ------
+        NotImplementedError
+            For other grids than ``regular_ll``.
+        """
+        _gridio.to_geotiff(
+            self.to_numpy_grid(), self._field_meta(), path, cog=cog, compress=compress, nodata=nodata
+        )
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         """Arrow PyCapsule protocol: the same data as `get_data`, with the column names of
