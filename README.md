@@ -549,6 +549,23 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
   same directory: GRIB files whose first message is of the same run and centre are scanned (their headers are cached),
   matched by metadata rather than file name. The files of other runs are ignored. `search="file"` keeps to this file;
   `search=[paths]` names the files to use.
+- **Remote files (`from_url`).** The headers come from the index, so a window's other fields are found without
+  downloading anything else:
+  - The rest of the file's index is searched first: `where=` may select only the `6-12` bucket, and the `6-9` row
+    of the same variable and level is fetched by range when needed.
+  - `search=` names other URLs, or a pattern with `{step}` (`".../gfs.t00z.pgrb2.0p25.f{step:03d}"`) for one file
+    per step. Only their indexes are read, and only the rows of the same run, variable, level and member are
+    fetched. Steps that were not published are gaps.
+  - NCEP `.idx` files give each field's window (`6-9 hour acc fcst`); with an ECMWF `.index` the rows of the same
+    `param` are fetched and their windows read from the GRIB headers.
+
+  ```python
+  url = "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261208/00/atmos/gfs.t00z.pgrb2.0p25.f012"
+  reader = gta.GribReader.from_url(url, where={"variable": "APCP", "forecast": "6-12 hour acc fcst"})
+  reader.with_derived(gta.deaccumulated("tp", interval=3), search=url.replace("f012", "f{step:03d}"))
+  ```
+- **Overlapping windows.** Files holding both run totals and buckets (HRRR, GFS 0.25°'s `0-12` next to `6-12`) are
+  cut into the finest windows the fields give, each from the cheapest difference.
 - **Gaps.** A difference is never taken across a missing step. A window which can't be computed raises when iteration
   starts, listing the missing windows; `on_gap="null"` yields it with null values and `on_gap="skip"` leaves it out.
   `deaccumulate([files])` also checks that the windows of all the files tile.

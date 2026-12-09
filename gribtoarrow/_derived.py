@@ -25,6 +25,7 @@ import collections
 import datetime
 import glob
 import os
+import re
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -370,6 +371,117 @@ def _search_paths(reader: Any, search: Search) -> list[str]:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Remote files (from_url): the rest of the index, and the indexes of other URLs
+
+
+@dataclass(frozen=True, eq=False)
+class RemoteSource:
+    """Where a `GribReader.from_url` came from: with_derived fetches the fields it lacks through the index."""
+
+    location: str
+    index: pa.Table
+    rows: tuple[int, ...]  # the rows the reader holds
+    max_workers: int
+    timeout: float
+    storage_options: dict[str, Any] | None
+
+
+#: The window of a statistical field in a wgrib2 index: ``6-12 hour acc fcst``, ``0-1 day max fcst``
+_INDEX_WINDOW = re.compile(r"\b\d+-\d+ (?:min|hour|day|month|year)s? (?:acc|ave|avg|max|min)\b")
+#: Index columns which are not part of a field's identity (the run, variable, level and member are)
+_NOT_IDENTITY = frozenset({"message", "offset", "length", "forecast", "step", "line"})
+
+
+def _index_identity(index: pa.Table) -> Callable[[int], tuple[Any, ...]]:
+    names = [n for n in index.column_names if n not in _NOT_IDENTITY]
+    columns = [index.column(n).to_pylist() for n in names]
+    return lambda row: tuple(column[row] for column in columns)
+
+
+def _windowed_rows(index: pa.Table, variables: set[str]) -> list[int]:
+    """The rows of statistical fields: their window is written in a wgrib2 index; an ECMWF index does not say, so
+    those of the variables the derivations selected."""
+    if "forecast" in index.column_names:
+        forecasts = index.column("forecast").to_pylist()
+        return [i for i, f in enumerate(forecasts) if f and _INDEX_WINDOW.search(f)]
+    if "param" in index.column_names:
+        params = index.column("param").to_pylist()
+        return [i for i, p in enumerate(params) if p in variables]
+    return []
+
+
+def _fetch_rows(location: str, index: pa.Table, rows: list[int], remote: RemoteSource) -> Any:
+    from ._reader import GribReader
+    from ._remote import fetch_ranges
+
+    offsets = index.column("offset").to_pylist()
+    lengths = index.column("length").to_pylist()
+    data = fetch_ranges(
+        location, [(offsets[i], lengths[i]) for i in rows], max_workers=remote.max_workers, timeout=remote.timeout,
+        storage_options=remote.storage_options,
+    )  # fmt: skip
+    return GribReader.from_bytes(data)
+
+
+def _pattern_locations(pattern: str, headers: list[_Header], config: _Config) -> list[str]:
+    """The URLs of a ``{step}`` pattern for the steps a window could need: from the earliest window start (the start
+    of the run for cumulative or interval windows) to the latest end."""
+    windowed = [h for h in headers if h.step is not None]
+    if not windowed:
+        return []
+    from_start = any(d.cumulative or d.interval is not None for d in config.derivations)
+    low = 0 if from_start else min((h.start_step if h.start_step is not None else 0) for h in windowed)
+    high = max(h.step for h in windowed if h.step is not None)
+    return [pattern.format(step=step) for step in range(low + 1, high)]
+
+
+def _remote_sources(remote: RemoteSource, headers: list[_Header], config: _Config) -> list[tuple[str, Any]]:
+    """Readers of the fields a from_url reader may need besides its own: the rest of its index, then the matching
+    rows of the indexes of ``search=`` URLs (a list, or a pattern with ``{step}``). Only index rows of the same run,
+    variable, level and member as the reader's statistical rows are fetched; whether they fit is decided from their
+    GRIB headers, like any field."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ._reader import _find_index
+
+    variables = {h.variable for h in headers}
+    identity = _index_identity(remote.index)
+    own = set(remote.rows)
+    windowed = set(_windowed_rows(remote.index, variables))
+    wanted = {identity(i) for i in own if i in windowed}
+    if not wanted:
+        return []
+    sources: list[tuple[str, Any]] = []
+    rest = [i for i in sorted(windowed - own) if identity(i) in wanted]
+    if rest:
+        sources.append(("the rest of this file", _fetch_rows(remote.location, remote.index, rest, remote)))
+    search = config.search
+    if search in ("directory", "file"):
+        return sources
+    if isinstance(search, str) and "{step" in search:
+        locations = _pattern_locations(search, headers, config)
+    else:
+        items = [search] if isinstance(search, (str, os.PathLike)) else list(search)  # type: ignore[arg-type]
+        locations = [os.fspath(item) for item in items]
+    locations = [loc for loc in dict.fromkeys(locations) if loc != remote.location]
+
+    def matching(location: str) -> tuple[str, Any] | None:
+        try:
+            index = _find_index(location, remote.timeout)
+        except OSError:
+            return None  # no such file (a step that was not published): its windows are gaps
+        key = _index_identity(index)
+        rows = [i for i in _windowed_rows(index, variables) if key(i) in wanted]
+        if not rows:
+            return None
+        return os.path.basename(location.rstrip("/")) or location, _fetch_rows(location, index, rows, remote)
+
+    with ThreadPoolExecutor(max_workers=max(1, min(remote.max_workers, len(locations) or 1))) as pool:
+        sources.extend(found for found in pool.map(matching, locations) if found is not None)
+    return sources
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Plan
 
 
@@ -503,7 +615,9 @@ class DerivedState:
         runs = {(h.reference_time, h.centre) for _, found in selected for h in found}
         others: list[tuple[int, _Header]] = []
         searched = 0
-        for path in _search_paths(reader, config.search):
+        remote = getattr(reader, "_remote", None)
+        local = [] if remote is not None else _search_paths(reader, config.search)  # from_url: through the indexes
+        for path in local:
             first = _first_header(path)
             if first is None or (first.reference_time, first.centre) not in runs:
                 continue
@@ -511,6 +625,15 @@ class DerivedState:
             index = len(self._paths)
             self._paths.append(path)
             others.extend((index, h) for h in _catalog(path))
+        if remote is not None:
+            found_headers = [h for _, found in selected for h in found]
+            for name, sibling in _remote_sources(remote, found_headers, config):
+                searched += 1
+                index = len(self._paths)
+                self._paths.append(name)
+                reader._replay_into(sibling)
+                self._readers[index] = sibling
+                others.extend((index, h) for h in _walk(sibling))
         for derivation, found in selected:
             own = [f for h in found if (f := _field(derivation, h, 0, repr(h.variable))) is not None]
             elsewhere = [

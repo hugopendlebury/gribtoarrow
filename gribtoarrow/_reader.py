@@ -397,6 +397,18 @@ _SELECTORS = frozenset(
 )
 
 
+def _find_index(location: str, timeout: float) -> pa.Table:
+    """The index of a GRIB file: ``location + ".idx"`` (wgrib2 style) or else ``.index`` in place of the extension
+    (ECMWF open data)."""
+    errors: list[str] = []
+    for candidate in (location + ".idx", location.rsplit(".", 1)[0] + ".index"):
+        try:
+            return read_index(candidate, timeout=timeout)
+        except (OSError, ImportError, ValueError) as e:
+            errors.append(f"{candidate}: {e}")
+    raise OSError("Unable to find an index for " + location + ", tried " + "; ".join(errors))
+
+
 class GribMessage:
     """
     A single message of a GRIB file, as returned by iterating a `GribReader`.
@@ -2124,6 +2136,8 @@ class GribReader(_BaseReader[GribMessage]):
         super()._init_state()
         # id of a cached nearest point lookup (from the core) -> pass through location columns
         self._passthrough: dict[int, pa.Table] = {}
+        # from_url: the remote file and its index, where with_derived looks for the fields it lacks
+        self._remote: Any = None
 
     def _start_iteration(self) -> None:
         self._core.startIteration()
@@ -2285,34 +2299,30 @@ class GribReader(_BaseReader[GribMessage]):
             If the index or a byte range can't be fetched.
         """
         location = os.fspath(url)
-        table: pa.Table | None
+        table: pa.Table
         if isinstance(index, pa.Table):
             table = index
         elif index is not None:
             table = read_index(index, timeout=timeout)
         else:
-            table = None
-            errors: list[str] = []
-            for candidate in (location + ".idx", location.rsplit(".", 1)[0] + ".index"):
-                try:
-                    table = read_index(candidate, timeout=timeout)
-                    break
-                except (OSError, ImportError, ValueError) as e:
-                    errors.append(f"{candidate}: {e}")
-            if table is None:
-                raise OSError("Unable to find an index for " + location + ", tried " + "; ".join(errors))
+            table = _find_index(location, timeout)
         rows = select_rows(table, where)
         if not rows:
             raise ValueError("No index row matches the where selection")
         offsets = table.column("offset").to_pylist()
         lengths = table.column("length").to_pylist()
-        return cls.from_ranges(
+        reader = cls.from_ranges(
             location,
             [(offsets[i], lengths[i]) for i in rows],
             max_workers=max_workers,
             timeout=timeout,
             storage_options=storage_options,
         )
+        from ._derived import RemoteSource
+
+        # with_derived looks in the rest of the index (and the indexes of search= URLs) for the fields it lacks
+        reader._remote = RemoteSource(location, table, tuple(rows), max_workers, timeout, storage_options)
+        return reader
 
     @_recorded
     def with_enabled_station_filtering(self, enable_filtering: bool) -> GribReader:
