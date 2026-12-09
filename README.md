@@ -168,8 +168,40 @@ them. A location whose latitude is outside [-90, 90] (a bad row, or a table in a
 | `"raise"` | `with_locations` raises `ValueError` with how many there are and the first one |
 | `"clamp"` | is looked up at +-90 (its `lat` column keeps your value) |
 
-`ZarrReader.extract_points` takes the same option. The output grid coordinates (`Longitudes`, `nearestlongitude`) keep following the file (0..360 for most GRIB2 grids);
-letting the caller choose their convention could be a later option.
+`ZarrReader.extract_points` takes the same option.
+
+#### Output longitudes
+
+Every longitude of a grid point that the library returns (`Longitudes`, `nearestlongitude`, the `longitude` of shapes; the
+`v1` `longitude`) is in **[-180, 180)** by default, by the same rule, whatever the file uses. GRIB2 can only store 0..360 (the
+field is unsigned), GRIB1 and most Zarr stores use -180..180, so the convention otherwise depended on the file. The lookups
+(nearest point, bounding box, shapes) still run on the coordinates as stored, since they give positions in the data array:
+only the output columns change, and their values are computed once per grid.
+
+| `longitudes=` | the longitude of the grid point |
+| --- | --- |
+| `"normalised"` (default) | in [-180, 180) |
+| `"file"` | as the file stores it (0..360 for most GRIB2 grids): the output of earlier releases |
+| `"both"` | normalised, plus the file's value in a column right after it: `FileLongitudes` (`get_data`), `nearestfilelongitude` (locations), `file_longitude` (shapes); `file_longitude` everywhere with `names="v1"` |
+
+```python
+import gribtoarrow as gta
+
+message.get_data(longitudes="both")         # per call: get_data*, to_table, to_parquet, extract_points, extract_shapes, wind
+gta.set_longitudes("file")                  # or for the whole process
+with gta.longitudes("normalised"):          # or for a block (restores the previous setting)
+    ...
+```
+
+Latitudes are never changed: GRIB stores them signed, -90..90, in both editions (rotated and projected grids come back
+as true latitudes from ecCodes), and CF requires the same of Zarr. The columns of your locations (`lat`, `lon`, ...) are never
+changed either, and the `geometry` column is always in [-180, 180), as GeoArrow and map tools expect. With `"both"`, a column of
+yours with the name of the file column raises `ValueError`. With `layout="normalized"` the longitudes are in `grid/`.
+
+A Zarr latitude coordinate that is not a latitude in degrees north raises `ValueError` rather than giving wrong points: units
+`radians`, a colatitude (in its name, `standard_name` or `long_name`), a rotated pole `grid_latitude`, or values outside
+[-90, 90]. Pass the true coordinates with `ZarrReader(..., coords={"latitude": ..., "longitude": ...})` (flat, in the C order
+of the grid's dimensions) to read such a store.
 
 ### Station helpers
 
@@ -451,8 +483,8 @@ GribReader("gfs.grib2").to_parquet("gfs_geo/", geometry="wkb")   # GeoParquet: Q
   reader.to_table(geometry="point")                          # the stations
   reader.to_table(geometry="point", geometry_point="grid")   # the 4 grid points around each station
   ```
-- The CRS is OGC:CRS84 (WGS84 longitude, latitude). Longitudes are wrapped into [-180, 180) in the geometry, so that 0..360
-  grids land where maps expect them. The coordinate columns themselves are not changed.
+- The CRS is OGC:CRS84 (WGS84 longitude, latitude). Longitudes are in [-180, 180) in the geometry, so that 0..360 grids land
+  where maps expect them, whatever `longitudes=` says for the coordinate columns (see "Output longitudes").
 - A point is null when its latitude or longitude is null.
 - With `layout="normalized"` the geometry is written once per grid, in `grid/`.
 - **Grid cells** (`geometry="polygon"` / `"polygon_wkb"`): each row keeps its grid point and value, and the geometry is
@@ -785,7 +817,8 @@ reader = gribtoarrow.open("s3://my-bucket/era5.zarr", storage_options={"key": ".
 # a store whose arrays are stored below a group, restricted to some variables
 reader = gribtoarrow.ZarrReader("https://example.org/model.zarr", group="forecast", variables=["t2m", "u10"])
 
-# projected stores without latitude / longitude arrays (HRRR): pass the grid, in the C order of (y, x)
+# projected stores without latitude / longitude arrays (HRRR): pass the grid, in the C order of (y, x); the same replaces a
+# latitude coordinate that is not one in degrees north (radians, colatitude, rotated pole), which otherwise raises
 reader = gribtoarrow.open("hrrr.zarr", coords={"latitude": lat2d, "longitude": lon2d})
 ```
 
@@ -1195,7 +1228,7 @@ eccodes handle alive for as long as you hold it. Fluent methods configure the re
     `normalise_lonlat`, so -0.13 and 359.87 pick the same grid point on every grid. A latitude outside [-90, 90] is dropped
     like a location outside the grid (`invalid_lat="raise"` raises `ValueError` naming the column instead, and `"clamp"` looks it
     up at +-90). The `lat` / `lon` you passed are returned unchanged. `nearestlongitude` is the
-    longitude eccodes reports for the grid point (0..360 for most GRIB2 grids, -180..180 for GRIB1 and some grids).
+    longitude of the grid point in [-180, 180) (`longitudes="file"`: as the file stores it, see "Output longitudes").
   - A value equal to the message's `missingValue` is returned as null only when the message has a bitmap.
 - **`with_conversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
 - **`with_repeatable_iterator()`** allows the reader to be iterated more than once.
@@ -1272,6 +1305,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".
+- **Output longitudes:** every longitude of a grid point in the output (`Longitudes`, `nearestlongitude`, the `longitude` of shapes) is now in [-180, 180) by default, whatever the file uses (GRIB2 grids came back 0..360). `longitudes="file"` (per call, or `set_longitudes` / the `longitudes` context manager for the process) gives the earlier output, and `"both"` adds the file's value as `FileLongitudes` / `nearestfilelongitude` / `file_longitude`. Lookups are unchanged. A Zarr latitude coordinate in radians, a colatitude, a rotated pole `grid_latitude` or with values beyond +-90 now raises `ValueError` (`coords=` replaces it). See "Output longitudes".
 - **Local time:** `with_locations(local_time=True)` appends `timezone` and `local_datetime` columns. New module `gribtoarrow.timezones` (`lookup`, `to_local`); `lookup` needs the optional extra `gribtoarrow[timezones]` (tzfpy).
 - **Geometry:** `geometry="point"` or `"wkb"` on `to_table`, `to_parquet`, `extract_points` and `extract_shapes` adds a GeoArrow `geometry` column, and `to_parquet` writes GeoParquet. New module `gribtoarrow.geometry` (`add_geometry`, `points`, `geometry_field`). See "Geometry for maps and GIS".
 - **Shapes:** `with_shapes` selects the grid points inside GeoJSON, shapefile, WKT / WKB or `__geo_interface__` polygons, for GRIB and Zarr, with labels, properties, `if_empty` and `cells=` ("centre", "touched" or "fraction"). `ZarrReader.extract_shapes` is the batched form. Shapefiles need the optional extra `gribtoarrow[shapes]` (pyshp). See "Selecting regions with shapes".

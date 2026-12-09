@@ -31,7 +31,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _names
+from . import _longitudes, _names
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
@@ -97,6 +97,7 @@ def wind(
     with_locations: bool | None = None,
     keep_components: bool = False,
     names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
 ) -> pa.Table:
     """
     Pairs the u and v fields of the wind and returns their speed and direction.
@@ -121,6 +122,9 @@ def wind(
     names : {"legacy", "v1"}, optional
         The names of the coordinate columns of the result of a reader, as in ``to_table`` (see
         `gribtoarrow.set_column_names`). A table source is not renamed: the result keeps the names of the table.
+    longitudes : {"normalised", "file", "both"}, optional
+        The longitude of the grid point of the result of a reader, as in ``to_table`` (see
+        `gribtoarrow.set_longitudes`). A table source keeps its longitudes.
 
     Returns
     -------
@@ -166,6 +170,7 @@ def wind(
             with_locations=with_locations,
             keep_components=keep_components,
             names=names,
+            longitudes=longitudes,
         )
     )
     if not tables:
@@ -182,6 +187,7 @@ def wind_fields(
     with_locations: bool | None = None,
     keep_components: bool = False,
     names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
 ) -> Iterator[pa.Table]:
     """
     Streams the wind of a reader: one table (the columns of `wind`) for each pair of u and v fields.
@@ -192,7 +198,7 @@ def wind_fields(
     fields: about one when u and v are adjacent in the source (the usual GFS / ECMWF / MEPS order), up to every u
     field if all the u fields precede the v fields; ``map`` may also prefetch a few decoded fields. Use this
     with ``to_parquet`` / ``pyarrow.parquet.ParquetWriter`` to process files which do not fit in memory.
-    The reader is not modified. The arguments are those of `wind`; ``names`` names the coordinate columns.
+    The reader is not modified. The arguments are those of `wind`; ``names`` names the coordinate columns and ``longitudes`` sets their longitudes.
 
     Raises
     ------
@@ -209,6 +215,7 @@ def wind_fields(
         reader._selects_points() if with_locations is None else with_locations
     )
     naming = _names.resolve(names)
+    lons = _longitudes.resolve(longitudes)
 
     def read(field: Any) -> tuple[Any, str, pa.Table] | None:
         if field.variable not in (u, v):
@@ -253,7 +260,7 @@ def wind_fields(
         ut, vt = (table, partner) if label == "u" else (partner, table)
         value_name = next(n for n in _VALUE_COLUMNS if n in ut.column_names)
         matched += 1
-        yield _names.apply(_combine(ut, vt, value_name, keep_components), naming)
+        yield _names.apply(_combine(ut, vt, value_name, keep_components), naming, lons)
     leftovers = [
         f"{labels[label]} at {key[:5]} has no {labels['v' if label == 'u' else 'u']}"
         for label in pending

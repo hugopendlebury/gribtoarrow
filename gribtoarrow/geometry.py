@@ -41,7 +41,7 @@ from typing import Any, Literal, cast
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _core, _names
+from . import _coords, _core, _names
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
@@ -153,10 +153,9 @@ def _flat(column: pa.Array | pa.ChunkedArray) -> pa.Array:
 
 
 def _wrap(longitude: pa.Array) -> pa.Array:
-    """Longitudes into [-180, 180): GRIB2 grids are mostly 0..360, which map tools draw off the edge of the world."""
-    shifted = pc.add(longitude, 180.0)
-    turns = pc.floor(pc.divide(shifted, 360.0))
-    return pc.subtract(longitude, pc.multiply(turns, 360.0))
+    """Longitudes into [-180, 180) by the rule of `gribtoarrow.normalise_lonlat` (the rule of every output longitude):
+    GRIB2 grids are mostly 0..360, which map tools draw off the edge of the world. A no-op on normalised longitudes."""
+    return cast(pa.Array, _coords._wrap(longitude, -180.0))
 
 
 def _float_bytes(values: pa.Array) -> bytes:

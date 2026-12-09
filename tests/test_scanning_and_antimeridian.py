@@ -29,8 +29,8 @@ def _r(x):
     return None if x is None else round(x, 9)
 
 
-def _rows(message):
-    table = message.get_data_with_locations()
+def _rows(message, longitudes=None):
+    table = message.get_data_with_locations(longitudes=longitudes)
     key, distance, lat, lon, value = (table.column(c).to_pylist() for c in _COLUMNS)
     return sorted(zip(key, map(_r, distance), map(_r, lat), map(_r, lon), value, strict=True))
 
@@ -102,6 +102,7 @@ def test_a_location_on_the_antimeridian_is_found_however_it_and_the_grid_edge_ar
     (message,) = list(GribReader(str(resource / path)).with_locations(locations))
     rows = _rows(message)
     assert [r[0] for r in rows] == [0, 1, 2]
-    assert {r[3] for r in rows} == {edge}
+    assert {r[3] for r in rows} == {-180.0}  # the output is normalised into [-180, 180) by default
     assert len({r[4] for r in rows}) == 1
     assert all(r[1] < 1e-3 for r in rows)  # km: the location is on the edge column
+    assert {r[3] for r in _rows(message, "file")} == {edge}  # the file's own spelling of the edge
