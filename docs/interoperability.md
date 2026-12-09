@@ -31,7 +31,7 @@ The library covers the weather-specific work: decoding, picking points and regio
 | Capability | API | What you get |
 | --- | --- | --- |
 | Decode whole fields | `get_data()`, `to_table()`, `map()` | `Latitudes`, `Longitudes`, `Values` per message (`latitude`, `longitude`, `value` with `names="v1"`), plus metadata columns; parallel on threads without a global lock |
-| Values at stations | `with_locations(...)`, `ZarrReader.extract_points` | Nearest grid point, `nearest="valid"` (skips masked cells), `neighbours=k`, `interpolate="idw"`, `max_distance`, distance in km |
+| Values at stations | `with_locations(...)`, `ZarrReader.extract_points` | Nearest grid point (longitudes in any convention, wrapped by `normalise_lonlat`), `nearest="valid"` (skips masked cells), `neighbours=k`, `interpolate="idw"`, `max_distance`, distance in km |
 | Local time | `with_locations(local_time=True)`, `gribtoarrow.timezones` | `timezone` (IANA name) and `local_datetime` columns |
 | Regions and polygons | `with_shapes(...)`, `extract_shapes` | Grid points inside GeoJSON, shapefile, WKT/WKB or GeoPandas polygons; `cells=` centre, touched or fraction (exact area share) |
 | Filter before decoding | `where(...)`, `sel(...)` | Selects by variable, level, valid time, step and member, so unwanted messages are never decoded |

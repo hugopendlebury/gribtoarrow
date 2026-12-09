@@ -124,7 +124,7 @@ from gribtoarrow import GribReader
 locations = pl.DataFrame({
     "name": ["London", "Houston", "Denver"],
     "lat": [51.51, 29.76, 39.74],
-    "lon": [-0.13, -95.37, 255.01],   # -180..180 or 0..360, both work
+    "lon": [-0.13, -95.37, 255.01],   # any longitude: wrapped to the same point (see "Latitude and longitude" below)
 })
 
 reader = GribReader("hrrr.t00z.wrfsfcf00.grib2").with_locations(locations)
@@ -134,6 +134,42 @@ df = pl.concat(pl.from_arrow(m.get_data_with_locations()) for m in reader)
 Each row has the location's own columns (plus a `surrogate_key`), then `parameterId`, `modelNo`, `forecast_date`, `datetime`,
 the `distance` (km) to the chosen grid point, `nearestlatitude`, `nearestlongitude` and `value`. On the HRRR file above, London
 is outside the HRRR grid, so it is dropped.
+
+### Latitude and longitude
+
+One rule normalises the coordinates you pass in, `gribtoarrow.normalise_lonlat`. `with_locations` (GRIB and Zarr), the
+`local_time` lookup and the representative point of a shape (`if_empty="nearest"`) all use it, so the same place finds the same
+grid point whichever convention it is written in.
+
+```python
+from gribtoarrow import normalise_lonlat
+
+lat, lon = normalise_lonlat([51.5, "-33.9", None], [359.87, 180, 10])        # default: lon in [-180, 180)
+lat, lon = normalise_lonlat(lats, lons, lon_range="0..360", invalid_lat="clamp")
+```
+
+- **Longitude** wraps into a half open range: `lon_range="-180..180"` (the default, as GeoArrow and CRS84 use) is [-180, 180),
+  and `"0..360"` (as many GRIB grids) is [0, 360). A point exactly on the antimeridian is therefore **-180** by default (180
+  becomes -180) and 360 becomes 0 in `"0..360"`. A longitude already inside the range is returned unchanged; -0.13 and 359.87
+  are the same point.
+- **Latitude** outside [-90, 90] follows `invalid_lat`: `"raise"` (the default) raises `ValueError` with the count and the first
+  bad value, `"clamp"` moves it to +-90, `"null"` makes it null.
+- **Null stays null and NaN stays NaN**, for both; NaN never counts as out of range. An infinite longitude becomes NaN.
+- Input can be Arrow arrays or chunked arrays or plain sequences; integers, float32 and numeric strings are converted to float64
+  (a string that is not a number raises `ValueError`). The result is two float64 Arrow arrays. It needs only pyarrow, not numpy.
+
+In `with_locations` the lookups use the normalised values, but the `lat` / `lon` columns you passed come back as you gave
+them. A location whose latitude is outside [-90, 90] (a bad row, or a table in another coordinate system) follows
+`with_locations(..., invalid_lat=...)`:
+
+| `invalid_lat` | the location |
+| --- | --- |
+| `"drop"` (default) | finds no grid point, so it has no rows, like a location outside the grid |
+| `"raise"` | `with_locations` raises `ValueError` with how many there are and the first one |
+| `"clamp"` | is looked up at +-90 (its `lat` column keeps your value) |
+
+`ZarrReader.extract_points` takes the same option. The output grid coordinates (`Longitudes`, `nearestlongitude`) keep following the file (0..360 for most GRIB2 grids);
+letting the caller choose their convention could be a later option.
 
 ### Station helpers
 
@@ -710,7 +746,7 @@ import gribtoarrow
 locations = pl.DataFrame({
     "name": ["London", "Edinburgh", "Cardiff"],
     "lat": [51.51, 55.95, 51.48],
-    "lon": [-0.13, -3.19, -3.18],             # -180..180 or 0..360
+    "lon": [-0.13, -3.19, -3.18],             # any longitude is wrapped (see "Latitude and longitude")
 })
 
 reader = gribtoarrow.open("gs://gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3",
@@ -1008,6 +1044,38 @@ above: one `ParquetWriter`, zstd 3, decode in the same thread.
 - `byte_stream_split` is off by default: it made HRRR 29 % smaller but GFS 2.5x and multi-grid 2x larger. lz4 / snappy were about
   10 % faster and 6-20 % larger than zstd; `float32` saved nothing on these files. See `benchmarks/RESULTS.md`.
 
+### Command line
+
+The `gribtoarrow` command reads GRIB (or Zarr) and writes tables without any Python code. Every command takes the same
+`--where KEY=VALUE[,VALUE...]` filter, and the output format follows the extension of `-o` (`.csv`, `.json`, `.parquet`,
+`.arrow`), or can be set with `-f`. Without `-o` the output goes to stdout as CSV, or as an aligned table for `info`.
+
+```console
+$ gribtoarrow info tests/ecmwfaifs0h.grib --where variable=2t
+$ gribtoarrow convert forecast.grib2 --where variable=2t,tp --where step=0,6 -o values.parquet
+$ gribtoarrow points forecast.grib2 --locations stations.csv --nearest valid -o values.csv
+$ gribtoarrow points forecast.grib2 --locations stations.csv --neighbours 4 --interpolate idw -f json
+```
+
+- `info` lists one row per field (variable, level, step, valid and reference time, member, grid) without decoding values.
+- `convert` writes every grid point of every field, one row each.
+- `points` writes the values at the locations of a CSV file (columns `lat` and `lon`, other columns are kept). It takes the
+  same options as `with_locations`: `--nearest valid`, `--max-distance`, `--neighbours`, `--interpolate idw` and `--local-time`.
+- `describe` prints the columns (name and type) of a command's output without the rows, so a script or an agent can read the
+  schema first: `gribtoarrow describe convert`, or `gribtoarrow describe points forecast.grib2 --locations stations.csv`.
+
+Three options keep output small and predictable. `--limit N` writes at most N rows (a note on stderr says how many were left
+out). `--key paramId --key gridType` adds the values of eccodes keys as columns of `info`. `-f jsonl` writes one JSON record per
+line. A `--where` that matches nothing prints a warning, or exits 4 with `--strict`.
+
+Exit status: 0 success, 1 another error (such as an output file that can't be written), 2 bad usage, 3 an input that
+is missing or can't be read, 4 nothing matched with `--strict`. With `--error-format json` (given before the command) errors go to
+stderr as `{"error": {"code": ..., "message": ...}}`.
+
+Every output starts with a `file` column, so several inputs can be told apart. The same tool runs as `python -m gribtoarrow`.
+The tests use local files. To download only some messages of a remote file, use `gribtoarrow.open(url, where=...)` from Python,
+which selects byte ranges through the index.
+
 ## Benchmarks
 
 gribtoarrow was compared with eccodes-python (the official ECMWF bindings) and xarray + cfgrib on high resolution NOAA data:
@@ -1160,7 +1228,10 @@ eccodes handle alive for as long as you hold it. Fluent methods configure the re
     - Rotated grids still use eccodes' search.
   - Locations outside a message's grid are dropped. `with_enabled_station_filtering(False)` turns this off, and a location outside
     the grid then raises a `GribException` instead of returning the value of a far away grid point.
-  - Longitudes may be given as -180..180 or 0..360; the `lon` you passed is returned unchanged. `nearestlongitude` is the
+  - Longitudes may be given in any convention (-180..180, 0..360, or further around): the lookup wraps them with
+    `normalise_lonlat`, so -0.13 and 359.87 pick the same grid point on every grid. A latitude outside [-90, 90] is dropped
+    like a location outside the grid (`invalid_lat="raise"` raises `ValueError` naming the column instead, and `"clamp"` looks it
+    up at +-90). The `lat` / `lon` you passed are returned unchanged. `nearestlongitude` is the
     longitude eccodes reports for the grid point (0..360 for most GRIB2 grids, -180..180 for GRIB1 and some grids).
   - A value equal to the message's `missingValue` is returned as null only when the message has a bitmap.
 - **`with_conversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
@@ -1237,6 +1308,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
   selects Zarr dimensions by coordinate value.
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
+- **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".
 - **Local time:** `with_locations(local_time=True)` appends `timezone` and `local_datetime` columns. New module `gribtoarrow.timezones` (`lookup`, `to_local`); `lookup` needs the optional extra `gribtoarrow[timezones]` (tzfpy).
 - **Geometry:** `geometry="point"` or `"wkb"` on `to_table`, `to_parquet`, `extract_points` and `extract_shapes` adds a GeoArrow `geometry` column, and `to_parquet` writes GeoParquet. New module `gribtoarrow.geometry` (`add_geometry`, `points`, `geometry_field`). See "Geometry for maps and GIS".
 - **Shapes:** `with_shapes` selects the grid points inside GeoJSON, shapefile, WKT / WKB or `__geo_interface__` polygons, for GRIB and Zarr, with labels, properties, `if_empty` and `cells=` ("centre", "touched" or "fraction"). `ZarrReader.extract_shapes` is the batched form. Shapefiles need the optional extra `gribtoarrow[shapes]` (pyshp). See "Selecting regions with shapes".

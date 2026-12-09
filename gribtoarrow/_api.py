@@ -110,6 +110,7 @@ class FieldReader(Protocol[_F_co]):
         neighbours: int = 1,
         interpolate: Literal["idw"] | None = None,
         local_time: bool = False,
+        invalid_lat: Literal["drop", "raise", "clamp"] = "drop",
     ) -> _R: ...
 
     def with_shapes(

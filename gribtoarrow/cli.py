@@ -1,0 +1,764 @@
+"""
+The ``gribtoarrow`` command line tool: ``info``, ``convert``, ``points`` and ``describe``.
+
+Every command reads GRIB (or Zarr) through `gribtoarrow.open`, applies the same ``--where`` selection, and writes a
+table as CSV, JSON, JSON lines, Parquet, Arrow IPC or aligned text. Each output has a ``file`` column first, so the
+output of several inputs can be told apart.
+
+    gribtoarrow info forecast.grib2 --where variable=2t,tp
+    gribtoarrow convert forecast.grib2 -o temperature.parquet --where variable=2t --limit 1000
+    gribtoarrow points forecast.grib2 --locations stations.csv --nearest valid -o values.csv
+    gribtoarrow describe points forecast.grib2 --locations stations.csv
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import math
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, NoReturn, TypeVar
+
+import pyarrow as pa
+import pyarrow.csv as pa_csv
+import pyarrow.parquet as pa_parquet
+from pyarrow import feather
+
+import gribtoarrow
+
+EXIT_OK = 0
+EXIT_ERROR = 1  # anything else: an output problem, an unexpected error
+EXIT_USAGE = 2  # a bad option or value (argparse also exits 2)
+EXIT_INPUT = 3  # a missing or unreadable input
+EXIT_NO_MATCH = 4  # --where matched nothing, with --strict
+
+_EXTENSIONS = {
+    ".csv": "csv",
+    ".json": "json",
+    ".jsonl": "jsonl",
+    ".ndjson": "jsonl",
+    ".parquet": "parquet",
+    ".pq": "parquet",
+    ".arrow": "arrow",
+    ".feather": "arrow",
+    ".ipc": "arrow",
+}
+_FORMATS = ("table", "csv", "json", "jsonl", "parquet", "arrow")
+_BINARY_FORMATS = ("parquet", "arrow")
+
+# Keys whose values are always text, so "10u" stays a string and is not read as a number.
+_STRING_KEYS = frozenset({"variable", "level_type", "shortName", "typeOfLevel"})
+_TIME_KEYS = frozenset({"valid_time", "reference_time"})
+
+_INFO_FIELDS: list[tuple[str, pa.DataType]] = [
+    ("file", pa.string()),
+    ("field", pa.int64()),
+    ("variable", pa.string()),
+    ("level_type", pa.string()),
+    ("level", pa.float64()),
+    ("step", pa.int64()),
+    ("valid_time", pa.timestamp("us")),
+    ("reference_time", pa.timestamp("us")),
+    ("member", pa.int64()),
+    ("units", pa.string()),
+    ("grid_id", pa.string()),
+]
+_INFO_FIELD_NAMES = frozenset(name for name, _ in _INFO_FIELDS)
+
+# The columns of `convert`. Used for an empty result, so it has the same columns as a non-empty one.
+_CONVERT_SCHEMA = pa.schema(
+    [
+        ("file", pa.string()),
+        ("message_id", pa.int64()),
+        ("shortName", pa.dictionary(pa.int8(), pa.string())),
+        ("parameterId", pa.int32()),
+        ("step", pa.int64()),
+        ("level", pa.int64()),
+        ("typeOfLevel", pa.dictionary(pa.int8(), pa.string())),
+        ("datetime", pa.timestamp("us")),
+        ("Latitudes", pa.float64()),
+        ("Longitudes", pa.float64()),
+        ("Values", pa.float64()),
+    ]
+)
+
+
+# The identifying columns that `points` writes before the located columns.
+_POINT_ID_FIELDS = [
+    pa.field("message_id", pa.int64()),
+    pa.field("shortName", pa.dictionary(pa.int8(), pa.string())),
+    pa.field("step", pa.int64()),
+    pa.field("level", pa.int64()),
+    pa.field("typeOfLevel", pa.dictionary(pa.int8(), pa.string())),
+]
+
+_LOCATION_ERRORS = (
+    gribtoarrow.NoSuchLocationsFileException,
+    gribtoarrow.InvalidCSVException,
+    gribtoarrow.InvalidSchemaException,
+)
+
+_T = TypeVar("_T")
+
+
+class CliError(Exception):
+    """A problem with the command line or the inputs, reported without a traceback."""
+
+    def __init__(
+        self, message: str, *, code: str = "error", status: int = EXIT_ERROR
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+def _usage(message: str) -> CliError:
+    return CliError(message, code="usage", status=EXIT_USAGE)
+
+
+# ---------------------------------------------------------------------------
+# selection
+# ---------------------------------------------------------------------------
+
+
+def _parse_value(key: str, text: str) -> Any:
+    if key in _STRING_KEYS:
+        return text
+    if key in _TIME_KEYS:
+        try:
+            return datetime.datetime.fromisoformat(text)
+        except ValueError as error:
+            raise _usage(f"{key}: {text!r} is not an ISO 8601 date or time") from error
+    for convert in (int, float):
+        try:
+            return convert(text)
+        except ValueError:
+            pass
+    return text
+
+
+def parse_where(items: Sequence[str] | None) -> dict[str, Any]:
+    """Turn ``KEY=VALUE[,VALUE...]`` options into the keyword arguments of ``FieldReader.where``."""
+    selection: dict[str, Any] = {}
+    for item in items or ():
+        key, separator, raw = item.partition("=")
+        if not separator or not key or not raw:
+            raise _usage(f"--where expects KEY=VALUE, got {item!r}")
+        if key in selection:
+            raise _usage(
+                f"--where {key} is given more than once; list the values with commas instead"
+            )
+        values = [_parse_value(key, text) for text in raw.split(",")]
+        selection[key] = values[0] if len(values) == 1 else values
+    return selection
+
+
+def _check_match(fields_kept: int, args: argparse.Namespace) -> None:
+    """Warn (or, with --strict, fail) when a --where selection kept no field.
+
+    This counts fields, not rows: a header-only locations file keeps its fields, so it is not "no match".
+    """
+    if fields_kept or not args.where:
+        return
+    message = "--where matched nothing: check the key names and values"
+    if args.strict:
+        raise CliError(message, code="no_match", status=EXIT_NO_MATCH)
+    print(f"gribtoarrow: warning: {message}", file=sys.stderr)
+
+
+def _apply_limit(table: pa.Table, limit: int | None) -> pa.Table:
+    if limit is None or table.num_rows <= limit:
+        return table
+    print(
+        f"gribtoarrow: note: showing {limit} of {table.num_rows} rows (--limit)",
+        file=sys.stderr,
+    )
+    return table.slice(0, limit)
+
+
+# ---------------------------------------------------------------------------
+# reading
+# ---------------------------------------------------------------------------
+
+
+def _unreadable(path: str, error: Exception) -> CliError:
+    return CliError(
+        f"cannot read {path}: {error}", code="unreadable_input", status=EXIT_INPUT
+    )
+
+
+def _read(path: str, action: Callable[[], _T], *, points: bool = False) -> _T:
+    """Run an action that reads the input (decoding happens here) and map its errors to exit status 3.
+
+    With ``points``, a ValueError is a bad option value (``--neighbours 0``, ``--interpolate idw`` with one
+    neighbour), so it is a usage error, and a locations file the library can't read is reported as such.
+    """
+    try:
+        return action()
+    except _LOCATION_ERRORS as error:
+        raise CliError(
+            f"cannot read the locations file: {error}",
+            code="bad_locations",
+            status=EXIT_INPUT,
+        ) from error
+    except ValueError as error:
+        if points:
+            raise _usage(str(error)) from error
+        raise
+    except (gribtoarrow.GribException, gribtoarrow.RangeRequestError, OSError) as error:
+        raise _unreadable(path, error) from error
+
+
+def _open(path: str, selection: dict[str, Any]) -> Any:
+    if not (
+        path.startswith(("http://", "https://", "s3://", "gs://"))
+        or Path(path).exists()
+    ):
+        raise CliError(f"no such file: {path}", code="no_such_file", status=EXIT_INPUT)
+    try:
+        reader = gribtoarrow.open(path)
+    except (gribtoarrow.GribException, ValueError) as error:
+        raise _unreadable(path, error) from error
+    return reader.where(**selection) if selection else reader
+
+
+def _info_schema(keys: Sequence[str]) -> pa.Schema:
+    return pa.schema([*_INFO_FIELDS, *((key, pa.string()) for key in keys)])
+
+
+def _key_text(field: Any, key: str) -> str | None:
+    lookup = getattr(
+        field, "try_get_key", None
+    )  # GRIB fields only; Zarr fields have no eccodes keys
+    value = lookup(key) if lookup is not None else None
+    return None if value is None else str(value)
+
+
+def _info_table(path: str, selection: dict[str, Any], keys: Sequence[str]) -> pa.Table:
+    rows = []
+    try:
+        for number, field in enumerate(_open(path, selection), start=1):
+            row: dict[str, Any] = {
+                "file": path,
+                "field": number,
+                "variable": field.variable,
+                "level_type": field.level_type,
+                "level": field.level,
+                "step": field.step,
+                "valid_time": field.valid_time,
+                "reference_time": field.reference_time,
+                "member": field.member,
+                "units": field.units,
+                "grid_id": field.grid_id,
+            }
+            for key in keys:
+                row[key] = _key_text(field, key)
+            rows.append(row)
+    except gribtoarrow.GribException as error:
+        raise _unreadable(path, error) from error
+    return pa.Table.from_pylist(rows, schema=_info_schema(keys))
+
+
+def _combine(paths: Sequence[str], tables: Sequence[pa.Table]) -> pa.Table:
+    """One table for all inputs, with the ``file`` column first."""
+    with_file = [
+        table.add_column(0, "file", pa.array([path] * table.num_rows, pa.string()))
+        for path, table in zip(paths, tables, strict=True)
+    ]
+    return pa.concat_tables(with_file, promote_options="permissive")
+
+
+def _points_reader(
+    path: str, selection: dict[str, Any], args: argparse.Namespace
+) -> Any:
+    locations = _locations_path(args)
+    return _open(path, selection).with_locations(
+        str(locations),
+        nearest=args.nearest,
+        max_distance=args.max_distance,
+        neighbours=args.neighbours,
+        interpolate=args.interpolate,
+        local_time=args.local_time,
+    )
+
+
+def _locations_path(args: argparse.Namespace) -> Path:
+    if not args.locations:
+        raise _usage("--locations CSV is required")
+    locations = Path(args.locations)
+    if not locations.is_file():
+        raise CliError(
+            f"no such locations file: {args.locations} (it must be a CSV with lat and lon columns)",
+            code="no_such_file",
+            status=EXIT_INPUT,
+        )
+    return locations
+
+
+# ---------------------------------------------------------------------------
+# writing
+# ---------------------------------------------------------------------------
+
+
+def _resolve_format(requested: str | None, output: str, default: str) -> str:
+    if requested is not None:
+        return requested
+    if output == "-":
+        return default
+    suffix = Path(output).suffix.lower()
+    if suffix in _EXTENSIONS:
+        return _EXTENSIONS[suffix]
+    raise _usage(
+        f"cannot tell the output format of {output!r} from its extension; use --format"
+    )
+
+
+def _cell(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _aligned_text(table: pa.Table) -> str:
+    """Columns padded to their widths, for reading in a terminal."""
+    names = table.column_names
+    columns = [
+        [_cell(value) for value in table.column(index).to_pylist()]
+        for index in range(table.num_columns)
+    ]
+    widths = [
+        max([len(name), *(len(cell) for cell in column)])
+        for name, column in zip(names, columns, strict=True)
+    ]
+    lines = [
+        "  ".join(
+            name.ljust(width) for name, width in zip(names, widths, strict=True)
+        ).rstrip()
+    ]
+    for row in range(table.num_rows):
+        cells = (
+            column[row].ljust(width)
+            for column, width in zip(columns, widths, strict=True)
+        )
+        lines.append("  ".join(cells).rstrip())
+    return "\n".join(lines) + "\n"
+
+
+def _json_value(value: Any) -> Any:
+    # NaN and infinity are not JSON; a missing value is null.
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _records(table: pa.Table) -> list[dict[str, Any]]:
+    return [
+        {key: _json_value(value) for key, value in row.items()}
+        for row in table.to_pylist()
+    ]
+
+
+def _json_text(table: pa.Table) -> str:
+    return json.dumps(_records(table), default=str) + "\n"
+
+
+def _jsonl_text(table: pa.Table) -> str:
+    return "".join(json.dumps(record, default=str) + "\n" for record in _records(table))
+
+
+def _emit(data: bytes, output: str) -> None:
+    if output != "-":
+        Path(output).write_bytes(data)
+        return
+    sys.stdout.flush()
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        buffer.write(data)
+        buffer.flush()
+    else:
+        sys.stdout.write(data.decode())
+
+
+def _write(table: pa.Table, output: str, fmt: str) -> None:
+    if fmt in _BINARY_FORMATS and output == "-":
+        raise _usage(
+            f"{fmt} is binary: give a file name with -o instead of writing to stdout"
+        )
+    try:
+        if fmt == "parquet":
+            pa_parquet.write_table(table, output)
+        elif fmt == "arrow":
+            feather.write_feather(table, output)
+        elif fmt == "csv":
+            sink = pa.BufferOutputStream()
+            pa_csv.write_csv(table, sink)
+            _emit(sink.getvalue().to_pybytes(), output)
+        elif fmt == "json":
+            _emit(_json_text(table).encode(), output)
+        elif fmt == "jsonl":
+            _emit(_jsonl_text(table).encode(), output)
+        else:
+            _emit(_aligned_text(table).encode(), output)
+    except BrokenPipeError:  # the reader went away, as with `... | head`
+        raise
+    except OSError as error:
+        raise CliError(
+            f"cannot write {output}: {error.strerror or error}", code="output_error"
+        ) from error
+
+
+# ---------------------------------------------------------------------------
+# commands
+# ---------------------------------------------------------------------------
+
+
+def _cmd_info(args: argparse.Namespace) -> int:
+    fmt = _resolve_format(args.format, args.output, "table")
+    selection = parse_where(args.where)
+    keys = list(dict.fromkeys(args.key or ()))
+    for key in keys:
+        if key in _INFO_FIELD_NAMES:
+            raise _usage(
+                f"--key {key} clashes with a column of info; choose another key"
+            )
+    tables = [_info_table(path, selection, keys) for path in args.inputs]
+    table = pa.concat_tables(tables, promote_options="permissive")
+    _check_match(table.num_rows, args)  # one row per field
+    _write(_apply_limit(table, args.limit), args.output, fmt)
+    return EXIT_OK
+
+
+def _fields_kept(paths: Sequence[str], selection: dict[str, Any]) -> int:
+    """How many fields the selection keeps, over all inputs. Reads the headers only, no values."""
+    return sum(
+        _read(path, lambda: sum(1 for _ in _open(path, selection))) for path in paths
+    )
+
+
+def _cmd_convert(args: argparse.Namespace) -> int:
+    fmt = _resolve_format(args.format, args.output, "csv")
+    selection = parse_where(args.where)
+    _check_match(_fields_kept(args.inputs, selection), args)
+    tables = [
+        _read(path, lambda: _open(path, selection).to_table()) for path in args.inputs
+    ]
+    table = _combine(args.inputs, tables)
+    _write(_apply_limit(table, args.limit), args.output, fmt)
+    return EXIT_OK
+
+
+def _cmd_points(args: argparse.Namespace) -> int:
+    fmt = _resolve_format(args.format, args.output, "csv")
+    selection = parse_where(args.where)
+    _locations_path(args)
+    _check_match(_fields_kept(args.inputs, selection), args)
+    tables = [
+        _read(
+            path,
+            lambda: _points_reader(path, selection, args).to_table(),
+            points=True,
+        )
+        for path in args.inputs
+    ]
+    table = _combine(args.inputs, tables)
+    _write(_apply_limit(table, args.limit), args.output, fmt)
+    return EXIT_OK
+
+
+def _schema_table(schema: pa.Schema) -> pa.Table:
+    """A table with one row per column of ``schema``: its name and type."""
+    return pa.Table.from_pylist(
+        [{"column": field.name, "type": str(field.type)} for field in schema],
+        schema=pa.schema([("column", pa.string()), ("type", pa.string())]),
+    )
+
+
+def _points_schema(
+    path: str, selection: dict[str, Any], args: argparse.Namespace
+) -> pa.Schema | None:
+    """The columns `points` writes for this input, read from its first matching field (its values are decoded)."""
+    field = next(iter(_points_reader(path, selection, args)), None)
+    if field is None:
+        return None
+    # the same columns, in the same order, as the to_table() of a points reader
+    return pa.schema(
+        [
+            pa.field("file", pa.string()),
+            *_POINT_ID_FIELDS,
+            *field.get_data_with_locations().schema,
+        ]
+    )
+
+
+def _cmd_describe(args: argparse.Namespace) -> int:
+    fmt = _resolve_format(args.format, args.output, "table")
+    if args.what in ("info", "convert"):
+        if args.inputs or args.where:
+            raise _usage(
+                f"describe {args.what} takes no FILE or --where: its columns are fixed"
+            )
+        schema = _info_schema([]) if args.what == "info" else _CONVERT_SCHEMA
+    else:
+        if not args.inputs:
+            raise _usage(
+                "describe points needs a FILE, to find the columns of its values"
+            )
+        _locations_path(args)
+        selection = parse_where(args.where)
+        schema = _read(
+            args.inputs[0],
+            lambda: _points_schema(args.inputs[0], selection, args),
+            points=True,
+        )
+        if schema is None:
+            if args.strict:
+                raise CliError(
+                    "--where matched no fields, so there are no columns to describe",
+                    code="no_match",
+                    status=EXIT_NO_MATCH,
+                )
+            raise CliError(
+                "--where matched no fields, so there are no columns to describe"
+            )
+    _write(_schema_table(schema), args.output, fmt)
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# argument parsing
+# ---------------------------------------------------------------------------
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
+def _add_inputs(parser: argparse.ArgumentParser, required: bool = True) -> None:
+    parser.add_argument(
+        "inputs",
+        nargs="+" if required else "*",
+        metavar="FILE",
+        help="GRIB or Zarr input: a path or an https:// URL",
+    )
+
+
+def _add_where(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--where",
+        action="append",
+        metavar="KEY=VALUE[,VALUE...]",
+        help="keep only matching fields; repeat for other keys. KEY is a field attribute (variable, level, level_type, "
+        "step, member, valid_time, reference_time) or any eccodes key, e.g. --where paramId=130,167",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help=f"exit {EXIT_NO_MATCH} when --where matches nothing (otherwise a warning is printed)",
+    )
+
+
+def _add_output(parser: argparse.ArgumentParser, default_output: str) -> None:
+    parser.add_argument(
+        "-o",
+        "--output",
+        default="-",
+        metavar="FILE",
+        help=f"file to write (the format follows its extension); - writes to stdout (default: {default_output})",
+    )
+    parser.add_argument(
+        "-f",
+        "--format",
+        choices=_FORMATS,
+        help="output format, overriding the extension of --output",
+    )
+
+
+def _add_limit(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--limit",
+        type=_positive_int,
+        metavar="N",
+        help="write at most N rows (0 writes only the header); a note on stderr says how many were left out. "
+        "The input is still decoded in full, so this limits the output, not the time taken",
+    )
+
+
+def _add_points_options(
+    parser: argparse.ArgumentParser, locations_required: bool
+) -> None:
+    parser.add_argument(
+        "--locations",
+        required=locations_required,
+        metavar="CSV",
+        help="CSV with lat and lon columns",
+    )
+    parser.add_argument(
+        "--nearest",
+        choices=("cell", "valid"),
+        default="cell",
+        help="cell: the nearest grid point (default); valid: the nearest grid point that has a value",
+    )
+    parser.add_argument(
+        "--max-distance",
+        type=float,
+        metavar="KM",
+        help="ignore grid points farther than this (75 km with --nearest valid)",
+    )
+    parser.add_argument(
+        "--neighbours",
+        type=int,
+        default=1,
+        metavar="K",
+        help="the K nearest grid points, one row each (default 1)",
+    )
+    parser.add_argument(
+        "--interpolate",
+        choices=("idw",),
+        help="one row per location: inverse distance weighted mean of its neighbours (needs --neighbours 2 or more)",
+    )
+    parser.add_argument(
+        "--local-time",
+        action="store_true",
+        help="add timezone and local_datetime columns (needs gribtoarrow[timezones])",
+    )
+
+
+_EPILOG = f"""exit status:
+  0  success (a --where that matches nothing is a warning, unless --strict)
+  1  any other error, such as an output file that can't be written
+  2  bad usage: an unknown option, a malformed --where, an unknown output format
+  3  an input that is missing or can't be read as GRIB or Zarr
+  {EXIT_NO_MATCH}  --where matched nothing, with --strict
+"""
+
+
+_error_format = (
+    "text"  # set by main() before parsing, so argparse errors follow --error-format too
+)
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    """argparse reports usage errors itself; with --error-format json they are reported as JSON instead."""
+
+    def error(self, message: str) -> NoReturn:
+        if _error_format == "json":
+            _report("usage", message, "json")
+            raise SystemExit(EXIT_USAGE)
+        super().error(message)
+
+
+def _error_format_in(argv: Sequence[str]) -> str:
+    for index, item in enumerate(argv):
+        if item == "--error-format" and index + 1 < len(argv):
+            return argv[index + 1]
+        if item.startswith("--error-format="):
+            return item.partition("=")[2]
+    return "text"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = _ArgumentParser(
+        prog="gribtoarrow",
+        description="Read GRIB files and write their values as tables: CSV, JSON, JSON lines, Parquet or Arrow IPC.",
+        epilog=_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {gribtoarrow.__version__}"
+    )
+    parser.add_argument(
+        "--error-format",
+        choices=("text", "json"),
+        default="text",
+        help="how errors are written to stderr: text, or a JSON object with a code and a message "
+        "(give this before the command)",
+    )
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    info = commands.add_parser(
+        "info",
+        help="list the fields of GRIB files, one row each",
+        description="One row per field, without decoding values.",
+    )
+    _add_inputs(info)
+    _add_where(info)
+    _add_output(info, default_output="a table on stdout")
+    _add_limit(info)
+    info.add_argument(
+        "--key",
+        action="append",
+        metavar="KEY",
+        help="add a column with the value of an eccodes key (repeatable), e.g. --key paramId --key gridType",
+    )
+    info.set_defaults(handler=_cmd_info)
+
+    convert = commands.add_parser(
+        "convert",
+        help="write the decoded values of the fields",
+        description="Every grid point of every field, one row each.",
+    )
+    _add_inputs(convert)
+    _add_where(convert)
+    _add_output(convert, default_output="CSV on stdout")
+    _add_limit(convert)
+    convert.set_defaults(handler=_cmd_convert)
+
+    points = commands.add_parser(
+        "points",
+        help="write the values at a list of locations",
+        description="Values at the locations of a CSV file (columns lat and lon; other columns are kept).",
+    )
+    _add_inputs(points)
+    _add_where(points)
+    _add_output(points, default_output="CSV on stdout")
+    _add_limit(points)
+    _add_points_options(points, locations_required=True)
+    points.set_defaults(handler=_cmd_points)
+
+    describe = commands.add_parser(
+        "describe",
+        help="print the columns (name and type) of a command's output, without the rows",
+        description="For info and convert the columns are fixed. For points they depend on the options, so give a FILE "
+        "and the same options; the first field is read to find them.",
+    )
+    describe.add_argument(
+        "what", choices=("info", "convert", "points"), metavar="COMMAND"
+    )
+    _add_inputs(describe, required=False)
+    _add_where(describe)
+    _add_output(describe, default_output="a table on stdout")
+    _add_points_options(describe, locations_required=False)
+    describe.set_defaults(handler=_cmd_describe)
+    return parser
+
+
+def _report(code: str, message: str, error_format: str) -> None:
+    if error_format == "json":
+        print(
+            json.dumps({"error": {"code": code, "message": message}}), file=sys.stderr
+        )
+    else:
+        print(f"gribtoarrow: error: {message}", file=sys.stderr)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    global _error_format
+    raw = list(sys.argv[1:] if argv is None else argv)
+    _error_format = _error_format_in(raw)
+    args = build_parser().parse_args(raw)
+    try:
+        return args.handler(args)
+    except (
+        BrokenPipeError
+    ):  # the reader went away, as with `gribtoarrow convert ... | head`
+        return EXIT_OK
+    except CliError as error:
+        _report(error.code, str(error), args.error_format)
+        return error.status
+    except Exception as error:  # one line with the exception type, not a traceback
+        _report("error", f"{type(error).__name__}: {error}", args.error_format)
+        return EXIT_ERROR

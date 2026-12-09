@@ -400,7 +400,7 @@ def to_parquet(
         if single_file and writer.messages == 0:
             # an empty file with the to_table schema, so that readers still get the columns
 
-            empty = reader._empty_table()
+            empty = reader._empty_table(use_locations)
             if row_geometry is not None:
                 empty = _geometry._for_reader(empty, row_geometry, geometry_point)
             writer.write_single(_names.apply(empty, names))

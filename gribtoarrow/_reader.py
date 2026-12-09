@@ -29,7 +29,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
-from . import _core, _gridio, _names
+from . import _coords, _core, _gridio, _names
 from . import geometry as _geometry
 from . import grid as _grid
 from . import shapes as _shapes
@@ -165,6 +165,10 @@ def _cast_columns(table: pa.Table, field_types: dict[str, pa.DataType]) -> pa.Ta
     return table
 
 
+def _combine(values: pa.Array | pa.ChunkedArray) -> pa.Array:
+    return values.combine_chunks() if isinstance(values, pa.ChunkedArray) else values
+
+
 def _micros_to_datetime(micros: int) -> datetime.datetime:
     # naive datetime holding the UTC wall clock fields (never depends on the local time zone)
     return _EPOCH + datetime.timedelta(microseconds=micros)
@@ -215,12 +219,61 @@ def _message_table(message: GribMessage, with_locations: bool) -> pa.Table:
         "typeOfLevel": _repeat_string(message.get_string_parameter_or_default("typeOfLevel", ""), n),
         "datetime": _repeat(core.getObsDateMicros(), pa.timestamp("us"), n),
     }
+    return _prepend_identity(data, identity)
+
+
+def _prepend_identity(data: pa.Table, identity: dict[str, pa.Array]) -> pa.Table:
+    """``data`` with the identifying columns of `to_table` in front (those it does not already have)."""
+    identity = dict(identity)
     for name in data.column_names:  # the location columns already hold parameterId and datetime
         identity.pop(name, None)
     table = data
     for position, (name, column) in enumerate(identity.items()):
         table = table.add_column(position, name, column)
     return table
+
+
+#: The columns of a location result after ``datetime`` (``rank`` follows them with several neighbours, not
+#: interpolated): the types of the nearest point tables of the core and of `_zarr_locations`
+_LOCATION_TAIL: dict[str, pa.DataType] = {
+    "distance": pa.float64(),
+    "nearestlatitude": pa.float64(),
+    "nearestlongitude": pa.float64(),
+    "value": pa.float64(),
+}
+_RANK_TYPE = pa.int32()
+#: The columns of a shape result after ``datetime``
+_SHAPE_TAIL: dict[str, pa.DataType] = {"latitude": pa.float64(), "longitude": pa.float64(), "value": pa.float64()}
+#: The type of the ``fraction`` column of ``with_shapes(cells="fraction")``
+_FRACTION_TYPE = pa.float32()
+
+
+def _located_columns(
+    passthrough: pa.Table,
+    n: int,
+    head: tuple[Any, Any, Any, Any],
+    tail: list[tuple[str, Any]],
+) -> pa.Table:
+    """The pass through columns, parameterId, modelNo, forecast_date, datetime (``head``: their values, repeated
+    ``n`` times), then `tail`: the columns of `get_data_with_locations` and `get_data_in_shapes` of every format, and
+    of their empty results."""
+    parameter_id, model_number, forecast_date, valid = head
+    timestamp = pa.timestamp("us")
+    names = list(passthrough.column_names)
+    columns: list[Any] = list(passthrough.columns)
+    for name, column in (
+        ("parameterId", _repeat(parameter_id, pa.int32(), n)),
+        ("modelNo", _repeat(model_number, pa.uint8(), n)),
+        ("forecast_date", _repeat(forecast_date, timestamp, n)),
+        ("datetime", _repeat(valid, timestamp, n)),
+        *tail,
+    ):
+        names.append(name)
+        columns.append(column)
+    return pa.Table.from_arrays(
+        [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns],
+        names=names,
+    )
 
 
 def _layout(message: GribMessage, n: int) -> tuple[int, int] | None:
@@ -587,22 +640,9 @@ class GribMessage:
     def _located_table(self, passthrough: pa.Table, n: int, tail: list[tuple[str, Any]]) -> pa.Table:
         """The pass through columns, parameterId, modelNo, forecast_date, datetime, then `tail` (shared by
         `get_data_with_locations` and `get_data_in_shapes`)."""
-        timestamp = pa.timestamp("us")
-        names = list(passthrough.column_names)
-        columns = list(passthrough.columns)
-        for name, column in (
-            ("parameterId", _repeat(self._core.getParameterId(), pa.int32(), n)),
-            ("modelNo", _repeat(self._core.getModelNumber(), pa.uint8(), n)),
-            ("forecast_date", _repeat(self._core.getChronoDateMicros(), timestamp, n)),
-            ("datetime", _repeat(self._core.getObsDateMicros(), timestamp, n)),
-            *tail,
-        ):
-            names.append(name)
-            columns.append(column)
-        return pa.Table.from_arrays(
-            [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns],
-            names=names,
-        )
+        core = self._core
+        head = (core.getParameterId(), core.getModelNumber(), core.getChronoDateMicros(), core.getObsDateMicros())
+        return _located_columns(passthrough, n, head, tail)
 
     def get_data_in_shapes(self, *, names: ColumnNames | None = None) -> pa.Table:
         """
@@ -1106,7 +1146,8 @@ class _BaseReader(Generic[_F]):
     A format supplies, in a subclass:
 
     * `_start_iteration` and `_next_field`: enumerate the fields (``_next_field`` raises ``StopIteration``);
-    * `_field_table` and `_empty_table`: the decoded rows of one field with its identifying columns, as in `to_table`;
+    * `_field_table`: the decoded rows of one field with its identifying columns, as in `to_table`;
+    * `_empty_grid_table` (and `_identity_types` if they differ): the columns of `to_table` when no field matched;
     * `_apply_locations`: hand the (already validated) lat / lon columns to the decoder;
     * `_raw_key`: the value of a format specific key of a field, for ``where(<key>=...)``.
     """
@@ -1147,8 +1188,40 @@ class _BaseReader(Generic[_F]):
     def _field_table(self, field: _F, with_locations: bool) -> pa.Table:
         raise NotImplementedError
 
-    def _empty_table(self) -> pa.Table:
+    def _empty_grid_table(self) -> pa.Table:
+        """The result of `to_table` without locations or shapes when no field matched."""
         raise NotImplementedError
+
+    def _identity_types(self) -> dict[str, pa.DataType]:
+        """The types of the identifying columns that `_field_table` puts in front of the data."""
+        return _ID_FIELDS
+
+    def _empty_table(self, with_locations: bool) -> pa.Table:
+        """What `_field_table` gives, with no rows and without reading any field: the result of `to_table` when no
+        field matched, with the same columns as when one did."""
+        if not with_locations or not self._selects_points():
+            return self._empty_grid_table()
+        identity = {name: pa.array([], t) for name, t in self._identity_types().items()}
+        return _prepend_identity(self._empty_selection(), identity)
+
+    def _empty_selection(self) -> pa.Table:
+        """`get_data_with_locations` / `get_data_in_shapes` (legacy names) with no rows."""
+        shapes = self._shapes
+        if shapes is not None:
+            passthrough = shapes.passthrough.slice(0, 0)
+            if shapes.cells == "fraction":
+                passthrough = passthrough.add_column(2, "fraction", pa.array([], _FRACTION_TYPE))
+            tail = dict(_SHAPE_TAIL)
+        else:
+            assert self._locations is not None
+            passthrough = self._locations.slice(0, 0)
+            tail = dict(_LOCATION_TAIL)
+            if self._location_options.rank:
+                tail["rank"] = _RANK_TYPE
+        table = _located_columns(
+            passthrough, 0, (None, None, None, None), [(name, pa.array([], t)) for name, t in tail.items()]
+        )
+        return table if shapes is not None else self._with_local_time(table)
 
     def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: _LocationOptions) -> None:
         raise NotImplementedError
@@ -1177,6 +1250,7 @@ class _BaseReader(Generic[_F]):
         neighbours: int = 1,
         interpolate: Literal["idw"] | None = None,
         local_time: bool = False,
+        invalid_lat: _coords.InvalidLocationLat = "drop",
     ) -> _R:
         """
         Adds locations which will be filtered in each message.
@@ -1211,6 +1285,13 @@ class _BaseReader(Generic[_F]):
             ``datetime`` (UTC) as wall time in that zone). The zone is looked up once per location, so every row
             of a location (``neighbours``, ``interpolate``, null rows) has the same ``timezone``. Needs the optional
             dependency tzfpy (``pip install "gribtoarrow[timezones]"``), so a missing tzfpy raises ImportError here.
+        invalid_lat : {"drop", "raise", "clamp"}
+            What to do with a location whose latitude is outside [-90, 90] (a bad row, or coordinates in another
+            system). ``"drop"`` (default): it finds no grid point, so it has no rows, like a location outside the
+            grid. ``"raise"``: `with_locations` raises ``ValueError`` giving how many there are and the first one.
+            ``"clamp"``: the latitude is moved to +-90 for the lookup (the ``lat`` column keeps your value).
+            Longitudes need no option: any value is wrapped (see `normalise_lonlat`), so -0.13 and 359.87 are
+            the same place.
 
         Returns
         -------
@@ -1236,6 +1317,7 @@ class _BaseReader(Generic[_F]):
         if self._shapes is not None:
             raise ValueError(_SHAPES_AND_LOCATIONS)
         options = _location_options(nearest, max_distance, neighbours, interpolate)
+        lat_policy = _coords.location_policy(invalid_lat)
         if not isinstance(local_time, bool):
             raise TypeError(f"local_time must be True or False, got {local_time!r}")
         if isinstance(locations, (str, os.PathLike)):
@@ -1256,7 +1338,15 @@ class _BaseReader(Generic[_F]):
         if local_time:
             zones = self._location_zone_table(table)
         self._location_options = options
-        self._apply_locations(table.column("lat").combine_chunks(), table.column("lon").combine_chunks(), options)
+        # The lookups use the coordinates normalised by `normalise_lonlat` (a latitude outside [-90, 90] follows
+        # invalid_lat: dropped as a null latitude, raised naming the column, or clamped). The longitude is wrapped into 0..360, the convention of the nearest point search (it measures
+        # distances from the longitude taken to 0..360), so -0.13 and 359.87 find the same grid point. The `lat` / `lon`
+        # columns you passed are only passed through, as given.
+        lat, lon = _coords.normalise_lonlat(
+            table.column("lat"), table.column("lon"), lon_range="0..360", invalid_lat=lat_policy,
+            _names=("column 'lat'", "column 'lon'"),
+        )
+        self._apply_locations(_combine(lat), _combine(lon), options)
         self._locations = table
         self._location_zones = zones
         return self
@@ -1270,7 +1360,8 @@ class _BaseReader(Generic[_F]):
         keys = table.column("surrogate_key").combine_chunks()
         if len(keys.unique()) != len(keys):
             raise ValueError("local_time=True needs a unique surrogate_key for every location")
-        zones = _timezones.lookup(table.column("lat").combine_chunks(), table.column("lon").combine_chunks())
+        lat, lon = _coords.normalise_lonlat(table.column("lat"), table.column("lon"), invalid_lat="null")
+        zones = _timezones.lookup(_combine(lat), _combine(lon))
         return keys, zones
 
     def _with_local_time(self, table: pa.Table) -> pa.Table:
@@ -1581,7 +1672,7 @@ class _BaseReader(Generic[_F]):
             )
         )
         if not tables:
-            return _names.apply(self._geometry_table(self._empty_table(), geometry, geometry_point), names)
+            return _names.apply(self._geometry_table(self._empty_table(use_locations), geometry, geometry_point), names)
         return _names.apply(pa.concat_tables(tables), names)
 
     def to_parquet(
@@ -1768,8 +1859,12 @@ class GribReader(_BaseReader[GribMessage]):
     def _field_table(self, field: GribMessage, with_locations: bool) -> pa.Table:
         return _message_table(field, with_locations)
 
-    def _empty_table(self) -> pa.Table:
-        return pa.table({name: pa.array([], type) for name, type in _ID_FIELDS.items()})
+    def _empty_grid_table(self) -> pa.Table:
+        # the same columns as a result with fields: the identity, then the grid's Latitudes, Longitudes and Values
+        columns: dict[str, pa.Array] = {name: pa.array([], type) for name, type in _ID_FIELDS.items()}
+        for name in ("Latitudes", "Longitudes", "Values"):
+            columns[name] = pa.array([], pa.float64())
+        return pa.table(columns)
 
     def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: _LocationOptions) -> None:
         self._core.setLocations(lat, lon)
