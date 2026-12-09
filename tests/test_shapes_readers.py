@@ -118,7 +118,7 @@ def test_properties_and_fraction_column_position():
 def test_to_table_prepends_the_identity_columns():
     reader = GribReader(NORWAY).with_shapes(NORWAY_SHAPES["a"])
     table = reader.to_table(max_workers=2)
-    assert table.schema.names[:5] == ["message_id", "shortName", "step", "level", "typeOfLevel"]
+    assert table.schema.names[:6] == ["message_id", "shortName", "step", "startStep", "level", "typeOfLevel"]
     assert "shape_id" in table.schema.names and "latitude" in table.schema.names
     assert "Latitudes" not in table.schema.names
     assert table.num_rows > 0

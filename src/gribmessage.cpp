@@ -206,6 +206,14 @@ namespace {
         return getStringParameter("stepRange");
     }
 
+    long GribMessage::getStartStep() {
+        return getNumericParameterOrDefault("startStep", getStep());
+    }
+
+    string GribMessage::getStepType() {
+        return getStringParameterOrDefault("stepType", "instant");
+    }
+
     long GribMessage::getEditionNumber() {
         return getNumericParameter("editionNumber");
     }

@@ -78,6 +78,11 @@ class GribMessage
         std::string getStepUnits();
         std::string getDataType();
         std::string getStepRange();
+        // Start of the time window of a statistical field (accumulation, average, max, min), in stepUnits;
+        // equal to getStep() for instantaneous fields
+        long getStartStep();
+        // instant, accum, avg, max, min, ... (ecCodes stepType)
+        std::string getStepType();
         long getEditionNumber();
         long getNumberOfPoints();
         long getGridDefinitionTemplateNumber();

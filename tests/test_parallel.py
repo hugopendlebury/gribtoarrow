@@ -151,15 +151,15 @@ class TestToTable:
         table = GribReader(path).to_table(max_workers=workers)
         sequential = list(GribReader(path))
         assert table.num_rows == sum(m.get_data().num_rows for m in sequential)
-        ids = ["message_id", "shortName", "parameterId", "step", "level", "typeOfLevel", "datetime"]
-        assert table.column_names[:7] == ids
+        ids = ["message_id", "shortName", "parameterId", "step", "startStep", "level", "typeOfLevel", "datetime"]
+        assert table.column_names[:8] == ids
         df = pl.from_arrow(table)
         assert df["message_id"].unique(maintain_order=True).to_list() == [m.get_grib_message_id() for m in sequential]
         first = df.filter(pl.col("message_id") == sequential[0].get_grib_message_id())
         assert first["shortName"][0] == sequential[0].get_short_name()
         assert first["parameterId"][0] == sequential[0].get_parameter_id()
         assert first["datetime"][0] == sequential[0].get_obs_date()
-        _same(table.select(table.column_names[7:]).slice(0, first.height), sequential[0].get_data())
+        _same(table.select(table.column_names[8:]).slice(0, first.height), sequential[0].get_data())
 
     @pytest.mark.parametrize("workers", WORKERS)
     def test_locations(self, resource, workers):
@@ -167,7 +167,7 @@ class TestToTable:
         table = _reader(resource, name, True).to_table(max_workers=workers)
         expected = pa.concat_tables([m.get_data_with_locations() for m in _reader(resource, name, True)])
         assert table.num_rows == expected.num_rows > 0
-        assert table.column_names[:5] == ["message_id", "shortName", "step", "level", "typeOfLevel"]
+        assert table.column_names[:6] == ["message_id", "shortName", "step", "startStep", "level", "typeOfLevel"]
         # the identifying columns come first, the rest is get_data_with_locations
         _same(table.select(expected.column_names), expected)
         assert table.column_names.count("parameterId") == 1

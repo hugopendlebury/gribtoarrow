@@ -110,6 +110,7 @@ def test_empty_grib_without_locations_keeps_its_schema():
         "shortName",
         "parameterId",
         "step",
+        "startStep",
         "level",
         "typeOfLevel",
         "datetime",

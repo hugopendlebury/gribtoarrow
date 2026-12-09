@@ -373,6 +373,7 @@ def test_to_table_columns():
         "shortName",
         "parameterId",
         "step",
+        "startStep",
         "level",
         "typeOfLevel",
         "datetime",
