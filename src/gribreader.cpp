@@ -127,6 +127,28 @@ std::unique_ptr<GribMessage> GribReader::readMessage(bool failIfNoMessage) {
     return std::make_unique<GribMessage>(this, h, nextMessageId++);
 }
 
+std::unique_ptr<GribMessage> GribReader::messageAt(long offset, long messageId) {
+    std::lock_guard<std::mutex> lock(iterationMutex);
+    long position = ftell(fin);
+    if (offset < 0 || fseek(fin, offset, SEEK_SET) != 0) {
+        std::ostringstream oss;
+        oss << "Unable to seek to offset " << offset << " in " << filepath;
+        throw GribException(oss.str());
+    }
+    int err = 0;
+    codes_handle* h = codes_handle_new_from_file(0, fin, PRODUCT_GRIB, &err);
+    fseek(fin, position, SEEK_SET);
+    if (h == nullptr && err == 0) {
+        return nullptr; // no message from there to the end of the file
+    }
+    if (h == nullptr) {
+        std::ostringstream oss;
+        oss << "No grib message at offset " << offset << " in " << filepath << " (error code " << err << ")";
+        throw GribException(oss.str());
+    }
+    return std::make_unique<GribMessage>(this, h, messageId);
+}
+
 void GribReader::startIteration() {
     std::lock_guard<std::mutex> lock(iterationMutex);
     if (isRepeatable) {

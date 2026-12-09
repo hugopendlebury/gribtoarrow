@@ -8,6 +8,7 @@ Arrow data through the Arrow PyCapsule protocol. This module uses only pyarrow's
 from __future__ import annotations
 
 import datetime
+import functools
 import math
 import os
 import threading
@@ -1205,6 +1206,30 @@ def _cells_code(cells: str) -> int:
     return ("centre", "touched", "fraction").index(cells)
 
 
+_M = TypeVar("_M", bound=Callable[..., Any])
+
+
+def _recorded(method: _M) -> _M:
+    """Records a configuring call (``with_locations`` ...) so that `_replay_into` can configure another reader alike:
+    the readers of the other files a derived field reads from. Calls made by another configuring method are not
+    recorded again."""
+
+    @functools.wraps(method)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        depth = self.__dict__.get("_recording", 0)
+        self._recording = depth + 1
+        try:
+            result = method(self, *args, **kwargs)
+        finally:
+            self._recording = depth
+        if depth == 0:
+            self._replay.append((name, args, kwargs))
+        return result
+
+    name: str = getattr(method, "__name__")
+    return cast(_M, wrapper)
+
+
 class _BaseReader(Generic[_F]):
     """
     What is not specific to one file format: iteration with ``where`` filtering, the parallel `map`, `to_table`
@@ -1245,6 +1270,11 @@ class _BaseReader(Generic[_F]):
         self._location_zones = None
         self._conversions = {}
         self._predicates = []
+        # with_derived: the derivations, and the plan of the current iteration
+        self._derived: Any = None
+        self._derived_state: Any = None
+        # the configuring calls, replayed on the readers of other files that derived fields read from
+        self._replay: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
 
     # hooks of the formats
 
@@ -1255,8 +1285,77 @@ class _BaseReader(Generic[_F]):
         """The next field, raising ``StopIteration`` at the end."""
         raise NotImplementedError
 
-    def _field_table(self, field: _F, with_locations: bool) -> pa.Table:
+    def _format_field_table(self, field: _F, with_locations: bool) -> pa.Table:
+        """The rows of a field of the format with the identifying columns of `to_table` in front."""
         raise NotImplementedError
+
+    def _field_table(self, field: _F, with_locations: bool) -> pa.Table:
+        """The rows `to_table` writes for a field (a derived one too), with a ``derived`` column when
+        ``with_derived`` is set."""
+        from ._derived import DerivedField, mark
+
+        if isinstance(field, DerivedField):
+            table = field._table(self, with_locations)
+        else:
+            table = self._format_field_table(field, with_locations)
+        return table if self._derived is None else mark(table, isinstance(field, DerivedField))
+
+    def _replay_into(self, other: Any) -> None:
+        """Configures ``other`` (a reader of another file) with this reader's locations, shapes and conversions."""
+        for name, args, kwargs in self._replay:
+            getattr(other, name)(*args, **kwargs)
+
+    def with_derived(
+        self: _R,
+        *derivations: Any,
+        original: Literal["retain", "drop"] = "retain",
+        search: Any = "directory",
+    ) -> _R:
+        """
+        Adds derived fields to the fields this reader yields: de-accumulated amounts, time-weighted means or max / min
+        over windows, computed from the fields of the same variable, level, member, grid and run.
+
+        Parameters
+        ----------
+        *derivations
+            Made by `gribtoarrow.deaccumulated`, `gribtoarrow.averaged` or `gribtoarrow.combined_extremes`.
+        original : "retain" or "drop", default "retain"
+            Keep the fields the derived ones are computed from, or yield only the derived ones in their place (other
+            variables are yielded either way). With "retain", a window which is a field of the source (a GFS
+            ``0-3``) is yielded once, as the field.
+        search : "directory", "file", or paths / glob patterns, default "directory"
+            Where to look for the fields a window needs that this file lacks (GFS and HRRR publish one file per step):
+            the GRIB files of the same directory whose first message is of the same run and centre, this file only,
+            or the given files.
+
+        Returns
+        -------
+        This reader, so calls can be chained.
+
+        Notes
+        -----
+        When iteration starts (`__iter__`, `map`, `to_table`, `to_parquet`) the headers are scanned without decoding
+        and the windows planned; a window which can't be computed raises then (see ``on_gap``). Iteration then follows
+        the file: each derived field comes right after the field its window ends on, and decodes its inputs only when
+        its data are asked for, so nothing is held between fields. Derived fields have ``derived = True``; tables get a
+        ``derived`` column, and a null ``message_id`` for derived rows.
+        """
+        from . import _derived
+
+        self._derived = _derived.configure(derivations, original, search)
+        return self
+
+    def _prepare_derived(self) -> Any:
+        if self._derived is None:
+            return None
+        from ._derived import DerivedState
+
+        state = DerivedState(self, self._derived)
+        if hasattr(self, "_core") and hasattr(self._core, "messageAt"):
+            state.prepare_grib()
+        else:
+            state.prepare_zarr()
+        return state
 
     def _empty_grid_table(self) -> pa.Table:
         """The result of `to_table` without locations or shapes when no field matched."""
@@ -1311,6 +1410,7 @@ class _BaseReader(Generic[_F]):
         """A number which identifies the field within the source (the ``message_id`` of `to_table`)."""
         raise NotImplementedError
 
+    @_recorded
     def with_locations(
         self: _R,
         locations: TableLike,
@@ -1450,6 +1550,7 @@ class _BaseReader(Generic[_F]):
         local = _timezones.to_local(table.column("datetime").combine_chunks(), timezone)
         return table.append_column("timezone", timezone).append_column("local_datetime", local)
 
+    @_recorded
     def with_shapes(
         self: _R,
         shapes: Any,
@@ -1506,6 +1607,7 @@ class _BaseReader(Generic[_F]):
         self._apply_shapes(shape_set, if_empty, cells)
         return self
 
+    @_recorded
     def with_h3(
         self: _R,
         cells_or_shapes: Any,
@@ -1554,6 +1656,7 @@ class _BaseReader(Generic[_F]):
             return self.with_locations(locations, neighbours=4, interpolate="idw", invalid_lat=invalid_lat)
         return self.with_locations(locations, invalid_lat=invalid_lat)
 
+    @_recorded
     def with_conversions(self: _R, conversions: TableLike) -> _R:
         """
         Adds conversions which are applied to each message with a matching parameterId.
@@ -1629,11 +1732,18 @@ class _BaseReader(Generic[_F]):
 
     def __iter__(self: _R) -> _R:
         self._start_iteration()
+        self._derived_state = self._prepare_derived()
         return self
 
     def __next__(self) -> _F:
+        state = self._derived_state
         while True:
-            field = self._next_field()
+            if state is not None and state.queue:
+                field = state.queue.popleft()
+            else:
+                field = self._next_field()
+                if state is not None and not state.after(field):
+                    continue  # original="drop": the derived fields (queued) take its place
             if all(predicate(field) for predicate in self._predicates):
                 return field
 
@@ -2024,7 +2134,7 @@ class GribReader(_BaseReader[GribMessage]):
             raise StopIteration
         return GribMessage(message, self)
 
-    def _field_table(self, field: GribMessage, with_locations: bool) -> pa.Table:
+    def _format_field_table(self, field: GribMessage, with_locations: bool) -> pa.Table:
         return _message_table(field, with_locations)
 
     def _empty_grid_table(self) -> pa.Table:
@@ -2204,6 +2314,7 @@ class GribReader(_BaseReader[GribMessage]):
             storage_options=storage_options,
         )
 
+    @_recorded
     def with_enabled_station_filtering(self, enable_filtering: bool) -> GribReader:
         """
         Enables or disables the filtering of the data by the locations.
