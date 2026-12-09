@@ -180,3 +180,30 @@ def test_zarr_curvilinear_and_field_with_other_dims_selected():
     assert grid.crs is None
     values = field.get_data(names="legacy").column("Values").to_numpy()
     assert sorted(grid.values.ravel()[~np.isnan(grid.values.ravel())]) == sorted(values[~np.isnan(values)])
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_regional_grid_across_the_antimeridian(wrapped):
+    """A 170..190 grid gives the same continuous axis whether its longitudes come as 0..360 or already wrapped."""
+    from gribtoarrow import grid as _grid
+
+    lat_axis = np.array([10.0, 5.0, 0.0])
+    lon_axis = np.arange(170.0, 195.0, 5.0)
+    lon, lat = np.meshgrid(lon_axis, lat_axis)
+    values = lon * 100 + lat
+    if wrapped:
+        lon = (lon + 180.0) % 360.0 - 180.0
+    order = np.random.default_rng(0).permutation(values.size)  # any scanning order
+    v, la, lo = _grid.from_points(values.ravel()[order], lat.ravel()[order], lon.ravel()[order], (3, 5), "regular_ll")
+    np.testing.assert_array_equal(lo, lon_axis)
+    np.testing.assert_array_equal(la, lat_axis)
+    np.testing.assert_array_equal(v, lon_axis * 100 + lat_axis[:, None])
+
+
+def test_projected_longitude_180_follows_the_half_open_rule():
+    from gribtoarrow import grid as _grid
+
+    lat = np.array([[1.0, 1.0], [0.0, 0.0]])
+    lon = np.array([[179.5, 180.0], [179.5, 180.0]])
+    _, _, lo = _grid.oriented(np.zeros((2, 2)), lat, lon, flip_rows=False, flip_columns=False)
+    assert lo[0, 0] == 179.5 and lo[0, 1] == -180.0

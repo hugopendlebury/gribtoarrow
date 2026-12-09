@@ -131,9 +131,19 @@ def from_points(
     lon_keys, lon_first, lon_index = np.unique(np.round(lon, 9), return_index=True, return_inverse=True)
     if len(lat_keys) != nj or len(lon_keys) != ni:
         raise unsupported(grid_type, f"with {len(lat_keys)} distinct latitudes and {len(lon_keys)} longitudes")
+    lon_axis = lon[lon_first]
+    lon_index = lon_index.reshape(-1)
+    if ni > 1:
+        # The longitudes are points on a circle: a grid crossing the antimeridian whose longitudes are already wrapped
+        # (170..179.75 then -180..-170) sorts into two runs. Start the axis after the largest gap, so it is continuous.
+        gaps = np.diff(lon_axis, append=lon_axis[0] + 360.0)
+        start = (int(np.argmax(gaps)) + 1) % ni
+        if start:
+            lon_axis = np.concatenate((lon_axis[start:], lon_axis[:start] + 360.0))
+            lon_index = (lon_index - start) % ni
     grid = np.full((nj, ni), np.nan)
-    grid[lat_index.reshape(-1), lon_index.reshape(-1)] = values
-    return regular(grid, lat[lat_first], lon[lon_first])
+    grid[lat_index.reshape(-1), lon_index] = values
+    return regular(grid, lat[lat_first], lon_axis)
 
 
 def oriented(
@@ -153,6 +163,8 @@ def oriented(
         )
     if flip_columns:
         values, lat, lon = values[:, ::-1], lat[:, ::-1], lon[:, ::-1]
-    if lon.size and (np.max(lon) > 180.0 or np.min(lon) < -180.0):
-        lon = (lon + 180.0) % 360.0 - 180.0
+    # the rule of normalise_lonlat: [-180, 180), values already inside returned unchanged, 180 -> -180
+    inside = (lon >= -180.0) & (lon < 180.0)
+    if not np.all(inside | np.isnan(lon)):
+        lon = np.where(inside, lon, (lon + 180.0) % 360.0 - 180.0)
     return np.ascontiguousarray(values), np.ascontiguousarray(lat), np.ascontiguousarray(lon)
