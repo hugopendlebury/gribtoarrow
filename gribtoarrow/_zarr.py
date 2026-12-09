@@ -39,6 +39,7 @@ from . import _coords, _core, _gridio, _longitudes, _zarr_locations
 from . import _names as colnames
 from . import geometry as _geometry
 from . import grid as _grid
+from . import h3 as _h3
 from ._core import ArrowGenericException
 from ._longitudes import Longitudes
 from ._names import ColumnNames
@@ -885,6 +886,12 @@ class ZarrField:
         grid = self._var.grid
         shape = (grid.shape[0], grid.shape[1]) if len(grid.shape) == 2 else None
         return grid.lat, grid.lon, shape
+
+    def _h3_area_km2(self) -> float:
+        """The area of the largest cell of the grid for
+        `gribtoarrow.h3.suggest_h3_resolution`."""
+        lat, lon, shape = self._h3_grid()
+        return _h3.grid_cell_area_km2(lat, lon, shape, largest=True)
 
     def to_numpy_grid(self) -> _grid.Grid:
         """

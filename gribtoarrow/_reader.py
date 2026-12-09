@@ -481,6 +481,23 @@ class GribMessage:
             _layout(self, data.num_rows),
         )
 
+    def _h3_area_km2(self) -> float:
+        """The area of the largest cell of the grid, for `gribtoarrow.h3.suggest_h3_resolution`: from the points of a
+        regular latitude / longitude grid, ``Dx * Dy`` of a projected one; other grids raise ValueError."""
+        grid_type = self.get_string_parameter_or_default("gridType", "")
+        if grid_type in ("regular_ll", "regular_gg"):
+            lat, lon, shape = self._h3_grid()
+            return _h3.grid_cell_area_km2(lat, lon, shape, largest=True)
+        if grid_type in ("lambert", "polar_stereographic", "mercator", "lambert_azimuthal_equal_area"):
+            dx = self.get_double_parameter_or_default("DxInMetres")
+            dy = self.get_double_parameter_or_default("DyInMetres")
+            if dx > 0 and dy > 0:  # NaN fails both
+                return dx * dy / 1e6
+        raise ValueError(
+            f"the cell size of a {grid_type!r} grid can not be read from the message: pass an integer h3_resolution "
+            "instead of 'auto'"
+        )
+
     def to_numpy_grid(self) -> _grid.Grid:
         """
         The values on their 2-D grid as numpy arrays (needs numpy: ``pip install gribtoarrow[grid]``).

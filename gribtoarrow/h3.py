@@ -227,10 +227,13 @@ def grid_cell_area_km2(
     lat: pa.Array | pa.ChunkedArray,
     lon: pa.Array | pa.ChunkedArray,
     shape: tuple[int, int] | None = None,
+    *,
+    largest: bool = False,
 ) -> float:
     """
-    The mean area (km²) a grid point stands for: the product of the distances to its right and lower neighbours,
-    averaged over the grid, so a 0.25° global grid gives about 490 km² (more near the equator, less near the poles).
+    The area (km²) a grid point stands for: the product of the distances to its right and lower neighbours, averaged
+    over the grid (a 0.25° global grid gives about 490 km²), or with ``largest`` the largest of them, which on a
+    latitude / longitude grid is the cell nearest the equator (772 km² at 0.25°).
 
     ``lat`` / ``lon`` are the flat points of the grid in scan order; ``shape`` is ``(nj, ni)`` when the grid has a 2-D
     layout. Without it (reduced or unstructured grids) the area is the square of the median distance between
@@ -260,7 +263,7 @@ def grid_cell_area_km2(
         keep = pc.and_(pc.less(column, ni - 1), pc.greater(area, 0.0))
         area = pc.filter(area, pc.fill_null(keep, False))
         if len(area):
-            return float(pc.mean(area).as_py())
+            return float((pc.max(area) if largest else pc.mean(area)).as_py())
     step = _steps_km(
         lats.slice(0, n - 1), lons.slice(0, n - 1), lats.slice(1), lons.slice(1)
     )
@@ -293,8 +296,11 @@ def suggest_h3_resolution(
     Parameters
     ----------
     grid : float, GribMessage or ZarrField
-        The grid spacing in degrees (a cell of ``grid`` x ``grid`` degrees), or a message / field, whose own
-        points give the mean cell area. For a spacing the cell area depends on the latitude (``latitude``).
+        The grid spacing in degrees (a cell of ``grid`` x ``grid`` degrees), or a message / field, whose own grid is
+        sized against its largest cell (binning gaps appear first where cells are largest): on a latitude / longitude
+        grid the cell nearest the equator, on a projected grid (Lambert, polar stereographic, Mercator ...) ``Dx * Dy``
+        from ``DxInMetres`` / ``DyInMetres``. A rotated, reduced or unstructured GRIB grid has no readable spacing and
+        raises `ValueError`: pass an integer resolution instead. For a spacing the cell area depends on the latitude (``latitude``).
     latitude : float, optional
         The latitude at which to take the cell area of a spacing, default 45. Not with a message / field.
     method : {"bin", "sample"}, default "bin"
@@ -311,14 +317,12 @@ def suggest_h3_resolution(
     """
     if method not in ("bin", "sample"):
         raise ValueError(f"method must be 'bin' or 'sample', not {method!r}")
-    if hasattr(grid, "_h3_grid"):
+    if hasattr(grid, "_h3_area_km2"):
         if latitude is not None:
             raise ValueError(
                 "latitude= applies to a grid spacing, not to a message or field"
             )
-        return _resolution_for_area(
-            grid_cell_area_km2(*cast(Any, grid)._h3_grid()), method
-        )
+        return _resolution_for_area(cast(Any, grid)._h3_area_km2(), method)
     if isinstance(grid, bool) or not isinstance(grid, (int, float)):
         raise TypeError(
             f"grid must be a spacing in degrees or a GRIB message / Zarr field, not {type(grid).__name__}"

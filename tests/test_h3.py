@@ -13,11 +13,17 @@ import gribtoarrow
 from gribtoarrow import GribReader, ZarrReader, cli, h3
 
 HERE = Path(__file__).resolve().parent
-GLOBAL = str(HERE / "ecmwfaifs0h.grib")  # regular_ll 0.25 degrees, 1440 x 721, longitudes -180..179.75
-GEP = str(HERE / "gep01.t00z.pgrb2a.0p50.f003")  # regular_ll 0.5 degrees, longitudes 0..359.5
+GLOBAL = str(
+    HERE / "ecmwfaifs0h.grib"
+)  # regular_ll 0.25 degrees, 1440 x 721, longitudes -180..179.75
+GEP = str(
+    HERE / "gep01.t00z.pgrb2a.0p50.f003"
+)  # regular_ll 0.5 degrees, longitudes 0..359.5
 MULTI = str(HERE / "multi_version_multi_grids.grib")  # 4 grids, all 0.25 degrees
 LAMBERT = str(HERE / "lambert_small.grib2")
-OTHER = str(HERE / "other_grids_small.grib2")  # polar stereographic, reduced gaussian, rotated lat / lon
+OTHER = str(
+    HERE / "other_grids_small.grib2"
+)  # polar stereographic, reduced gaussian, rotated lat / lon
 STORE = str(HERE / "data" / "zarr" / "stores" / "era5_like_v2.zarr")  # a 5 degree grid
 
 # (latitude, longitude, resolution, index): values of the H3 reference implementation (h3-py 4.5, C library 4.x)
@@ -77,8 +83,14 @@ def test_longitudes_are_wrapped_by_normalise_lonlat():
     lat = [51.5074] * 4
     cells = h3.cells(lat, [-0.1278, 359.8722, -360.1278, 719.8722], 5).to_pylist()
     assert len(set(cells)) == 1
-    assert h3.cells([0.0], [180.0], 4).to_pylist() == h3.cells([0.0], [-180.0], 4).to_pylist()
-    assert h3.cells([10.0], [190.0], 4).to_pylist() == h3.cells([10.0], [-170.0], 4).to_pylist()
+    assert (
+        h3.cells([0.0], [180.0], 4).to_pylist()
+        == h3.cells([0.0], [-180.0], 4).to_pylist()
+    )
+    assert (
+        h3.cells([10.0], [190.0], 4).to_pylist()
+        == h3.cells([10.0], [-170.0], 4).to_pylist()
+    )
 
 
 def test_poles_and_pentagons():
@@ -89,7 +101,10 @@ def test_poles_and_pentagons():
     pentagon = h3.from_string(["8009fffffffffff"])
     assert pentagon.null_count == 0
     centre = pa.table(gribtoarrow._core.h3_cell_to_latlng(pentagon)).to_pylist()[0]
-    assert h3.cells([centre["latitude"]], [centre["longitude"]], 0).to_pylist() == pentagon.to_pylist()
+    assert (
+        h3.cells([centre["latitude"]], [centre["longitude"]], 0).to_pylist()
+        == pentagon.to_pylist()
+    )
 
 
 def test_invalid_latitude_policies():
@@ -130,7 +145,9 @@ def test_to_string_keeps_nulls_and_round_trips():
 
 def test_to_string_of_a_slice():
     cells = h3.cells([10.0, 20.0, 30.0], [10.0, 20.0, 30.0], 3)
-    assert h3.to_string(cells.slice(1)).to_pylist() == h3.to_string(cells).to_pylist()[1:]
+    assert (
+        h3.to_string(cells.slice(1)).to_pylist() == h3.to_string(cells).to_pylist()[1:]
+    )
 
 
 def test_hex_areas_match_the_plan():
@@ -152,7 +169,9 @@ def test_add_h3_finds_the_coordinates_of_both_naming_schemes():
     ):
         table = GribReader(GLOBAL).to_table(names=names)
         out = h3.add_h3(table.slice(0, 1000), 4)
-        assert out.column_names[-1] == "h3" and out.schema.field("h3").type == pa.uint64()
+        assert (
+            out.column_names[-1] == "h3" and out.schema.field("h3").type == pa.uint64()
+        )
         want = h3.cells(table[lat].slice(0, 1000), table[lon].slice(0, 1000), 4)
         assert out["h3"].combine_chunks().to_pylist() == want.to_pylist()
 
@@ -199,7 +218,9 @@ def test_suggest_resolution_follows_the_latitude():
 
 def test_suggest_resolution_from_messages():
     assert h3.suggest_h3_resolution(next(iter(GribReader(GLOBAL)))) == 4
-    assert h3.suggest_h3_resolution(next(iter(GribReader(GLOBAL))), method="sample") == 5
+    assert (
+        h3.suggest_h3_resolution(next(iter(GribReader(GLOBAL))), method="sample") == 5
+    )
     assert h3.suggest_h3_resolution(next(iter(GribReader(GEP)))) == 3
     assert h3.suggest_h3_resolution(next(iter(GribReader(GEP))), method="sample") == 4
     message = next(iter(GribReader(GLOBAL)))
@@ -207,12 +228,31 @@ def test_suggest_resolution_from_messages():
     assert area == pytest.approx(4 * 3.14159265 * 6371.0088**2 / 1038240, rel=0.01)
 
 
-def test_suggest_resolution_for_a_zarr_field_and_other_grids():
+def test_suggest_resolution_for_a_zarr_field():
     field = next(iter(ZarrReader(STORE)))
-    assert h3.suggest_h3_resolution(field) == 1  # a 5 degree grid
-    for path in (LAMBERT, OTHER):  # projected, reduced and rotated grids
-        for message in GribReader(path):
-            assert 0 <= h3.suggest_h3_resolution(message) <= 15
+    assert (
+        h3.suggest_h3_resolution(field) == 0
+    )  # a 5 degree grid: 308,000 km2 at the equator
+
+
+def test_suggest_resolution_uses_the_largest_cell_and_dx_dy():
+    message = next(iter(GribReader(GLOBAL)))
+    # the cell at the equator: 0.25 x 0.25 degrees = about 772 km2
+    assert message._h3_area_km2() == pytest.approx(772.0, rel=0.01)
+    lambert = next(iter(GribReader(LAMBERT)))  # DxInMetres = DyInMetres = 50000
+    assert lambert._h3_area_km2() == pytest.approx(2500.0)
+    assert h3.suggest_h3_resolution(lambert) == 3
+    assert h3.suggest_h3_resolution(lambert, method="sample") == 4
+
+
+def test_suggest_resolution_for_unreadable_grids_says_to_pass_an_int():
+    for message in GribReader(OTHER):
+        kind = message.get_string_parameter_or_default("gridType", "")
+        if kind in ("reduced_gg", "rotated_ll"):
+            with pytest.raises(ValueError, match="pass an integer"):
+                h3.suggest_h3_resolution(message)
+    with pytest.raises(ValueError, match="pass an integer"):
+        GribReader(OTHER).to_table(h3_resolution="auto")
 
 
 def test_suggest_resolution_errors():
@@ -257,7 +297,9 @@ def test_cells_in_shapes_holes_multipolygons_and_containment():
     poly = h3py.LatLngPoly(
         [(50, -6), (50, 2), (56, 2), (56, -6)], [(52, -3), (52, -1), (54, -1), (54, -3)]
     )
-    assert holes["h3"].to_pylist() == sorted(int(c, 16) for c in h3py.geo_to_cells(poly, 4))
+    assert holes["h3"].to_pylist() == sorted(
+        int(c, 16) for c in h3py.geo_to_cells(poly, 4)
+    )
 
     multi = {
         "type": "MultiPolygon",
@@ -279,17 +321,28 @@ def test_cells_in_shapes_holes_multipolygons_and_containment():
 
 
 def test_cells_in_shapes_labels_and_several_shapes():
-    west = {"type": "Polygon", "coordinates": [[[-6, 50], [-2, 50], [-2, 56], [-6, 56], [-6, 50]]]}
-    east = {"type": "Polygon", "coordinates": [[[-2, 50], [2, 50], [2, 56], [-2, 56], [-2, 50]]]}
+    west = {
+        "type": "Polygon",
+        "coordinates": [[[-6, 50], [-2, 50], [-2, 56], [-6, 56], [-6, 50]]],
+    }
+    east = {
+        "type": "Polygon",
+        "coordinates": [[[-2, 50], [2, 50], [2, 56], [-2, 56], [-2, 50]]],
+    }
     out = h3.cells_in_shapes({"west": west, "east": east}, 4)
     assert set(out["shape"].to_pylist()) == {"west", "east"}
     west_cells = set(out.filter(pc.equal(out["shape"], "west"))["h3"].to_pylist())
     east_cells = set(out.filter(pc.equal(out["shape"], "east"))["h3"].to_pylist())
-    assert west_cells and east_cells and not west_cells & east_cells  # tiling shapes share no centre
+    assert (
+        west_cells and east_cells and not west_cells & east_cells
+    )  # tiling shapes share no centre
 
 
 def test_cells_in_shapes_across_the_antimeridian():
-    fiji = {"type": "Polygon", "coordinates": [[[176, -20], [-176, -20], [-176, -16], [176, -16], [176, -20]]]}
+    fiji = {
+        "type": "Polygon",
+        "coordinates": [[[176, -20], [-176, -20], [-176, -16], [176, -16], [176, -20]]],
+    }
     out = h3.cells_in_shapes(fiji, 4)
     assert out.num_rows > 20
     centres = pa.table(gribtoarrow._core.h3_cell_to_latlng(out["h3"].combine_chunks()))
@@ -299,7 +352,10 @@ def test_cells_in_shapes_across_the_antimeridian():
 
 
 def test_cells_in_shapes_of_a_tiny_shape_is_empty():
-    tiny = {"type": "Polygon", "coordinates": [[[0, 0], [0.001, 0], [0.001, 0.001], [0, 0.001], [0, 0]]]}
+    tiny = {
+        "type": "Polygon",
+        "coordinates": [[[0, 0], [0.001, 0], [0.001, 0.001], [0, 0.001], [0, 0]]],
+    }
     assert h3.cells_in_shapes(tiny, 3).num_rows == 0
 
 
@@ -346,16 +402,27 @@ def test_h3_resolution_with_geometry_and_names():
 
 
 def test_h3_resolution_of_locations_is_the_cell_of_the_location():
-    locations = pa.table({"name": ["London", "Sydney"], "lat": [51.51, -33.87], "lon": [-0.13, 151.21]})
+    locations = pa.table(
+        {"name": ["London", "Sydney"], "lat": [51.51, -33.87], "lon": [-0.13, 151.21]}
+    )
     table = GribReader(GLOBAL).with_locations(locations).to_table(h3_resolution=5)
     assert table["name"].to_pylist() == ["London", "Sydney"]
-    assert table["h3"].to_pylist() == h3.cells([51.51, -33.87], [-0.13, 151.21], 5).to_pylist()
-    grid = GribReader(GLOBAL).with_locations(locations).to_table(h3_resolution=5, geometry_point="grid")
+    assert (
+        table["h3"].to_pylist()
+        == h3.cells([51.51, -33.87], [-0.13, 151.21], 5).to_pylist()
+    )
+    grid = (
+        GribReader(GLOBAL)
+        .with_locations(locations)
+        .to_table(h3_resolution=5, geometry_point="grid")
+    )
     assert grid["h3"].to_pylist() == table["h3"].to_pylist()  # always the location
 
 
 def test_h3_resolution_of_shapes_is_the_grid_point():
-    table = GribReader(GLOBAL).with_shapes({"uk": UK}).to_table(h3_resolution=5, names="v1")
+    table = (
+        GribReader(GLOBAL).with_shapes({"uk": UK}).to_table(h3_resolution=5, names="v1")
+    )
     assert table.num_rows > 0
     want = h3.cells(table["latitude"], table["longitude"], 5)
     assert table["h3"].combine_chunks().to_pylist() == want.to_pylist()
@@ -366,7 +433,11 @@ def test_h3_resolution_of_an_empty_result():
     table = reader.to_table(h3_resolution=4)
     assert table.num_rows == 0
     assert table.schema.field("h3").type == pa.uint64()
-    auto = GribReader(GLOBAL).where(variable="nothing like this").to_table(h3_resolution="auto")
+    auto = (
+        GribReader(GLOBAL)
+        .where(variable="nothing like this")
+        .to_table(h3_resolution="auto")
+    )
     assert auto.schema.field("h3").type == pa.uint64()
 
 
@@ -384,7 +455,9 @@ def test_auto_resolution_gives_mixed_resolutions_for_mixed_grids(tmp_path):
     path.write_bytes(Path(GLOBAL).read_bytes() + Path(GEP).read_bytes())
     table = GribReader(str(path)).to_table(h3_resolution="auto")
     resolution = pc.bit_wise_and(pc.shift_right(table["h3"], 52), 15)
-    counts = {r.as_py(): c.as_py() for r, c in zip(*pc.value_counts(resolution).flatten())}
+    counts = {
+        r.as_py(): c.as_py() for r, c in zip(*pc.value_counts(resolution).flatten())
+    }
     assert set(counts) == {3, 4}
     # equality only ever matches cells of one resolution: the coarse cell is the parent of a fine one
     fine = table.filter(pc.equal(resolution, 4))["h3"].combine_chunks()
@@ -399,13 +472,16 @@ def test_h3_resolution_zarr():
     want = h3.cells(table["Latitudes"], table["Longitudes"], 2)
     assert table["h3"].combine_chunks().to_pylist() == want.to_pylist()
     auto = ZarrReader(STORE).to_table(h3_resolution="auto")
-    assert {(c >> 52) & 0xF for c in pc.unique(auto["h3"]).to_pylist()} == {1}
+    assert {(c >> 52) & 0xF for c in pc.unique(auto["h3"]).to_pylist()} == {0}
 
 
 def test_h3_resolution_zarr_locations():
     locations = pa.table({"lat": [51.5, -20.0], "lon": [0.0, 300.0]})
     table = ZarrReader(STORE).with_locations(locations).to_table(h3_resolution=4)
-    assert table["h3"].to_pylist()[:2] == h3.cells([51.5, -20.0], [0.0, 300.0], 4).to_pylist()
+    assert (
+        table["h3"].to_pylist()[:2]
+        == h3.cells([51.5, -20.0], [0.0, 300.0], 4).to_pylist()
+    )
 
 
 @pytest.mark.parametrize("bad", [16, -1, "fine", 2.5, True])
@@ -417,12 +493,19 @@ def test_h3_resolution_is_validated(bad):
 
 
 def test_to_parquet_long_and_single_file(tmp_path):
-    result = GribReader(GLOBAL).to_parquet(tmp_path / "long", h3_resolution=4, max_workers=2)
+    result = GribReader(GLOBAL).to_parquet(
+        tmp_path / "long", h3_resolution=4, max_workers=2
+    )
     table = pq.read_table(result.path).sort_by("message_id")
     assert table.schema.field("h3").type == pa.uint64()
-    assert table["h3"].to_pylist() == GribReader(GLOBAL).to_table(h3_resolution=4)["h3"].to_pylist()
+    assert (
+        table["h3"].to_pylist()
+        == GribReader(GLOBAL).to_table(h3_resolution=4)["h3"].to_pylist()
+    )
     single = tmp_path / "single.parquet"
-    GribReader(GLOBAL).to_parquet(single, single_file=True, h3_resolution="auto", geometry="point")
+    GribReader(GLOBAL).to_parquet(
+        single, single_file=True, h3_resolution="auto", geometry="point"
+    )
     got = pq.read_table(single)
     assert got.column_names[-2:] == ["geometry", "h3"]
     assert got["h3"].to_pylist() == table["h3"].to_pylist()
@@ -433,7 +516,10 @@ def test_to_parquet_normalized_layout_puts_h3_in_the_grid_table(tmp_path):
     grid = pq.read_table(tmp_path / "n" / "grid")
     values = pq.read_table(tmp_path / "n" / "values")
     assert "h3" in grid.column_names and "h3" not in values.column_names
-    assert grid["h3"].to_pylist() == h3.cells(grid["Latitudes"], grid["Longitudes"], 4).to_pylist()
+    assert (
+        grid["h3"].to_pylist()
+        == h3.cells(grid["Latitudes"], grid["Longitudes"], 4).to_pylist()
+    )
 
 
 def test_to_parquet_of_an_empty_selection_has_the_column(tmp_path):
@@ -453,14 +539,20 @@ def test_with_h3_shapes_samples_at_the_centres():
     assert table.num_rows == cells.num_rows
     assert table["h3"].to_pylist() == cells["h3"].to_pylist()
     assert set(table["shape"].to_pylist()) == {"uk"}
-    centres = pa.table(gribtoarrow._core.h3_cell_to_latlng(cells["h3"].combine_chunks()))
+    centres = pa.table(
+        gribtoarrow._core.h3_cell_to_latlng(cells["h3"].combine_chunks())
+    )
     assert table["lat"].to_pylist() == centres["latitude"].to_pylist()
     assert table["lon"].to_pylist() == centres["longitude"].to_pylist()
     # the value is the one of the nearest grid point, which is at most half a diagonal of the 0.25 degree cell away
     assert pc.max(table["distance"]).as_py() < 20.0
-    direct = GribReader(GLOBAL).with_locations(
-        pa.table({"lat": centres["latitude"], "lon": centres["longitude"]})
-    ).to_table()
+    direct = (
+        GribReader(GLOBAL)
+        .with_locations(
+            pa.table({"lat": centres["latitude"], "lon": centres["longitude"]})
+        )
+        .to_table()
+    )
     assert table["value"].to_pylist() == direct["value"].to_pylist()
 
 
@@ -478,15 +570,25 @@ def test_with_h3_cells_in_any_form():
         got = GribReader(GLOBAL).with_h3(source).to_table()
         assert got["h3"].to_pylist() == cells.to_pylist()
         assert got["value"].to_pylist() == expected["value"].to_pylist()
-    named = GribReader(GLOBAL).with_h3(pa.table({"h3": cells, "name": ["a", "b", "c"]})).to_table()
+    named = (
+        GribReader(GLOBAL)
+        .with_h3(pa.table({"h3": cells, "name": ["a", "b", "c"]}))
+        .to_table()
+    )
     assert named["name"].to_pylist() == ["a", "b", "c"]
 
 
 def test_with_h3_joins_datasets_cell_to_cell():
     cells = h3.cells_in_shapes({"uk": UK}, 4)
     a = GribReader(GLOBAL).with_h3(cells).to_table()
-    b = GribReader(GEP).with_h3(cells).to_table()  # a 0.5 degree grid with 0..360 longitudes
-    assert set(a["h3"].to_pylist()) == set(b["h3"].to_pylist()) == set(cells["h3"].to_pylist())
+    b = (
+        GribReader(GEP).with_h3(cells).to_table()
+    )  # a 0.5 degree grid with 0..360 longitudes
+    assert (
+        set(a["h3"].to_pylist())
+        == set(b["h3"].to_pylist())
+        == set(cells["h3"].to_pylist())
+    )
     assert b.num_rows % cells.num_rows == 0
     assert pc.max(b["distance"]).as_py() < 40.0
 
@@ -569,6 +671,30 @@ def test_cli_rejects_a_bad_h3_resolution(capsys):
 
 
 def test_cli_json_has_integer_cells(capsys):
-    cli.main(["convert", GLOBAL, "--h3-resolution", "3", "--limit", "2", "--format", "jsonl"])
+    cli.main(
+        ["convert", GLOBAL, "--h3-resolution", "3", "--limit", "2", "--format", "jsonl"]
+    )
     row = json.loads(capsys.readouterr().out.splitlines()[0])
     assert isinstance(row["h3"], int)
+
+
+def test_auto_resolution_differs_between_the_grids_of_one_file():
+    path = str(
+        HERE / "lambert_mixed_regular.grib"
+    )  # Lambert 50 km and regular 0.25 degree grids
+    table = GribReader(path).to_table(h3_resolution="auto", names="v1")
+    resolution = pc.bit_wise_and(pc.shift_right(table["h3"], 52), 15)
+    by_grid = {}
+    for message in GribReader(path):
+        by_grid.setdefault(message.grid_id, h3.suggest_h3_resolution(message))
+    assert set(by_grid.values()) == {3, 4}
+    assert set(pc.unique(resolution).to_pylist()) == {3, 4}
+    # each message's rows carry the resolution of its own grid
+    ids = table["message_id"].to_pylist()
+    seen = {}
+    for i, r in zip(
+        ids[:: max(1, len(ids) // 5000)],
+        resolution.to_pylist()[:: max(1, len(ids) // 5000)],
+    ):
+        seen.setdefault(i, set()).add(r)
+    assert all(len(v) == 1 for v in seen.values())

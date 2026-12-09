@@ -93,12 +93,15 @@ Every row carries WGS84 latitude and longitude, so turning the output into map g
 | Cartopy + matplotlib | `get_data()` columns, or pivot to 2-D for `pcolormesh`/`contourf` | Publication-quality maps with coastlines and projections |
 | QGIS, ArcGIS | GeoParquet, CSV with lat/lon, or a PostGIS table | Desktop overlay on any layer: roads, grids, farms, flood zones |
 | PostGIS, DuckDB spatial, BigQuery GIS | Load Parquet and build `ST_Point(lon, lat)` | Spatial SQL: "max wind gust within 10 km of each substation", joins to polygons, buffers |
-| H3 / S2 indexing | `h3` or the `polars-h3` and `duckdb h3` extensions on lat/lon | Aggregate different model grids to one hexagon grid, so models and observations compare cell for cell |
+| H3 indexing | `to_table(h3_resolution=4)`, `to_parquet(h3_resolution=...)`, `convert --h3-resolution`, or `with_h3(cells)` for the values at hexagon centres; the `h3` column is a `uint64` (`gribtoarrow.h3.to_string` for the text form) | Aggregate different model grids to one hexagon grid with `GROUP BY h3` in DuckDB, Databricks, Snowflake, BigQuery or Trino, so models and observations compare cell for cell. Datasets of different resolutions join after `h3_cell_to_parent` to the coarser one |
+| S2 indexing | The `s2` / `polars-s2` extensions on lat/lon | The same idea with S2 cells |
 | Raster tools (rasterio, GDAL) | Pivot a regular-grid field to 2-D, write a GeoTIFF or COG | Map tiles (TiTiler), and overlays in GIS that expect rasters |
 
 The `with_shapes` output fits the common choropleth workflow: label, area-weighted mean, then join back to the same GeoJSON for drawing. The polygons that select the data also draw the map. Projected grids (HRRR Lambert) are already given as lat/lon per point, so no reprojection is needed to overlay them.
 
 The grid itself can be drawn the same way: `to_table(geometry="polygon")` (or `"polygon_wkb"`) returns the cell of every grid point as a GeoArrow polygon, the bounds `cells="touched"` uses, for lonboard, GeoPandas and QGIS choropleths, and `to_parquet(geometry="polygon_wkb")` writes them as GeoParquet for DuckDB spatial (`ST_Area`, `ST_Intersects`) and PostGIS. On projected grids the cells are the true, skewed quadrilaterals in longitude / latitude.
+
+H3 is the compact way to put different grids on one footing: see the README section "H3 hexagons" for choosing the resolution (hexagons about twice the grid cell to bin points, no larger than it to sample), mixing resolutions, and the DuckDB and Databricks SQL.
 
 ## Storage, serving and pipelines
 
