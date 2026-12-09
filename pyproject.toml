@@ -29,6 +29,8 @@ shapes = ["pyshp>=2.3"]
 grid = ["numpy"]
 # Field.to_xarray()
 xarray = ["xarray>=2023.1", "numpy"]
+# Field.to_geotiff()
+geotiff = ["rasterio>=1.3", "numpy"]
 
 [dependency-groups]
 dev = [
@@ -41,8 +43,9 @@ dev = [
     # tests/data/shapes (fixture generator) and the shapely cross-check in tests/test_shapes.py
     "pyshp>=2.3",
     "shapely>=2.0",
-    # tests/test_xarray_grid.py
+    # tests/test_xarray_grid.py and tests/test_geotiff.py
     "xarray>=2023.1",
+    "rasterio>=1.3",
 ]
 test = [
     "pytest>=8",

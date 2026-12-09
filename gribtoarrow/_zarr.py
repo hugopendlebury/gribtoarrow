@@ -920,6 +920,19 @@ class ZarrField:
         """
         return _gridio.to_xarray(self.to_numpy_grid(), self._field_meta())
 
+    def to_geotiff(
+        self, path: str | os.PathLike[str], *, cog: bool = False, compress: str = "deflate", nodata: float = math.nan
+    ) -> None:
+        """
+        Writes the field as a float32 single band GeoTIFF (needs rasterio: ``pip install gribtoarrow[geotiff]``).
+
+        Only fields on a regular grid (1-D, evenly spaced latitude / longitude, EPSG:4326) are supported, else
+        ``NotImplementedError``. See `GribMessage.to_geotiff` for the parameters.
+        """
+        _gridio.to_geotiff(
+            self.to_numpy_grid(), self._field_meta(), path, cog=cog, compress=compress, nodata=nodata
+        )
+
     def _values(self) -> pa.Array:
         """The decoded values of the whole grid (float64, nulls for missing), flat in the order of the grid."""
         var = self._var

@@ -1,12 +1,14 @@
-"""`to_xarray()` of `GribMessage` and `ZarrField`: built from a `Grid` and the metadata of the field.
+"""`to_xarray()` and `to_geotiff()` of `GribMessage` and `ZarrField`: built from a `Grid` and the metadata of the field.
 
-xarray is imported lazily (``pip install gribtoarrow[xarray]``).
+xarray and rasterio are imported lazily (``pip install gribtoarrow[xarray]`` / ``gribtoarrow[geotiff]``).
 """
 
 from __future__ import annotations
 
 import datetime
 import importlib
+import math
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -95,3 +97,89 @@ def _wkt(crs: str) -> str:
         return importlib.import_module("pyproj").CRS.from_user_input(crs).to_wkt()
     except Exception:
         return crs
+
+
+def _spacing(axis: Any, name: str) -> float:
+    np = _grid.numpy()
+    if len(axis) < 2:
+        raise ValueError(f"to_geotiff needs at least 2 {name} values to know the cell size")
+    steps = np.diff(axis)
+    step = float(steps[0])
+    if step == 0.0 or not np.all(np.abs(steps - step) <= 1e-6 * abs(step)):
+        raise ValueError(f"to_geotiff needs evenly spaced {name} values")
+    return step
+
+
+def to_geotiff(
+    grid: Grid, meta: FieldMeta, path: str | os.PathLike[str], *, cog: bool, compress: str, nodata: float
+) -> None:
+    """Write ``grid`` (regular_ll only) as a float32 single band GeoTIFF, or a Cloud Optimized GeoTIFF."""
+    rasterio = _import("rasterio", "geotiff", "to_geotiff")
+    np = _grid.numpy()
+    if grid.grid_type != "regular_ll" or grid.lat.ndim != 1:
+        raise NotImplementedError("to_geotiff supports regular_ll grids; reproject first or use to_xarray()")
+    from rasterio.transform import from_origin
+
+    dx = _spacing(grid.lon, "longitude")
+    dy = -_spacing(grid.lat, "latitude")  # north-up: latitudes descend
+    if dy <= 0 or dx <= 0:
+        raise ValueError("to_geotiff needs a north-up, west-to-east grid")
+    transform = from_origin(float(grid.lon[0]) - dx / 2, float(grid.lat[0]) + dy / 2, dx, dy)
+    data = grid.values.astype(np.float32)
+    if not math.isnan(nodata):
+        data = np.where(np.isnan(data), np.float32(nodata), data)
+    ny, nx = data.shape
+    profile = {
+        "driver": "GTiff",
+        "height": ny,
+        "width": nx,
+        "count": 1,
+        "dtype": "float32",
+        "crs": "EPSG:4326",
+        "transform": transform,
+        "nodata": nodata,
+        "compress": compress,
+    }
+    tags = {key: str(value) for key, value in meta.grib.items() if value is not None}
+    if meta.units:
+        tags["units"] = meta.units
+    if meta.level_type:
+        tags["typeOfLevel"] = meta.level_type
+    if meta.level is not None:
+        tags["level"] = str(meta.level)
+    if meta.reference_time is not None:
+        tags["dataDate"] = meta.reference_time.strftime("%Y%m%d")
+        tags["dataTime"] = meta.reference_time.strftime("%H%M")
+        if meta.valid_time is not None:
+            tags["step"] = str((meta.valid_time - meta.reference_time).total_seconds() / 3600.0)
+
+    def write(dataset: Any) -> None:
+        dataset.write(data, 1)
+        dataset.set_band_description(1, meta.name)
+        dataset.update_tags(1, **tags)
+
+    path = os.fspath(path)
+    if not cog:
+        with rasterio.open(path, "w", **profile) as dataset:
+            write(dataset)
+        return
+    from rasterio.drivers import raster_driver_extensions
+    from rasterio.io import MemoryFile
+
+    if "COG" in raster_driver_extensions().values():
+        copy = importlib.import_module("rasterio.shutil").copy
+
+        with MemoryFile() as memory:
+            with memory.open(**profile) as dataset:
+                write(dataset)
+            with memory.open() as source:
+                copy(source, path, driver="COG", compress=compress)
+        return
+    from rasterio.enums import Resampling
+
+    tiled = {**profile, "tiled": True, "blockxsize": 256, "blockysize": 256}
+    with rasterio.open(path, "w", **tiled) as dataset:
+        write(dataset)
+        factors = [f for f in (2, 4, 8, 16, 32) if max(ny, nx) // f >= 16]
+        if factors:
+            dataset.build_overviews(factors, Resampling.average)

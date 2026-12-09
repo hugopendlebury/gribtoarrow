@@ -500,6 +500,35 @@ class GribMessage:
         """
         return _gridio.to_xarray(self.to_numpy_grid(), self._field_meta())
 
+    def to_geotiff(
+        self, path: str | os.PathLike[str], *, cog: bool = False, compress: str = "deflate", nodata: float = math.nan
+    ) -> None:
+        """
+        Writes the message as a float32 single band GeoTIFF (needs rasterio: ``pip install gribtoarrow[geotiff]``).
+
+        Only ``regular_ll`` grids (EPSG:4326, evenly spaced axes) are supported; the band description is the
+        shortName and the tags hold paramId, units, typeOfLevel, level, dataDate, dataTime and step.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            The file to write.
+        cog : bool
+            Write a Cloud Optimized GeoTIFF (GDAL's COG driver, else a tiled GeoTIFF with overviews).
+        compress : str
+            The GDAL compression, ``"deflate"`` by default.
+        nodata : float
+            The nodata value; missing values are written as NaN when it is NaN (the default).
+
+        Raises
+        ------
+        NotImplementedError
+            For other grids than ``regular_ll``.
+        """
+        _gridio.to_geotiff(
+            self.to_numpy_grid(), self._field_meta(), path, cog=cog, compress=compress, nodata=nodata
+        )
+
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         """Arrow PyCapsule protocol: the same data as `get_data`, with the column names of
         `gribtoarrow.set_column_names` (there is no per-call ``names=`` on a protocol method)."""

@@ -465,11 +465,15 @@ plt.pcolormesh(lon, lat, values)    # lat (ny,) and lon (nx,) for regular_ll / r
 
 `to_xarray()` returns a CF-style `xarray.DataArray` (`pip install gribtoarrow[xarray]`): dims `(latitude, longitude)`
 for regular grids, `(y, x)` with 2-D `latitude` / `longitude` coords for projected ones, scalar coords `time`, `step`,
-`valid_time` and the level, so fields `xr.concat` / `xr.merge`.
+`valid_time` and the level, so fields `xr.concat` / `xr.merge`. `to_geotiff()` writes a float32 GeoTIFF or COG of a
+`regular_ll` grid (`pip install gribtoarrow[geotiff]`); other grids raise `NotImplementedError`.
 
 ```python
 da = message.to_xarray()            # name = shortName, attrs: units, long_name, standard_name, GRIB_paramId, crs_wkt
 da.sel(latitude=51.5, longitude=-0.1, method="nearest")
+
+message.to_geotiff("t2m.tif")       # EPSG:4326; band description = shortName, tags: paramId, units, level, step, ...
+message.to_geotiff("t2m.tif", cog=True, compress="zstd", nodata=-9999.0)
 ```
 
 - Row 0 is the northernmost row and column 0 the westernmost, whatever the scanning mode: image orientation, as
