@@ -16,16 +16,27 @@ Conventions
 
 Grid-relative winds
 -------------------
-GRIB flags winds of projected grids (Lambert, polar stereographic, rotated lat/lon, ...) which are relative to the
-grid axes instead of east / north with ``uvRelativeToGrid=1`` (HRRR is one). Their u / v are not eastward /
-northward, so the formulas above would give wrong directions. Rotating them to earth-relative is out of scope:
-`wind` raises ``ValueError`` for them (regular and reduced lat/lon and Gaussian grids are always earth-relative).
+GRIB flags winds of projected grids (Lambert, polar stereographic, rotated lat/lon) which follow the grid axes
+instead of east / north with ``uvRelativeToGrid=1`` (HRRR is one). `wind` and `wind_fields` rotate them to
+earth-relative before computing the speed and direction (and before ``keep_components`` appends u and v), so the
+columns they return are always eastward / northward. `rotate_wind` does the same for arrays you hold yourself.
+
+The rotation angle ``a`` is the angle, clockwise from true north, of the grid's +y axis at the point::
+
+    u_e =  u_g * cos(a) + v_g * sin(a)
+    v_e = -u_g * sin(a) + v_g * cos(a)
+
+Lambert conformal: ``a = n * (lon - LoV)``; polar stereographic: ``a = +/-(lon - orientation)`` (minus when the
+south pole is on the projection plane); rotated lat/lon: the bearing of the rotated pole at the point. Mercator
+and the regular / reduced lat/lon and Gaussian grids are already east / north. Any other grid flagged
+grid-relative raises ``ValueError``.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import pyarrow as pa
@@ -36,7 +47,7 @@ from . import _longitudes, _names
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
 
-__all__ = ["wind", "wind_fields", "wind_from_components"]
+__all__ = ["rotate_wind", "wind", "wind_fields", "wind_from_components"]
 
 #: grids whose axes are east / north, so that u / v are earth-relative whatever ``uvRelativeToGrid`` says
 _EARTH_RELATIVE_GRIDS = frozenset(
@@ -47,6 +58,12 @@ _KEY_COLUMNS = ("step", "level", "typeOfLevel", "datetime", "member")
 #: columns which differ between the u and the v field of a pair (the rest must be identical)
 _PAIR_COLUMNS = ("message_id", "shortName", "parameterId")
 _VALUE_COLUMNS = _names.VALUE_COLUMNS
+#: (latitude, longitude) columns of a per-field table, by preference: the point the value belongs to
+_LAT_LON_COLUMNS = (
+    ("nearestlatitude", "nearestlongitude"),
+    ("Latitudes", "Longitudes"),
+    ("latitude", "longitude"),
+)
 
 
 def wind_from_components(u: Any, v: Any) -> tuple[pa.Array, pa.Array]:
@@ -134,19 +151,26 @@ def wind(
         ``shortName``, ``parameterId`` and the value (so ``step``, ``level``, ``typeOfLevel``, ``datetime`` and
         the coordinates / location columns), a ``member`` column (the ensemble member, null if none), then
         ``wind_speed`` and ``wind_direction`` (float64, see `wind_from_components`: direction the wind comes
-        from, clockwise from north in [0, 360), calm is 0), and ``u`` / ``v`` with ``keep_components``.
-        A null component gives null speed and direction.
+        from, clockwise from north in [0, 360), calm is 0), and ``u`` / ``v`` with ``keep_components`` (the kept
+        components are earth-relative: eastward / northward, rotated if the grid is Lambert, polar stereographic or
+        rotated lat/lon). A null component gives null speed and direction.
 
     Raises
     ------
     ValueError
         If u or v is absent, a u field has no v field of the same level / time / member (or the reverse), two
         fields have the same level / time / member (an ensemble table without ``member``), the two fields are not
-        on the same points, or a field is grid-relative (``uvRelativeToGrid=1`` on a projected grid such as HRRR's
-        Lambert: rotation to east / north is not supported).
+        on the same points, a field is grid-relative on a projection which is not supported (see `rotate_wind`),
+        a GRIB key needed for the rotation is missing, or only one of u and v is grid-relative.
 
     Notes
     -----
+    Grid-relative winds (``uvRelativeToGrid=1``) are rotated to east / north at each point from the projection keys
+    of the message. A location uses the angle of its nearest grid point; ``interpolate="idw"`` values are rotated
+    after the interpolation with the angle of the nearest point (the error is about 0.02 degrees per 3 km cell,
+    negligible). A table source and Zarr fields carry no projection keys and are not rotated: rotate them with
+    `rotate_wind`.
+
     Fields are paired by their identity (``step``, ``level``, ``typeOfLevel``, ``datetime``, ``member``), and then
     row by row, after checking that all the other columns (coordinates, location / shape ids) agree.
     With a reader the fields are paired as they arrive (`wind_fields`): the memory held while pairing is the
@@ -217,10 +241,10 @@ def wind_fields(
     naming = _names.resolve(names)
     lons = _longitudes.resolve(longitudes)
 
-    def read(field: Any) -> tuple[Any, str, pa.Table] | None:
+    def read(field: Any) -> tuple[Any, str, pa.Table, _Rotation | None] | None:
         if field.variable not in (u, v):
             return None
-        _check_earth_relative(field)
+        rotation = _rotation(field)
         table = reader._field_table(field, use_locations)
         if "member" not in table.column_names:
             member = pa.array([field.member] * table.num_rows, pa.int64())
@@ -238,15 +262,19 @@ def wind_fields(
             field.member,
             field.grid_id,
         )
-        return key, "u" if field.variable == u else "v", table
+        return key, "u" if field.variable == u else "v", table, rotation
 
-    pending: dict[str, dict[Any, pa.Table]] = {"u": {}, "v": {}}
+    pending: dict[str, dict[Any, tuple[pa.Table, _Rotation | None]]] = {
+        "u": {},
+        "v": {},
+    }
+    angles_cache: dict[Any, tuple[pa.Array, pa.Array]] = {}
     labels = {"u": u, "v": v}
     matched = 0
     for item in reader.map(read, ordered=True, max_workers=max_workers):
         if item is None:
             continue
-        key, label, table = item
+        key, label, table, rotation = item
         other = "v" if label == "u" else "u"
         if key in pending[label]:
             raise ValueError(
@@ -255,12 +283,31 @@ def wind_fields(
             )
         partner = pending[other].pop(key, None)
         if partner is None:
-            pending[label][key] = table
+            pending[label][key] = (table, rotation)
             continue
-        ut, vt = (table, partner) if label == "u" else (partner, table)
+        other_table, other_rotation = partner
+        ut, vt = (table, other_table) if label == "u" else (other_table, table)
+        u_rotation, v_rotation = (
+            (rotation, other_rotation) if label == "u" else (other_rotation, rotation)
+        )
+        if u_rotation != v_rotation:
+            raise ValueError(
+                f"the {u!r} and {v!r} fields at {key[:5]} are not rotated alike: "
+                f"u is {_describe(u_rotation)} but v is {_describe(v_rotation)}"
+            )
         value_name = next(n for n in _VALUE_COLUMNS if n in ut.column_names)
+        angles = None
+        if u_rotation is not None:
+            cache_key = (u_rotation, key[5], ut.num_rows)
+            angles = angles_cache.get(cache_key)
+            if angles is None:
+                lat, lon = _lat_lon_columns(ut)
+                angles = _grid_north_angle(u_rotation, lat, lon)
+                angles_cache[cache_key] = angles
         matched += 1
-        yield _names.apply(_combine(ut, vt, value_name, keep_components), naming, lons)
+        yield _names.apply(
+            _combine(ut, vt, value_name, keep_components, angles), naming, lons
+        )
     leftovers = [
         f"{labels[label]} at {key[:5]} has no {labels['v' if label == 'u' else 'u']}"
         for label in pending
@@ -277,18 +324,230 @@ def wind_fields(
         raise ValueError(f"no {u!r} or {v!r} field found")
 
 
-def _check_earth_relative(field: Any) -> None:
-    try_get_key = getattr(field, "try_get_key", None)
-    if try_get_key is None:  # Zarr fields: no such flag
-        return
-    if try_get_key("uvRelativeToGrid") == 1:
-        grid_type = try_get_key("gridType")
-        if grid_type not in _EARTH_RELATIVE_GRIDS:
+@dataclass(frozen=True)
+class _Rotation:
+    """What the rotation of the winds of a grid depends on (hashable: the angles are cached per rotation)."""
+
+    grid_type: str
+    #: reference longitude (degrees): LoV, the orientation of the grid, or the longitude of the rotated pole
+    lon0: float = 0.0
+    #: the cone constant n (lambert) or +/-1 (polar stereographic)
+    factor: float = 0.0
+    #: latitude of the rotated north pole (degrees, rotated_ll)
+    pole_lat: float = 0.0
+
+
+def _describe(rotation: _Rotation | None) -> str:
+    return (
+        "earth-relative"
+        if rotation is None
+        else f"grid-relative ({rotation.grid_type})"
+    )
+
+
+def _rotation_from_keys(get: Callable[[str], Any]) -> _Rotation | None:
+    """The rotation to east / north of the winds of a grid, None if they are earth-relative (or need none)."""
+    flag = get("uvRelativeToGrid")
+    if (
+        flag is None
+    ):  # some templates (polar stereographic) have no such alias: bit 5 of the flags is the flag
+        components = get("resolutionAndComponentFlags")
+        flag = 1 if components is not None and int(components) & 8 else 0
+    if flag != 1:
+        return None
+    grid_type = get("gridType")
+    if grid_type in _EARTH_RELATIVE_GRIDS or grid_type == "mercator":
+        return None
+    if grid_type not in _ROTATED_GRIDS:
+        raise ValueError(
+            f"winds are grid-relative (uvRelativeToGrid=1 on a {grid_type} grid): their components follow the axes "
+            "of the projection, not east and north, and gribtoarrow can only rotate them on the "
+            f"{', '.join(sorted(_ROTATED_GRIDS))} grids (mercator and regular / reduced lat/lon and Gaussian "
+            "grids need no rotation)"
+        )
+
+    def need(name: str) -> float:
+        value = get(name)
+        if value is None:
             raise ValueError(
-                f"{field.variable!r} is grid-relative (uvRelativeToGrid=1 on a {grid_type} grid): its components "
-                "follow the axes of the projection, not east and north, so wind speed and direction cannot be "
-                "derived without rotating them to earth-relative, which gribtoarrow does not support"
+                f"rotating the grid-relative winds of a {grid_type} grid needs the GRIB key {name!r}, which is missing"
             )
+        return float(value)
+
+    if grid_type == "lambert":
+        lov = need("LoVInDegrees")
+        lat1 = math.radians(need("Latin1InDegrees"))
+        lat2 = math.radians(need("Latin2InDegrees"))
+        if math.isclose(lat1, lat2):
+            n = math.sin(lat1)
+        else:
+            n = math.log(math.cos(lat1) / math.cos(lat2)) / math.log(
+                math.tan(math.pi / 4 + lat2 / 2) / math.tan(math.pi / 4 + lat1 / 2)
+            )
+        return _Rotation("lambert", lon0=lov, factor=n)
+    if grid_type == "polar_stereographic":
+        orientation = need("orientationOfTheGridInDegrees")
+        flag = int(need("projectionCentreFlag"))
+        return _Rotation(
+            "polar_stereographic",
+            lon0=orientation,
+            factor=-1.0 if flag & 128 else 1.0,
+        )
+    south_lat = need("latitudeOfSouthernPoleInDegrees")
+    south_lon = need("longitudeOfSouthernPoleInDegrees")
+    return _Rotation("rotated_ll", lon0=south_lon + 180.0, pole_lat=-south_lat)
+
+
+_ROTATED_GRIDS = frozenset({"lambert", "polar_stereographic", "rotated_ll"})
+
+
+def _rotation(field: Any) -> _Rotation | None:
+    try_get_key = getattr(field, "try_get_key", None)
+    if try_get_key is None:  # Zarr fields: no projection keys
+        return None
+    try:
+        return _rotation_from_keys(try_get_key)
+    except ValueError as error:
+        raise ValueError(f"{field.variable!r}: {error}") from None
+
+
+def _lat_lon_columns(table: pa.Table) -> tuple[pa.Array, pa.Array]:
+    for lat, lon in _LAT_LON_COLUMNS:
+        if lat in table.column_names and lon in table.column_names:
+            return _as_float_array(table[lat]), _as_float_array(table[lon])
+    raise ValueError(
+        "rotating grid-relative winds needs the latitude and longitude of each point, but the table has none of "
+        f"{', '.join(f'{a} / {b}' for a, b in _LAT_LON_COLUMNS)}"
+    )
+
+
+def _grid_north_angle(
+    rotation: _Rotation, lat: pa.Array, lon: pa.Array
+) -> tuple[pa.Array, pa.Array]:
+    """(cos a, sin a), a being the angle clockwise from true north to the +y axis of the grid, at each point."""
+    if rotation.grid_type == "rotated_ll":
+        return _rotated_pole_angle(rotation, lat, lon)
+    # the longitude difference wrapped to [-180, 180), in radians
+    diff = pc.subtract(lon, rotation.lon0)
+    diff = pc.subtract(
+        diff, pc.multiply(pc.floor(pc.divide(pc.add(diff, 180.0), 360.0)), 360.0)
+    )
+    angle = pc.multiply(diff, rotation.factor * math.pi / 180.0)
+    return pc.cos(angle), pc.sin(angle)
+
+
+def _rotated_pole_angle(
+    rotation: _Rotation, lat: pa.Array, lon: pa.Array
+) -> tuple[pa.Array, pa.Array]:
+    """The bearing of the rotated north pole N at each point: atan2(east . g, north . g), g = N - (N . P) P."""
+    phi_n, lam_n = math.radians(rotation.pole_lat), math.radians(rotation.lon0)
+    nx = math.cos(phi_n) * math.cos(lam_n)
+    ny = math.cos(phi_n) * math.sin(lam_n)
+    nz = math.sin(phi_n)
+    phi, lam = pc.multiply(lat, math.pi / 180.0), pc.multiply(lon, math.pi / 180.0)
+    sin_phi, cos_phi = pc.sin(phi), pc.cos(phi)
+    sin_lam, cos_lam = pc.sin(lam), pc.cos(lam)
+    px, py = pc.multiply(cos_phi, cos_lam), pc.multiply(cos_phi, sin_lam)
+    dot = pc.add(
+        pc.add(pc.multiply(px, nx), pc.multiply(py, ny)), pc.multiply(sin_phi, nz)
+    )
+    gx = pc.subtract(nx, pc.multiply(dot, px))
+    gy = pc.subtract(ny, pc.multiply(dot, py))
+    gz = pc.subtract(nz, pc.multiply(dot, sin_phi))
+    east = pc.subtract(pc.multiply(cos_lam, gy), pc.multiply(sin_lam, gx))
+    north = pc.add(
+        pc.negate(
+            pc.multiply(
+                sin_phi, pc.add(pc.multiply(cos_lam, gx), pc.multiply(sin_lam, gy))
+            )
+        ),
+        pc.multiply(cos_phi, gz),
+    )
+    angle = pc.atan2(east, north)
+    return pc.cos(angle), pc.sin(angle)
+
+
+def _rotate(
+    u: pa.Array, v: pa.Array, cos_a: pa.Array, sin_a: pa.Array
+) -> tuple[pa.Array, pa.Array]:
+    """Grid-relative components to eastward / northward ones (nulls propagate)."""
+    east = pc.add(pc.multiply(u, cos_a), pc.multiply(v, sin_a))
+    north = pc.subtract(pc.multiply(v, cos_a), pc.multiply(u, sin_a))
+    return east, north
+
+
+def rotate_wind(
+    u: Any, v: Any, latitudes: Any, longitudes: Any, grid: Any
+) -> tuple[pa.Array, pa.Array]:
+    """
+    Rotates grid-relative wind components to eastward / northward ones.
+
+    Winds of a projected grid flagged ``uvRelativeToGrid=1`` follow the axes of the grid. `wind` rotates them for
+    you when it reads a GRIB reader; use this function for the other inputs (a table, Zarr, your own arrays).
+
+    Parameters
+    ----------
+    u, v
+        The grid-relative components (pyarrow arrays / chunked arrays, numpy arrays or lists), of the same length.
+    latitudes, longitudes
+        Geographic coordinates of the points, in degrees, as long as ``u`` (longitudes may be 0 to 360 or -180 to
+        180).
+    grid : GribMessage or Mapping
+        A message (anything with ``try_get_key``), or a mapping of its GRIB keys: ``gridType``, ``uvRelativeToGrid``
+        and the keys of the projection (``LoVInDegrees``, ``Latin1InDegrees``, ``Latin2InDegrees`` for lambert;
+        ``orientationOfTheGridInDegrees``, ``projectionCentreFlag`` for polar_stereographic;
+        ``latitudeOfSouthernPoleInDegrees``, ``longitudeOfSouthernPoleInDegrees`` for rotated_ll). A mapping
+        without ``uvRelativeToGrid`` or ``resolutionAndComponentFlags`` is treated as grid-relative (calling this function asks for the rotation).
+
+    Returns
+    -------
+    (pyarrow.Array, pyarrow.Array)
+        The eastward and northward components (float64, nulls stay null). If no rotation applies (the winds are
+        not grid-relative, or the grid is mercator or a regular / reduced lat/lon or Gaussian grid) they are ``u`` and
+        ``v`` unchanged.
+
+    Raises
+    ------
+    ValueError
+        If the lengths differ, the winds are grid-relative on a grid which is not lambert, polar_stereographic,
+        rotated_ll, or a key of the projection is missing.
+
+    Notes
+    -----
+    With ``a`` the angle clockwise from true north to the +y axis of the grid at the point,
+    ``u_e = u cos(a) + v sin(a)`` and ``v_e = -u sin(a) + v cos(a)``. For a Lambert grid ``a = n (lon - LoV)`` (n
+    the cone constant), for a polar stereographic one ``a = +/-(lon - orientation)`` (minus for the south pole),
+    and for rotated lat/lon the bearing of the rotated pole.
+
+    Examples
+    --------
+    >>> grid = {"gridType": "lambert", "LoVInDegrees": 262.5,
+    ...         "Latin1InDegrees": 38.5, "Latin2InDegrees": 38.5}
+    >>> east, north = rotate_wind([10.0], [0.0], [38.5], [270.0], grid)  # east of LoV: the wind turns to the south
+    """
+    ua, va = _as_float_array(u), _as_float_array(v)
+    lat, lon = _as_float_array(latitudes), _as_float_array(longitudes)
+    if not len(ua) == len(va) == len(lat) == len(lon):
+        raise ValueError(
+            f"u, v, latitudes and longitudes have different lengths ({len(ua)}, {len(va)}, {len(lat)} and "
+            f"{len(lon)})"
+        )
+    if isinstance(grid, Mapping):
+        keys = grid
+
+        def get(name: str) -> Any:
+            if name == "uvRelativeToGrid" and not (
+                name in keys or "resolutionAndComponentFlags" in keys
+            ):
+                return 1
+            return keys.get(name)
+    else:
+        get = grid.try_get_key
+    rotation = _rotation_from_keys(get)
+    if rotation is None:
+        return ua, va
+    cos_a, sin_a = _grid_north_angle(rotation, lat, lon)
+    return _rotate(ua, va, cos_a, sin_a)
 
 
 def _plain(column: pa.ChunkedArray) -> pa.ChunkedArray:
@@ -380,7 +639,11 @@ def _wind_table(table: pa.Table, u: str, v: str, keep_components: bool) -> pa.Ta
 
 
 def _combine(
-    ut: pa.Table, vt: pa.Table, value_name: str, keep_components: bool
+    ut: pa.Table,
+    vt: pa.Table,
+    value_name: str,
+    keep_components: bool,
+    angles: tuple[pa.Array, pa.Array] | None = None,
 ) -> pa.Table:
     """The table of a u and a v table whose rows are the same points in the same order (checked)."""
     if ut.num_rows != vt.num_rows:
@@ -399,10 +662,14 @@ def _combine(
             raise ValueError(
                 f"the u and v fields are not on the same points: column {name!r} differs"
             )
-    speed, direction = wind_from_components(ut[value_name], vt[value_name])
+    us: Any = ut[value_name]
+    vs: Any = vt[value_name]
+    if angles is not None:
+        us, vs = _rotate(_as_float_array(us), _as_float_array(vs), *angles)
+    speed, direction = wind_from_components(us, vs)
     out = out.append_column("wind_speed", speed).append_column(
         "wind_direction", direction
     )
     if keep_components:
-        out = out.append_column("u", ut[value_name]).append_column("v", vt[value_name])
+        out = out.append_column("u", us).append_column("v", vs)
     return out
