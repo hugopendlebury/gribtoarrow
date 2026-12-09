@@ -132,7 +132,8 @@ def cells(
     Returns
     -------
     pyarrow.Array
-        ``uint64``, one cell per point. Null where the latitude or the longitude is null, NaN or infinite.
+        ``uint64``, one cell per point. Null where the latitude or the longitude is null or NaN, or the longitude is
+        infinite. An infinite latitude is outside [-90, 90] and follows ``invalid_lat``.
 
     Example
     -------
@@ -531,7 +532,8 @@ def location_table(source: Any, resolution: int | None) -> pa.Table:
         if resolution is None:
             raise ValueError(
                 "with_h3 needs resolution= to cover shapes with cells (cells need none): pass the resolution, "
-                "e.g. suggest_h3_resolution(0.25, method='sample')"
+                "e.g. suggest_h3_resolution(0.25, method='sample'). Input that is not uint64 cells, H3 hex strings "
+                "or a table with an 'h3' column is read as shapes"
             )
         table = cells_in_shapes(source, resolution)
     elif resolution is not None:
