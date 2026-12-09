@@ -139,31 +139,44 @@ def _merge(*terms: Iterable[tuple[_Field, float]]) -> tuple[tuple[_Field, float]
     return tuple((f, w) for f, w in weights.items() if abs(w) > 1e-12)
 
 
-def _native_windows(fields: list[_Field], statistic: str, label: str) -> list[tuple[int, int, tuple[Any, ...]]]:
-    """The finest windows the fields give, as (start, end, terms) sorted by start: chain differences, tiling."""
+def _native_windows(fields: list[_Field], statistic: str) -> list[tuple[int, int, tuple[Any, ...]]]:
+    """The finest windows the fields give, as (start, end, terms) sorted by start.
+
+    The series is cut at every window start and end, and each piece is derived the cheapest way: a field with
+    exactly that window, else the difference of two fields of one chain (same start), preferring the latest start
+    (smaller values, less cancellation). A piece which can't be derived is joined with the next ones until the
+    window can be (a coarser window, e.g. a whole bucket), or skipped (a gap). So GFS buckets, ECMWF run totals and
+    files holding both (HRRR, GFS 0.25 hourly: ``6-12`` and ``0-12``) all come out as consecutive windows."""
     scale = (lambda f: float(f.end - f.start)) if statistic == "avg" else (lambda f: 1.0)
-    chains: dict[int, list[_Field]] = collections.defaultdict(list)
+    exact = {(f.start, f.end): f for f in fields}
+    chains: dict[int, dict[int, _Field]] = collections.defaultdict(dict)
     for field in fields:
-        chains[field.start].append(field)
-    best: dict[tuple[int, int], tuple[Any, ...]] = {}
-    for start in sorted(chains):
-        previous = None
-        for field in sorted(chains[start], key=lambda f: f.end):
-            if previous is None:
-                window, terms = (start, field.end), ((field, scale(field)),)
-            else:
-                window = (previous.end, field.end)
-                terms = ((field, scale(field)), (previous, -scale(previous)))
-            if window not in best or len(terms) < len(best[window]):
-                best[window] = terms
-            previous = field
-    natives = [(a, b, terms) for (a, b), terms in sorted(best.items())]
-    for (a1, b1, _), (a2, b2, _) in zip(natives, natives[1:]):
-        if a2 < b1:
-            raise ValueError(
-                f"{label}: the windows {a1}-{b1} and {a2}-{b2} overlap without one being derivable from the other, so "
-                "which to use is ambiguous; select the fields with where(start_step=...) first"
-            )
+        chains[field.start][field.end] = field
+    latest_first = sorted(chains, reverse=True)
+
+    def derive(a: int, b: int) -> tuple[Any, ...] | None:
+        field = exact.get((a, b))
+        if field is not None:
+            return ((field, scale(field)),)
+        for start in latest_first:
+            ends = chains[start]
+            if start < a and a in ends and b in ends:
+                later, earlier = ends[b], ends[a]
+                return ((later, scale(later)), (earlier, -scale(earlier)))
+        return None
+
+    bounds = sorted({f.start for f in fields} | {f.end for f in fields})
+    natives: list[tuple[int, int, tuple[Any, ...]]] = []
+    i = 0
+    while i < len(bounds) - 1:
+        for j in range(i + 1, len(bounds)):
+            terms = derive(bounds[i], bounds[j])
+            if terms is not None:
+                natives.append((bounds[i], bounds[j], terms))
+                i = j
+                break
+        else:
+            i += 1  # nothing derivable from here: a gap up to the next boundary
     return natives
 
 
@@ -217,7 +230,7 @@ def _plan_series(fields: list[_Field], interval: int | None, cumulative: bool) -
                 reach = max(reach, f.end)
             windows.append((a, b, tuple((f, 1.0) for f in inside) if inside and reach == b else None))
     else:
-        natives = _native_windows(fields, statistic, label)
+        natives = _native_windows(fields, statistic)
         if interval is not None and not cumulative:
             for t in range(first, last - interval + 1, interval):
                 inside = _covering(natives, t, t + interval)

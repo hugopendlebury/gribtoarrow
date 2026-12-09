@@ -498,3 +498,23 @@ def test_zarr_without_window_metadata():
     assert all(not isinstance(f, DerivedField) for f in ZarrReader(PM180).with_derived(deaccumulated("temperature_2m")))
     with pytest.raises(ValueError, match="no accum window"):
         deaccumulate(ZarrReader(PM180), "temperature_2m")
+
+
+
+def test_run_totals_next_to_buckets(gfs_dir):
+    # GFS 0.25 files hold both 6-12 and 0-12. Without f006 (the end of the first bucket) the run totals give 3-9,
+    # which overlaps the 6-9 bucket: the series is cut into the finest windows derivable, never "ambiguous"
+    def tp(step):
+        return GribReader(gfs_dir / GFS[step].name).where(variable="tp").to_table()
+
+    def as_total(table, end, message_id):
+        n = table.num_rows
+        table = table.set_column(table.column_names.index("startStep"), "startStep", pa.array([0] * n, pa.int64()))
+        table = table.set_column(table.column_names.index("message_id"), "message_id", pa.array([message_id] * n, pa.int64()))
+        return table.set_column(table.column_names.index("Values"), "Values", pa.array(accum(0, end), pa.float64()))
+
+    table = pa.concat_tables([tp(3), tp(9), as_total(tp(9), 9, 900), tp(12), as_total(tp(12), 12, 1200)])
+    found = windows(deaccumulate(table, "tp"))
+    assert sorted(found) == [(0, 3), (3, 9), (9, 12)]
+    for (a, b), values in found.items():
+        assert_close(values, accum(a, b))
