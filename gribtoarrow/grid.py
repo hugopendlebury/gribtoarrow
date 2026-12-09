@@ -10,6 +10,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ._coords import normalise_lonlat
+
 if TYPE_CHECKING:
     import numpy as np
     import numpy.typing as npt
@@ -163,8 +165,11 @@ def oriented(
         )
     if flip_columns:
         values, lat, lon = values[:, ::-1], lat[:, ::-1], lon[:, ::-1]
-    # the rule of normalise_lonlat: [-180, 180), values already inside returned unchanged, 180 -> -180
-    inside = (lon >= -180.0) & (lon < 180.0)
-    if not np.all(inside | np.isnan(lon)):
-        lon = np.where(inside, lon, (lon + 180.0) % 360.0 - 180.0)
+    # the one rule of normalise_lonlat: [-180, 180), values already inside unchanged, 180 -> -180
+    _, wrapped = normalise_lonlat(
+        np.ascontiguousarray(lat, dtype=np.float64).reshape(-1),
+        np.ascontiguousarray(lon, dtype=np.float64).reshape(-1),
+        invalid_lat="null",  # the latitudes are only passed through
+    )
+    lon = wrapped.to_numpy(zero_copy_only=False).reshape(lon.shape)
     return np.ascontiguousarray(values), np.ascontiguousarray(lat), np.ascontiguousarray(lon)
