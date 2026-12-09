@@ -118,7 +118,8 @@ def to_geotiff(
     np = _grid.numpy()
     if grid.grid_type != "regular_ll" or grid.lat.ndim != 1:
         raise NotImplementedError("to_geotiff supports regular_ll grids; reproject first or use to_xarray()")
-    from rasterio.transform import from_origin
+    # submodules through importlib: rasterio is an optional extra, and ty must check the package without it
+    from_origin = importlib.import_module("rasterio.transform").from_origin
 
     dx = _spacing(grid.lon, "longitude")
     dy = -_spacing(grid.lat, "latitude")  # north-up: latitudes descend
@@ -163,8 +164,8 @@ def to_geotiff(
         with rasterio.open(path, "w", **profile) as dataset:
             write(dataset)
         return
-    from rasterio.drivers import raster_driver_extensions
-    from rasterio.io import MemoryFile
+    raster_driver_extensions = importlib.import_module("rasterio.drivers").raster_driver_extensions
+    MemoryFile = importlib.import_module("rasterio.io").MemoryFile
 
     if "COG" in raster_driver_extensions().values():
         copy = importlib.import_module("rasterio.shutil").copy
@@ -175,7 +176,7 @@ def to_geotiff(
             with memory.open() as source:
                 copy(source, path, driver="COG", compress=compress)
         return
-    from rasterio.enums import Resampling
+    Resampling = importlib.import_module("rasterio.enums").Resampling
 
     tiled = {**profile, "tiled": True, "blockxsize": 256, "blockysize": 256}
     with rasterio.open(path, "w", **tiled) as dataset:
