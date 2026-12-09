@@ -105,3 +105,416 @@ def test_zarr_start_step_attribute(tmp_path):
     (store / ".zmetadata").unlink()
     table = ZarrReader(store).where(variable="2m_temperature").to_table()
     assert set(table["startStep"].to_pylist()) == {6}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# De-accumulation, time means and extremes over the fixtures of scripts/make_window_fixtures.py
+
+import datetime  # noqa: E402
+
+import pyarrow as pa  # noqa: E402
+
+import gribtoarrow  # noqa: E402
+from gribtoarrow import (  # noqa: E402
+    DerivedField,
+    averaged,
+    combined_extremes,
+    deaccumulate,
+    deaccumulated,
+    time_extremes,
+    time_mean,
+)
+
+ECMWF = TESTS / "windows_ecmwf_tp.grib2"
+GFS = {step: TESTS / f"windows_gfs_f{step:03d}.grib2" for step in (3, 6, 9, 12)}
+GFS_06Z = TESTS / "windows_gfs_06z_f009.grib2"
+HRRR = TESTS / "windows_hrrr.grib2"
+INSTANT = TESTS / "windows_instant_totals.grib2"
+POINTS = 20
+RUN = datetime.datetime(2026, 1, 1)
+
+
+# the series the fixtures were written from (see the script)
+def amount(t, p):
+    return ((3 * t + 5 * p) % 7) / 2
+
+
+def accum(a, b, scale=1.0):
+    return [sum(amount(t, p) for t in range(a + 1, b + 1)) * scale for p in range(POINTS)]
+
+
+def avg(a, b):
+    return [sum((10 * t + p) % 100 for t in range(a + 1, b + 1)) / (b - a) for p in range(POINTS)]
+
+
+def maximum(a, b):
+    return [max(270.0 + ((3 * t + p) % 11) for t in range(a + 1, b + 1)) for p in range(POINTS)]
+
+
+def assert_close(actual, expected, tol=1e-5):
+    assert len(actual) == len(expected)
+    for x, y in zip(actual, expected):
+        assert x is not None and abs(x - y) <= tol * max(1.0, abs(y)), (actual, expected)
+
+
+def windows(table, variable=None):
+    """{(start, end): values in point order} of a result."""
+    out = {}
+    for row in table.to_pylist():
+        if variable is None or row["shortName"] == variable:
+            out.setdefault((row["startStep"], row["step"]), []).append(row["Values"])
+    return out
+
+
+@pytest.fixture
+def gfs_dir(tmp_path):
+    """The GFS files alone in a directory (the tests directory holds other runs and models on the same grid)."""
+    for step, path in GFS.items():
+        shutil.copy(path, tmp_path / path.name)
+    return tmp_path
+
+
+def gfs_files(folder, *steps):
+    return [str(folder / GFS[s].name) for s in steps]
+
+
+# -- the reader: derived fields next to the messages
+
+
+def test_derived_fields_follow_the_message_their_window_ends_on():
+    fields = list(GribReader(ECMWF).with_derived(deaccumulated("tp")))
+    seen = [(isinstance(f, DerivedField), f.variable, f.start_step, f.step) for f in fields]
+    # the file is in a shuffled step order: each window comes right after the run total it ends on
+    for i, (derived, _, start, step) in enumerate(seen):
+        if derived:
+            assert seen[i - 1][3] == step and not seen[i - 1][0]
+            assert start == step - 1
+    # 0-1 is a field of the file: it is not yielded twice
+    assert sum(d for d, *_ in seen) == 11
+    assert len(fields) == 13 + 11
+    for f in fields:
+        if isinstance(f, DerivedField):
+            assert f.derived and f.step_type == "accum" and f.units == "m"
+            assert f.valid_time == RUN + datetime.timedelta(hours=f.step)
+            assert_close(f.get_data()["Values"].to_pylist(), accum(f.start_step, f.step, 1e-3), tol=1e-6)
+
+
+def test_original_drop_and_the_derived_column():
+    table = GribReader(ECMWF).with_derived(deaccumulated("tp"), original="drop").to_table()
+    assert table.column_names[table.column_names.index("datetime") + 1] == "derived"
+    found = windows(table, "tp")
+    assert sorted(found) == [(t - 1, t) for t in range(1, 13)]
+    for (a, b), values in found.items():
+        assert_close(values, accum(a, b, 1e-3), tol=1e-6)
+    # other variables are left alone
+    other = table.filter(pa.compute.equal(table["shortName"], "2t"))
+    assert other.num_rows == POINTS and not any(other["derived"].to_pylist())
+    derived = table.filter(table["derived"])
+    assert derived["message_id"].null_count == derived.num_rows
+    retained = GribReader(ECMWF).with_derived(deaccumulated("tp")).to_table()
+    assert retained.num_rows == table.num_rows + 11 * POINTS
+
+
+def test_where_selects_derived_fields_too():
+    reader = GribReader(ECMWF).with_derived(deaccumulated("tp"), original="drop").where(step=[6, 7])
+    fields = list(reader)
+    assert [(f.start_step, f.step) for f in fields] == [(5, 6), (6, 7)] or sorted(
+        (f.start_step, f.step) for f in fields
+    ) == [(5, 6), (6, 7)]
+
+
+@pytest.mark.parametrize("interval", [2, 3, 6])
+def test_intervals_telescope(interval):
+    reader = GribReader(ECMWF).with_derived(deaccumulated("tp", interval=interval), original="drop")
+    found = windows(reader.to_table(), "tp")
+    assert sorted(found) == [(t, t + interval) for t in range(0, 12, interval)]
+    for (a, b), values in found.items():
+        assert_close(values, accum(a, b, 1e-3), tol=1e-6)
+    # A(0-b) - A(0-a): the end field and one more per window, however many steps it spans
+    windows_count = 12 // interval
+    assert reader._derived_state.decoded == 2 * windows_count - 1
+
+
+def test_nothing_is_held_between_fields():
+    reader = GribReader(ECMWF).with_derived(deaccumulated("tp"), original="drop")
+    for field in reader:
+        if isinstance(field, DerivedField):
+            assert not any(isinstance(getattr(field, name), pa.Table) for name in field.__slots__)
+            field.get_data()
+    # each hourly window decodes its end field and the one before (the first is the field itself)
+    assert reader._derived_state.decoded == 12 + 11
+
+
+def test_map_decodes_derived_fields_in_parallel():
+    reader = GribReader(ECMWF).with_derived(deaccumulated("tp"), original="drop")
+    sums = list(reader.map(lambda f: (f.start_step, f.step, sum(f.get_data()["Values"].to_pylist())), max_workers=4))
+    expected = {(a, b): sum(accum(a, b, 1e-3)) for a, b in ((t - 1, t) for t in range(1, 13))}
+    for start, step, total in sums:
+        if (start, step) in expected:
+            assert abs(total - expected[(start, step)]) < 1e-5
+
+
+def test_rate_and_renaming():
+    reader = GribReader(ECMWF).with_derived(
+        deaccumulated("tp", interval=3, rate=True, short_name="tprate", param_id=260048), original="drop"
+    )
+    table = reader.to_table()
+    found = windows(table, "tprate")
+    for (a, b), values in found.items():
+        assert_close(values, [v / 3 for v in accum(a, b, 1e-3)], tol=1e-6)
+    assert set(table.filter(table["derived"])["parameterId"].to_pylist()) == {260048}
+    field = next(f for f in GribReader(ECMWF).with_derived(deaccumulated("tp", rate=True)) if isinstance(f, DerivedField))
+    assert field.units == "m h**-1"
+    assert field.try_get_key("stepRange") == f"{field.start_step}-{field.step}"
+    assert field.try_get_key("shortName") == "tp"
+
+
+def test_cumulative_round_trip():
+    hourly = deaccumulate(GribReader(ECMWF), "tp")
+    totals = deaccumulate(hourly, "tp", cumulative=True)
+    found = windows(totals)
+    assert sorted(found) == [(0, b) for b in range(1, 13)]
+    for (a, b), values in found.items():
+        assert_close(values, accum(a, b, 1e-3), tol=1e-6)
+
+
+# -- one file per step: the other files of the run are searched
+
+
+def test_a_file_finds_the_previous_bucket_in_its_directory(gfs_dir):
+    shutil.copy(GFS_06Z, gfs_dir / GFS_06Z.name)  # the next run's f009: ignored
+    (gfs_dir / "notes.txt").write_text("not GRIB")
+    fields = list(GribReader(gfs_dir / GFS[12].name).with_derived(deaccumulated("tp"), original="drop"))
+    tp = [f for f in fields if f.variable == "tp"]
+    assert [(f.start_step, f.step) for f in tp] == [(9, 12)]
+    assert_close(tp[0].get_data()["Values"].to_pylist(), accum(9, 12))
+    # this file only: the 6-12 bucket is all it can give
+    alone = [f for f in GribReader(gfs_dir / GFS[12].name).with_derived(deaccumulated("tp"), original="drop", search="file") if f.variable == "tp"]
+    assert [(f.start_step, f.step) for f in alone] == [(6, 12)]
+
+
+def test_gfs_buckets_across_files_in_any_order(gfs_dir):
+    found = windows(deaccumulate(gfs_files(gfs_dir, 12, 3, 9, 6)))
+    assert sorted(found) == [(0, 3), (3, 6), (6, 9), (9, 12)]
+    for (a, b), values in found.items():
+        assert_close(values, accum(a, b))
+    totals = windows(deaccumulate(gfs_files(gfs_dir, 3, 6, 9, 12), "tp", cumulative=True))
+    for (a, b), values in totals.items():
+        assert a == 0
+        assert_close(values, accum(0, b))
+
+
+def test_gfs_time_mean(gfs_dir):
+    found = windows(time_mean(gfs_files(gfs_dir, 3, 6, 9, 12)))
+    assert sorted(found) == [(0, 3), (3, 6), (6, 9), (9, 12)]
+    for (a, b), values in found.items():
+        assert_close(values, avg(a, b))
+    six = windows(time_mean(gfs_files(gfs_dir, 3, 6, 9, 12), "tcc", interval=6))
+    assert_close(six[(6, 12)], avg(6, 12))
+    reader = GribReader(gfs_dir / GFS[12].name).with_derived(averaged("tcc"), original="drop")
+    assert [(f.start_step, f.step) for f in reader if f.variable == "tcc"] == [(9, 12)]
+
+
+def test_gfs_extremes_combine_but_do_not_split(gfs_dir):
+    found = windows(time_extremes(gfs_files(gfs_dir, 3, 6, 9, 12), interval=6))
+    assert sorted(found) == [(0, 6), (6, 12)]
+    for (a, b), values in found.items():
+        assert_close(values, maximum(a, b))
+    whole = windows(time_extremes(gfs_files(gfs_dir, 3, 6, 9, 12), "tmax", cumulative=True))
+    assert_close(whole[(0, 12)], maximum(0, 12))
+    with pytest.raises(ValueError, match="3-6"):
+        time_extremes(gfs_files(gfs_dir, 3, 6, 9, 12), interval=3)
+    kept = windows(time_extremes(gfs_files(gfs_dir, 3, 6, 9, 12), interval=3, on_gap="skip"))
+    assert sorted(kept) == [(0, 3), (6, 9)]
+    with pytest.raises(ValueError, match="can't be split"):
+        combined_extremes("tmax")
+
+
+def test_hrrr_prefers_the_hourly_fields():
+    result = deaccumulate(HRRR, search="file")
+    found = windows(result)
+    assert sorted(found) == [(0, 1), (1, 2), (2, 3)]
+    for (a, b), values in found.items():
+        assert_close(values, accum(a, b))
+    retained = [f for f in GribReader(HRRR).with_derived(deaccumulated("tp"), search="file") if isinstance(f, DerivedField)]
+    assert retained == []  # every hourly window is a field of the file
+    totals = windows(deaccumulate(HRRR, cumulative=True, search="file"))
+    assert_close(totals[(0, 3)], accum(0, 3))
+
+
+@pytest.mark.parametrize("on_gap", ["raise", "null", "skip"])
+def test_a_missing_step_is_never_differenced_across(gfs_dir, on_gap):
+    (gfs_dir / GFS[6].name).unlink()  # 3-6 can't be known
+    files = gfs_files(gfs_dir, 3, 9, 12)
+    if on_gap == "raise":
+        with pytest.raises(ValueError, match="3-6"):
+            deaccumulate(files, "tp")
+        return
+    found = windows(deaccumulate(files, "tp", on_gap=on_gap))
+    if on_gap == "skip":
+        assert sorted(found) == [(0, 3), (6, 9), (9, 12)]
+    else:
+        assert sorted(found) == [(0, 3), (3, 6), (6, 9), (9, 12)]
+        assert found[(3, 6)] == [None] * POINTS
+    assert_close(found[(9, 12)], accum(9, 12))
+    totals = windows(deaccumulate(files, "tp", cumulative=True, on_gap=on_gap))
+    assert_close(totals[(0, 3)], accum(0, 3))
+    if on_gap == "null":
+        assert sorted(totals) == [(0, 3), (0, 9), (0, 12)]
+        assert totals[(0, 12)] == [None] * POINTS
+    else:
+        assert sorted(totals) == [(0, 3)]
+
+
+def test_locations_are_replayed_on_the_other_files(gfs_dir):
+    locations = pa.table({"lat": [59.0, 58.0], "lon": [1.0, 2.0]})
+    reader = GribReader(gfs_dir / GFS[12].name).with_locations(locations)
+    table = reader.with_derived(deaccumulated("tp"), original="drop").to_table()
+    tp = table.filter(pa.compute.equal(table["shortName"], "tp"))
+    assert tp.num_rows == 2
+    whole = windows(deaccumulate(gfs_files(gfs_dir, 9, 12), "tp"))[(9, 12)]
+    # (59N, 1E) and (58N, 2E) are points 6 and 12 of the 5 x 4 grid
+    assert_close(tp["value"].to_pylist(), [whole[6], whole[12]])
+
+
+# -- tables
+
+
+def test_table_source_matches_the_readers(gfs_dir):
+    table = pa.concat_tables([GribReader(path).to_table() for path in gfs_files(gfs_dir, 6, 3, 12, 9)])
+    from_table = deaccumulate(table, "tp")
+    from_readers = deaccumulate(gfs_files(gfs_dir, 3, 6, 9, 12), "tp")
+    assert windows(from_table) == windows(from_readers)
+    with pytest.raises(ValueError, match="variable="):
+        deaccumulate(table)
+    with pytest.raises(ValueError, match="startStep"):
+        deaccumulate(table.drop_columns(["startStep"]), "tp")
+
+
+def test_clip_negative():
+    def field(start, end, values, name="tp"):
+        n = len(values)
+        return pa.table(
+            {
+                "message_id": [end] * n,
+                "shortName": [name] * n,
+                "step": [end] * n,
+                "startStep": [start] * n,
+                "datetime": [RUN + datetime.timedelta(hours=end)] * n,
+                "Latitudes": [1.0, 2.0],
+                "Longitudes": [3.0, 4.0],
+                "Values": values,
+            }
+        )
+
+    for name, clip, expected in (
+        ("tp", "auto", [0.0, 0.1]),
+        ("tp", False, [-1e-7, 0.1]),
+        ("slhf", "auto", [-1e-7, 0.1]),
+        ("slhf", True, [0.0, 0.1]),
+    ):
+        table = pa.concat_tables([field(0, 1, [1.0, 0.5], name), field(0, 2, [1.0 - 1e-7, 0.6], name)])
+        found = windows(deaccumulate(table, name, clip_negative=clip))
+        assert_close(found[(1, 2)], expected, tol=1e-9)
+
+
+def test_run_totals_labelled_instantaneous():
+    with pytest.raises(ValueError, match="no accum window"):
+        deaccumulate(INSTANT, "tp", search="file")
+    found = windows(deaccumulate(INSTANT, "tp", step_type="instant", search="file"))
+    assert sorted(found) == [(0, 1), (1, 2), (2, 3)]
+    for (a, b), values in found.items():
+        assert_close(values, accum(a, b))
+
+
+def test_the_reader_is_left_as_it_was():
+    reader = GribReader(ECMWF).with_repeatable_iterator()
+    deaccumulate(reader, "tp")
+    assert reader._derived is None
+    assert len(list(reader)) == 13
+
+
+def test_errors(gfs_dir):
+    with pytest.raises(ValueError, match="ambiguous"):
+        GribReader(gfs_dir / GFS[6].name).to_table() and list(
+            GribReader(gfs_dir / GFS[6].name).with_derived(
+                deaccumulated("tp"), search=[str(gfs_dir / GFS[3].name), str(GFS[3])]
+            )
+        )
+    with pytest.raises(ValueError, match="no accum window"):
+        deaccumulate(GribReader(ECMWF), "2t")
+    with pytest.raises(ValueError, match="interval"):
+        deaccumulated("tp", interval=0)
+    with pytest.raises(ValueError, match="on_gap"):
+        deaccumulated("tp", on_gap="ignore")
+    with pytest.raises(ValueError, match="original"):
+        GribReader(ECMWF).with_derived(deaccumulated("tp"), original="keep")
+    with pytest.raises(TypeError):
+        GribReader(ECMWF).with_derived("tp")
+    with pytest.raises(TypeError):
+        deaccumulate(42)
+    assert gribtoarrow.deaccumulate is deaccumulate
+
+
+# -- Zarr: the partner is the same array at another lead time
+
+PM180 = TESTS / "data" / "zarr" / "stores" / "pm180_v3.zarr"
+
+
+@needs_zarr
+@pytest.mark.parametrize(("window", "start"), [("since_start", 0), ("per_step", 0), ("buckets:3", 3)])
+def test_zarr_windows(window, start):
+    raw = {(f.reference_time, f.step): f.get_data()["Values"].to_pylist() for f in ZarrReader(PM180)}
+    reader = ZarrReader(PM180).with_derived(deaccumulated("temperature_2m", window=window), original="drop")
+    fields = list(reader)
+    assert fields and all(isinstance(f, DerivedField) for f in fields)
+    # the store has lead times 0 and 6 of two runs: from 0 (or the bucket start) to 6, the step 6 field is the amount
+    assert sorted((f.reference_time, f.start_step, f.step) for f in fields) == sorted(
+        (run, start, 6) for run, step in raw if step == 6
+    )
+    for f in fields:
+        assert f.get_data()["Values"].to_pylist() == raw[(f.reference_time, 6)]
+    table = reader.to_table()
+    assert set(table["startStep"].to_pylist()) == {start} and all(table["derived"].to_pylist())
+
+
+@needs_zarr
+def test_zarr_windows_which_cant_be_split_are_gaps():
+    # lead times 0 and 6 only: 3 hour windows can't be made from one 0-6 window
+    with pytest.raises(ValueError, match="3-6"):
+        list(ZarrReader(PM180).with_derived(deaccumulated("temperature_2m", window="per_step", interval=3)))
+    fields = list(
+        ZarrReader(PM180).with_derived(
+            deaccumulated("temperature_2m", window="per_step", interval=3, on_gap="null"), original="drop"
+        )
+    )
+    assert {(f.start_step, f.step) for f in fields} == {(3, 6)}
+    assert all(v is None for f in fields for v in f.get_data()["Values"].to_pylist())
+
+
+@needs_zarr
+def test_zarr_without_window_metadata():
+    # nothing says the variable is accumulated: it is not selected unless window= says how it accumulates
+    assert all(not isinstance(f, DerivedField) for f in ZarrReader(PM180).with_derived(deaccumulated("temperature_2m")))
+    with pytest.raises(ValueError, match="no accum window"):
+        deaccumulate(ZarrReader(PM180), "temperature_2m")
+
+
+
+def test_run_totals_next_to_buckets(gfs_dir):
+    # GFS 0.25 files hold both 6-12 and 0-12. Without f006 (the end of the first bucket) the run totals give 3-9,
+    # which overlaps the 6-9 bucket: the series is cut into the finest windows derivable, never "ambiguous"
+    def tp(step):
+        return GribReader(gfs_dir / GFS[step].name).where(variable="tp").to_table()
+
+    def as_total(table, end, message_id):
+        n = table.num_rows
+        table = table.set_column(table.column_names.index("startStep"), "startStep", pa.array([0] * n, pa.int64()))
+        table = table.set_column(table.column_names.index("message_id"), "message_id", pa.array([message_id] * n, pa.int64()))
+        return table.set_column(table.column_names.index("Values"), "Values", pa.array(accum(0, end), pa.float64()))
+
+    table = pa.concat_tables([tp(3), tp(9), as_total(tp(9), 9, 900), tp(12), as_total(tp(12), 12, 1200)])
+    found = windows(deaccumulate(table, "tp"))
+    assert sorted(found) == [(0, 3), (3, 9), (9, 12)]
+    for (a, b), values in found.items():
+        assert_close(values, accum(a, b))

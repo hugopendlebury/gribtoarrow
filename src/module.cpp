@@ -330,6 +330,14 @@ NB_MODULE(_core, m)
                 // Python owns the message, keep_alive keeps the reader (which the message points back to) alive
                 return message;
             }, nb::keep_alive<0, 1>())
+        .def("messageAt", [](GribReader& r, long offset, long messageId) {
+                std::unique_ptr<GribMessage> message;
+                {
+                    nb::gil_scoped_release release;
+                    message = r.messageAt(offset, messageId);
+                }
+                return message;
+            }, "offset"_a, "message_id"_a, nb::keep_alive<0, 1>())
         .def("getFilePath", &GribReader::getFilePath)
         // Number of grids in the nearest point cache
         .def("locationCacheSize", &GribReader::locationCacheSize);

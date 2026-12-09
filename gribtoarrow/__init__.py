@@ -27,6 +27,13 @@ from ._core import (
     NoSuchLocationsFileException,
     UnableToCreateArrowTableReaderException,
 )
+from ._derived import (
+    Derivation,
+    DerivedField,
+    averaged,
+    combined_extremes,
+    deaccumulated,
+)
 from ._longitudes import get_longitudes, longitudes, set_longitudes
 from ._names import column_names, get_column_names, set_column_names
 from ._open import open
@@ -34,6 +41,7 @@ from ._parquet import ParquetResult
 from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
 from ._wind import rotate_wind, wind, wind_fields, wind_from_components
+from ._windows import deaccumulate, time_extremes, time_mean
 from ._zarr import ZarrField, ZarrReader
 from .grid import Grid
 from .index import read_index
@@ -76,4 +84,12 @@ __all__ = [
     "wind",
     "wind_fields",
     "wind_from_components",
+    "Derivation",
+    "DerivedField",
+    "averaged",
+    "combined_extremes",
+    "deaccumulate",
+    "deaccumulated",
+    "time_extremes",
+    "time_mean",
 ]

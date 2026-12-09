@@ -1820,7 +1820,7 @@ class ZarrReader(_BaseReader[ZarrField]):
     def _field_id(self, field: ZarrField) -> int:
         return field.field_id
 
-    def _field_table(self, field: ZarrField, with_locations: bool) -> pa.Table:
+    def _format_field_table(self, field: ZarrField, with_locations: bool) -> pa.Table:
         if not with_locations:
             data = field.get_data(names="legacy", longitudes="file")
         elif self._shapes is not None:

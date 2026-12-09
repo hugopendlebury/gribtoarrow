@@ -505,6 +505,73 @@ passed to `wind` and Zarr input are not rotated (they carry no projection keys):
 `gta.rotate_wind(u, v, latitudes, longitudes, grid)`, where `grid` is a GRIB message or a dict of its keys (e.g.
 `{"gridType": "lambert", "LoVInDegrees": 262.5, "Latin1InDegrees": 38.5, "Latin2InDegrees": 38.5}`).
 
+### Accumulations, time means and extremes
+
+Precipitation, radiation and other accumulated fields cover a window of the run (`start_step` .. `step`; the `startStep` and
+`step` columns), and producers choose different windows:
+
+- ECMWF accumulates from the start of the run (`0-1, 0-2, ...`).
+- GFS and GEFS accumulate in 6 hour buckets (`0-3, 0-6, 6-9, 6-12`), one file per step.
+- HRRR has both run totals and hourly windows in one file.
+
+`with_derived` adds the amount in each window to what a reader yields, whatever the source stores:
+
+```python
+import gribtoarrow as gta
+
+reader = gta.open("gfs.t00z.pgrb2.0p25.f012").with_derived(gta.deaccumulated("tp"))
+for field in reader:              # ... tp 6-12 (the file's message), then tp 9-12 (derived), ...
+    print(field.variable, field.start_step, field.step, getattr(field, "derived", False))
+
+reader.to_parquet("out/")         # the messages and the derived fields together, streamed
+
+gta.open("ecmwf.grib2").with_derived(
+    gta.deaccumulated("tp", interval=6),                       # 0-6, 6-12 ...
+    gta.deaccumulated("tp", rate=True, short_name="tprate"),   # per hour, renamed
+    gta.averaged("tcc"),                                       # time-weighted means of avg fields
+    gta.combined_extremes("mx2t", interval=24),                # max of the max fields in each day
+    original="drop",                                           # yield the derived fields in place of their inputs
+).to_table()
+
+hourly = gta.deaccumulate("ecmwf.grib2", "tp")                 # one table of the derived fields only
+totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp", cumulative=True)
+```
+
+- **How it works.** When iteration starts, the reader reads the headers (by byte offset, decoding nothing) and plans
+  each window as a sum of fields of the same variable, level, member, grid and run:
+  - Within a bucket, each window minus the previous one is the amount between their ends: `value - lag(value)` on
+    whole fields, which line up point by point.
+  - The first window of a bucket is an amount already, and a window the file has (HRRR's `1-2`) is used directly.
+- **Streaming.** Each derived field is yielded right after the message its window ends on. It decodes its inputs
+  only when its data are asked for, through random access, so nothing is held between fields. `map`, `to_table` and
+  `to_parquet` decode derived fields in parallel like any message, and locations, shapes and conversions apply.
+- **One file per step.** A window needing a field this file lacks (GFS `f012` needs `6-9` from `f009`) looks in the
+  same directory: GRIB files whose first message is of the same run and centre are scanned (their headers are cached),
+  matched by metadata rather than file name. The files of other runs are ignored. `search="file"` keeps to this file;
+  `search=[paths]` names the files to use.
+- **Gaps.** A difference is never taken across a missing step. A window which can't be computed raises when iteration
+  starts, listing the missing windows; `on_gap="null"` yields it with null values and `on_gap="skip"` leaves it out.
+  `deaccumulate([files])` also checks that the windows of all the files tile.
+- **The derived fields:**
+  - They have `derived = True`. Tables get a `derived` column (after `datetime`), and derived rows have a null
+    `message_id`.
+  - With `original="retain"` (the default), a window which is a message of the file (a GFS `0-3`) is yielded once, as
+    the message.
+  - They keep the `shortName` / `paramId` of the source, since the window says what they are. `short_name=`,
+    `param_id=` and `units=` change them (e.g. `tprate`, 260048, for a rate).
+- **Negative amounts.** Packing noise makes small negative differences. With the default `clip_negative="auto"`
+  these are set to 0 for variables which can't be negative (`tp`, `cp`, `sf`, `ssrd` ...), but not for fluxes such
+  as `slhf`.
+- **Means and extremes.** `averaged` works on `mean x window length`, so the GFS mean over 9-12 h is
+  `(6 * avg(6-12) - 3 * avg(6-9)) / 3`. A max / min window can only be combined from the windows inside it, so
+  `combined_extremes` needs `interval=` or `cumulative=True`.
+- **Zarr.** The other fields of a window are the same array at other lead times. When the store does not record where
+  a window starts, `window="since_start"`, `"per_step"` or `"buckets:N"` says how it accumulates.
+- **Tables.** `deaccumulate(table, "tp")` takes a `to_table()` result with the `startStep` column (several files
+  concatenated is fine).
+- **Run totals labelled instantaneous.** For files that store run totals as instantaneous fields,
+  `step_type="instant"` takes them as accumulated from the start of the run.
+
 ### Geometry for maps and GIS (GeoArrow, GeoParquet)
 
 `geometry=` on `to_table`, `to_parquet`, `ZarrReader.extract_points` and `extract_shapes` appends a `geometry` column of
@@ -1474,6 +1541,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
   applied before decoding: to the coordinates of a Zarr store, and to the message metadata for GRIB (`GribReader.where`, new). `sel`
   selects Zarr dimensions by coordinate value.
 - **Time windows:** fields have `start_step` and `step_type` (`instant`, `accum`, `avg`, `max`, `min`: ecCodes `startStep` / `stepType`, or CF `cell_methods` / cfgrib's `GRIB_stepType` on Zarr), and `GribMessage.get_step_range()` gives the `stepRange` (`0-6`). `to_table` / `to_parquet` have a new `startStep` column after `step`, so a `0-6` and a `5-6` accumulation with the same end step can be told apart, and `where(step_type="accum")` / `where(start_step=...)` select on them before decoding. `step` is the end of the window.
+- **De-accumulation:** `reader.with_derived(gta.deaccumulated("tp"))` yields the amount in each window next to the messages, whether the file has run totals (ECMWF), 6 hour buckets (GFS, finding the previous step's file in the same directory) or both (HRRR). It streams, decoding each derived field's inputs by byte offset only when asked, and never differences across a missing step (`on_gap=`). `averaged` and `combined_extremes` do the same for means and max / min. `deaccumulate`, `time_mean` and `time_extremes` collect the derived fields into a table. See "Accumulations, time means and extremes".
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".

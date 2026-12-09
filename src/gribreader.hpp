@@ -85,6 +85,11 @@ public:
     // Returns the next message, owned by the caller, or nullptr when there are no more messages.
     std::unique_ptr<GribMessage> next();
 
+    // Reads the first message starting at or after byte `offset` (the ecCodes `offset` key of a message of this
+    // reader), giving it the id `messageId`; nullptr if there is none before the end. Random access for a header scan
+    // or a second pass over selected messages: the position of an iteration in progress is kept.
+    std::unique_ptr<GribMessage> messageAt(long offset, long messageId);
+
     bool hasLocations() const;
     bool isFilteringEnabled() const;
     const std::vector<double>& locationLatitudes() const;
