@@ -20,6 +20,9 @@ dependencies = [
     "pyarrow>=14",
 ]
 
+[project.scripts]
+gribtoarrow = "gribtoarrow.cli:main"
+
 [project.optional-dependencies]
 # gribtoarrow.timezones.lookup (UTC to local time needs only pyarrow)
 timezones = ["tzfpy>=1.0"]
