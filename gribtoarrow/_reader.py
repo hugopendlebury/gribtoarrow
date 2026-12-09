@@ -29,7 +29,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
-from . import _core, _names
+from . import _core, _gridio, _names
 from . import geometry as _geometry
 from . import grid as _grid
 from . import shapes as _shapes
@@ -457,6 +457,48 @@ class GribMessage:
                 values, lat, lon = _grid.oriented(values, lat, lon, flip_rows=True, flip_columns=False)
         crs = self.get_string_parameter_or_default("projString", "") or None
         return _grid.Grid(values, lat, lon, grid_type, crs)
+
+    def _field_meta(self) -> _gridio.FieldMeta:
+        def text(key: str) -> str | None:
+            value = self.try_get_key(key)
+            return value if isinstance(value, str) else None
+
+        grib: dict[str, Any] = {
+            "paramId": self.try_get_key("paramId"),
+            "shortName": self.variable,
+            "dataDate": self.try_get_key("dataDate"),
+            "dataTime": self.try_get_key("dataTime"),
+        }
+        return _gridio.FieldMeta(
+            name=self.variable,
+            units=self.units,
+            long_name=text("name"),
+            standard_name=text("cfName"),
+            grib=grib,
+            level_type=self.level_type,
+            level=self.level,
+            reference_time=self.reference_time,
+            valid_time=self.valid_time,
+        )
+
+    def to_xarray(self) -> Any:
+        """
+        The message as a CF-style `xarray.DataArray` (needs xarray: ``pip install gribtoarrow[xarray]``).
+
+        Built from `to_numpy_grid`. Dims ``("latitude", "longitude")`` with 1-D coordinates for ``regular_ll`` /
+        ``regular_gg``, else ``("y", "x")`` with 2-D ``latitude`` / ``longitude`` coordinates. Scalar coordinates:
+        ``time`` (reference time), ``step``, ``valid_time`` and the level (named after ``typeOfLevel``). ``name`` is
+        the shortName; attrs have ``units``, ``long_name``, ``standard_name`` (when eccodes knows the ``cfName``),
+        ``GRIB_paramId``, ``GRIB_shortName``, ``GRIB_gridType`` and ``crs_wkt`` when the CRS is known.
+
+        Raises
+        ------
+        ValueError
+            For grids without a 2-D layout, as `to_numpy_grid`.
+        ImportError
+            Without xarray.
+        """
+        return _gridio.to_xarray(self.to_numpy_grid(), self._field_meta())
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         """Arrow PyCapsule protocol: the same data as `get_data`, with the column names of

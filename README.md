@@ -463,6 +463,15 @@ import matplotlib.pyplot as plt
 plt.pcolormesh(lon, lat, values)    # lat (ny,) and lon (nx,) for regular_ll / regular_gg, (ny, nx) for projected grids
 ```
 
+`to_xarray()` returns a CF-style `xarray.DataArray` (`pip install gribtoarrow[xarray]`): dims `(latitude, longitude)`
+for regular grids, `(y, x)` with 2-D `latitude` / `longitude` coords for projected ones, scalar coords `time`, `step`,
+`valid_time` and the level, so fields `xr.concat` / `xr.merge`.
+
+```python
+da = message.to_xarray()            # name = shortName, attrs: units, long_name, standard_name, GRIB_paramId, crs_wkt
+da.sel(latitude=51.5, longitude=-0.1, method="nearest")
+```
+
 - Row 0 is the northernmost row and column 0 the westernmost, whatever the scanning mode: image orientation, as
   `imshow(origin="upper")`, rasterio and GeoTIFF expect.
 - Longitudes are in -180..180. A global 0..360 grid is rolled (the values too); a regional grid across the antimeridian keeps

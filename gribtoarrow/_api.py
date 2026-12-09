@@ -78,6 +78,10 @@ class Field(Protocol):
         """The values as a numpy `Grid` (north-up, west-to-east, NaN for missing); ValueError without a 2-D layout."""
         ...
 
+    def to_xarray(self) -> Any:
+        """The field as a CF-style `xarray.DataArray` (needs xarray); ValueError without a 2-D layout."""
+        ...
+
     def get_data_in_shapes(self, *, names: ColumnNames | None = None) -> pa.Table:
         """The rows at the grid points inside the shapes set on the reader."""
         ...

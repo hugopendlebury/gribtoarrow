@@ -35,7 +35,7 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _core, _zarr_locations
+from . import _core, _gridio, _zarr_locations
 from . import _names as colnames
 from . import geometry as _geometry
 from . import grid as _grid
@@ -884,6 +884,41 @@ class ZarrField:
         lon = grid.lon.to_numpy(zero_copy_only=False).reshape(shape)
         oriented = _grid.oriented(values.reshape(shape), lat, lon, flip_rows=None, flip_columns=None)
         return _grid.Grid(*oriented, "curvilinear")
+
+    def _field_meta(self) -> _gridio.FieldMeta:
+        attrs = self._var.array.attrs
+
+        def text(*keys: str) -> str | None:
+            for key in keys:
+                value = attrs.get(key)
+                if isinstance(value, str) and value:
+                    return value
+            return None
+
+        grib = {"shortName": self.variable, "paramId": attrs.get("GRIB_paramId")}
+        return _gridio.FieldMeta(
+            name=self.variable,
+            units=self.units,
+            long_name=text("long_name", "GRIB_name"),
+            standard_name=text("standard_name", "GRIB_cfName"),
+            grib=grib,
+            level_type=self.level_type,
+            level=self.level,
+            reference_time=self.reference_time,
+            valid_time=self.valid_time,
+        )
+
+    def to_xarray(self) -> Any:
+        """
+        The field as a CF-style `xarray.DataArray` (needs xarray: ``pip install gribtoarrow[xarray]``).
+
+        Built from `to_numpy_grid`: dims ``("latitude", "longitude")`` with 1-D coordinates when the store has them,
+        else ``("y", "x")`` with 2-D coordinates. Scalar coordinates ``time``, ``step``, ``valid_time`` (when the
+        field has them) and the level (named after the level coordinate). ``name`` is the variable name; attrs have
+        ``units``, ``long_name`` and ``standard_name`` (from the array attributes), ``GRIB_shortName`` and
+        ``GRIB_gridType``.
+        """
+        return _gridio.to_xarray(self.to_numpy_grid(), self._field_meta())
 
     def _values(self) -> pa.Array:
         """The decoded values of the whole grid (float64, nulls for missing), flat in the order of the grid."""

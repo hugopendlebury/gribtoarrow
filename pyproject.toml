@@ -27,6 +27,8 @@ timezones = ["tzfpy>=1.0"]
 shapes = ["pyshp>=2.3"]
 # Field.to_numpy_grid()
 grid = ["numpy"]
+# Field.to_xarray()
+xarray = ["xarray>=2023.1", "numpy"]
 
 [dependency-groups]
 dev = [
@@ -39,6 +41,8 @@ dev = [
     # tests/data/shapes (fixture generator) and the shapely cross-check in tests/test_shapes.py
     "pyshp>=2.3",
     "shapely>=2.0",
+    # tests/test_xarray_grid.py
+    "xarray>=2023.1",
 ]
 test = [
     "pytest>=8",
