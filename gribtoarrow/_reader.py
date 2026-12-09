@@ -29,7 +29,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
-from . import _coords, _core, _gridio, _names
+from . import _coords, _core, _gridio, _longitudes, _names
 from . import geometry as _geometry
 from . import grid as _grid
 from . import shapes as _shapes
@@ -40,6 +40,7 @@ from ._core import (
     InvalidSchemaException,
     NoSuchLocationsFileException,
 )
+from ._longitudes import Longitudes
 from ._names import ColumnNames
 from ._remote import ByteRange, RangeSource, fetch_ranges
 from .index import Where, read_index, select_rows
@@ -202,11 +203,11 @@ _ID_FIELDS: dict[str, pa.DataType] = {
 def _message_table(message: GribMessage, with_locations: bool) -> pa.Table:
     """The data of a message with columns identifying it in front (used by `GribReader.to_table`)."""
     if not with_locations:
-        data = message.get_data(names="legacy")
+        data = message.get_data(names="legacy", longitudes="file")
     elif message._reader._shapes is not None:
-        data = message.get_data_in_shapes(names="legacy")
+        data = message.get_data_in_shapes(names="legacy", longitudes="file")
     else:
-        data = message.get_data_with_locations(names="legacy")
+        data = message.get_data_with_locations(names="legacy", longitudes="file")
     n = data.num_rows
     core = message._core
     level = message.try_get_key("level")
@@ -448,7 +449,7 @@ class GribMessage:
         """
         return self._core.getModelNumber()
 
-    def get_data(self, *, names: ColumnNames | None = None) -> pa.Table:
+    def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
         """
         Gets the data from the message.
 
@@ -456,6 +457,10 @@ class GribMessage:
         ----------
         names : {"legacy", "v1"}, optional
             The column names, see `gribtoarrow.set_column_names`; defaults to that setting.
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitude of the grid point: in [-180, 180) (``"normalised"``), as the file stores it (``"file"``), or
+            normalised plus the file's in an extra column (``"both"``); see `gribtoarrow.set_longitudes`, whose setting
+            is the default.
 
         Returns
         -------
@@ -463,7 +468,7 @@ class GribMessage:
             Three columns: the value, the latitude and the longitude of every grid point (``Values``,
             ``Latitudes``, ``Longitudes``; ``value``, ``latitude``, ``longitude`` with ``names="v1"``).
         """
-        return _names.apply(_to_table(self._core.getData()), _names.resolve(names))
+        return _names.apply(_to_table(self._core.getData()), _names.resolve(names), _longitudes.resolve(longitudes))
 
     def to_numpy_grid(self) -> _grid.Grid:
         """
@@ -486,7 +491,7 @@ class GribMessage:
         """
         np = _grid.numpy()
         grid_type = self.get_string_parameter_or_default("gridType", "")
-        table = self.get_data(names="legacy")
+        table = self.get_data(names="legacy", longitudes="file")  # independent of set_longitudes
         layout = _layout(self, table.num_rows)
         if grid_type not in _grid.GRID_TYPES or layout is None:
             raise _grid.unsupported(grid_type, f"with {table.num_rows} points")
@@ -584,12 +589,15 @@ class GribMessage:
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         """Arrow PyCapsule protocol: the same data as `get_data`, with the column names of
-        `gribtoarrow.set_column_names` (there is no per-call ``names=`` on a protocol method)."""
-        if _names.get_column_names() == "legacy":
+        `gribtoarrow.set_column_names` and the longitudes of `gribtoarrow.set_longitudes` (there is no per-call
+        argument on a protocol method)."""
+        if _names.get_column_names() == "legacy" and _longitudes.get_longitudes() == "file":
             return self._core.getData().__arrow_c_stream__(requested_schema)
         return self.get_data().__arrow_c_stream__(requested_schema)
 
-    def get_data_with_locations(self, *, names: ColumnNames | None = None) -> pa.Table:
+    def get_data_with_locations(
+        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
+    ) -> pa.Table:
         """
         Gets the values at the locations given to `GribReader.with_locations` which are within the message.
 
@@ -601,8 +609,10 @@ class GribMessage:
             `GribReader.with_locations` was given ``neighbours`` > 1 (see there for the options). With
             ``names="v1"`` ``nearestlatitude`` / ``nearestlongitude`` are called ``latitude`` / ``longitude``; the
             pass through columns are never renamed, and one called ``latitude`` or ``longitude`` raises ``ValueError``.
+        ``nearestlongitude`` is in [-180, 180) unless ``longitudes`` (or `gribtoarrow.set_longitudes`) says
+        otherwise; ``"both"`` adds ``nearestfilelongitude`` (``file_longitude`` with ``names="v1"``) after it.
         """
-        return _names.apply(self._data_with_locations(), _names.resolve(names))
+        return _names.apply(self._data_with_locations(), _names.resolve(names), _longitudes.resolve(longitudes))
 
     def _data_with_locations(self) -> pa.Table:
         reader = self._reader
@@ -644,7 +654,7 @@ class GribMessage:
         head = (core.getParameterId(), core.getModelNumber(), core.getChronoDateMicros(), core.getObsDateMicros())
         return _located_columns(passthrough, n, head, tail)
 
-    def get_data_in_shapes(self, *, names: ColumnNames | None = None) -> pa.Table:
+    def get_data_in_shapes(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
         """
         Gets the values at the grid points inside the shapes given to `GribReader.with_shapes`.
 
@@ -656,8 +666,10 @@ class GribMessage:
             datetime, latitude, longitude (the grid point) and value (null where missing, conversions applied).
             One row per (shape, grid point), ordered by shape and then the order of the grid points.
             These names are also those of ``names="v1"`` (the argument is accepted for consistency).
+            ``longitude`` is in [-180, 180) unless ``longitudes`` (or `gribtoarrow.set_longitudes`) says otherwise;
+            ``"both"`` adds ``file_longitude`` after it.
         """
-        return _names.apply(self._data_in_shapes(), _names.resolve(names))
+        return _names.apply(self._data_in_shapes(), _names.resolve(names), _longitudes.resolve(longitudes))
 
     def _data_in_shapes(self) -> pa.Table:
         reader = self._reader
@@ -1616,6 +1628,7 @@ class _BaseReader(Generic[_F]):
         geometry: _geometry.Encoding | None = None,
         geometry_point: _geometry.Point = "location",
         names: ColumnNames | None = None,
+        longitudes: Longitudes | None = None,
     ) -> pa.Table:
         """
         Reads every message (in parallel) into one table, in file order.
@@ -1645,6 +1658,10 @@ class _BaseReader(Generic[_F]):
             The column names, see `gribtoarrow.set_column_names`; defaults to that setting. ``"v1"`` names the
             coordinates and the value ``latitude`` / ``longitude`` / ``value`` on every path (the grid point the
             value came from).
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitude of the grid point: in [-180, 180) (``"normalised"``), as the file stores it (``"file"``), or
+            normalised plus the file's in an extra column (``"both"``); see `gribtoarrow.set_longitudes`, whose setting
+            is the default.
 
         Returns
         -------
@@ -1664,6 +1681,7 @@ class _BaseReader(Generic[_F]):
             _geometry._check_encoding(geometry, polygons=self._cell_polygons)
         _geometry._check_point(geometry_point)
         names = _names.resolve(names)
+        lons = _longitudes.resolve(longitudes)
         use_locations = self._selects_points() if with_locations is None else with_locations
         tables = list(
             self.map(
@@ -1672,8 +1690,10 @@ class _BaseReader(Generic[_F]):
             )
         )
         if not tables:
-            return _names.apply(self._geometry_table(self._empty_table(use_locations), geometry, geometry_point), names)
-        return _names.apply(pa.concat_tables(tables), names)
+            return _names.apply(
+                self._geometry_table(self._empty_table(use_locations), geometry, geometry_point), names, lons
+            )
+        return _names.apply(pa.concat_tables(tables), names, lons)
 
     def to_parquet(
         self,
@@ -1695,6 +1715,7 @@ class _BaseReader(Generic[_F]):
         geometry: _geometry.Encoding | None = None,
         geometry_point: _geometry.Point = "location",
         names: ColumnNames | None = None,
+        longitudes: Longitudes | None = None,
     ) -> ParquetResult:
         """
         Writes every message to a Parquet dataset, decoding *and* writing in parallel.
@@ -1755,6 +1776,8 @@ class _BaseReader(Generic[_F]):
             As in `to_table`: with locations, the location itself or the grid point its value came from.
         names : {"legacy", "v1"}, optional
             As in `to_table`. The ``grid/`` and ``values/`` tables of ``layout="normalized"`` use the same names.
+        longitudes : {"normalised", "file", "both"}, optional
+            As in `to_table`. In ``layout="normalized"`` the longitudes are in the ``grid/`` table.
 
         Returns
         -------
@@ -1805,6 +1828,7 @@ class _BaseReader(Generic[_F]):
             geometry=geometry,
             geometry_point=geometry_point,
             names=_names.resolve(names),
+            longitudes=_longitudes.resolve(longitudes),
         )
 
 

@@ -26,6 +26,7 @@ from ._core import (
     NoSuchLocationsFileException,
     UnableToCreateArrowTableReaderException,
 )
+from ._longitudes import get_longitudes, longitudes, set_longitudes
 from ._names import column_names, get_column_names, set_column_names
 from ._open import open
 from ._parquet import ParquetResult
@@ -59,11 +60,14 @@ __all__ = [
     "column_names",
     "get_column_names",
     "geometry",
+    "get_longitudes",
     "index",
+    "longitudes",
     "normalise_lonlat",
     "open",
     "read_index",
     "set_column_names",
+    "set_longitudes",
     "shapes",
     "timezones",
     "wind",

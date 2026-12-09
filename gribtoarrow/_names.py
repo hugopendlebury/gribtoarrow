@@ -24,6 +24,8 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Literal, cast, get_args
 
+from . import _longitudes
+
 if TYPE_CHECKING:
     import pyarrow as pa
 
@@ -40,6 +42,8 @@ LOCATION_VALUE = "value"
 LATITUDE, LONGITUDE, VALUE = "latitude", "longitude", "value"
 # the location the caller passed in (passed through unchanged)
 LOCATION_LATITUDE, LOCATION_LONGITUDE = "lat", "lon"
+# the longitude of the grid point as the file stores it (longitudes="both"), by path, legacy names; v1: FILE_LONGITUDE
+GRID_FILE_LONGITUDE, NEAREST_FILE_LONGITUDE, FILE_LONGITUDE = "FileLongitudes", "nearestfilelongitude", "file_longitude"
 
 #: legacy column -> v1 column
 _TO_V1 = {
@@ -48,6 +52,8 @@ _TO_V1 = {
     GRID_VALUE: VALUE,
     NEAREST_LATITUDE: LATITUDE,
     NEAREST_LONGITUDE: LONGITUDE,
+    GRID_FILE_LONGITUDE: FILE_LONGITUDE,
+    NEAREST_FILE_LONGITUDE: FILE_LONGITUDE,
 }
 
 #: (latitude, longitude) of the grid point, in the order they are looked for (either naming)
@@ -68,6 +74,9 @@ FLOAT_COLUMNS: tuple[str, ...] = (
     VALUE,
     LATITUDE,
     LONGITUDE,
+    GRID_FILE_LONGITUDE,
+    NEAREST_FILE_LONGITUDE,
+    FILE_LONGITUDE,
 )
 
 _lock = threading.Lock()
@@ -119,8 +128,9 @@ def resolve(names: ColumnNames | None) -> ColumnNames:
     return _current if names is None else check(names)
 
 
-def apply(table: pa.Table, names: ColumnNames) -> pa.Table:
-    """``table`` (built with the legacy names) with the columns named as ``names``.
+def apply(table: pa.Table, names: ColumnNames, longitudes: _longitudes.Longitudes = "file") -> pa.Table:
+    """``table`` (built with the legacy names, longitudes as the file stores them) with its grid longitude as
+    ``longitudes`` asks (see `_longitudes.apply`; the default ``"file"`` leaves it) and the columns named as ``names``.
 
     Raises
     ------
@@ -128,6 +138,7 @@ def apply(table: pa.Table, names: ColumnNames) -> pa.Table:
         With ``"v1"``, a column which is not an output column (e.g. a pass through column of the locations) already
         has the name of an output column.
     """
+    table = _longitudes.apply(table, longitudes)
     if names == "legacy":
         return table
     old = table.column_names

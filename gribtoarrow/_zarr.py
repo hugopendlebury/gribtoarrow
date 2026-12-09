@@ -35,11 +35,12 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _core, _gridio, _zarr_locations
+from . import _coords, _core, _gridio, _longitudes, _zarr_locations
 from . import _names as colnames
 from . import geometry as _geometry
 from . import grid as _grid
 from ._core import ArrowGenericException
+from ._longitudes import Longitudes
 from ._names import ColumnNames
 from ._reader import (
     _EPOCH,
@@ -604,6 +605,32 @@ def _is_lon(array: _Array) -> bool:
     )
 
 
+_RADIAN_UNITS = frozenset({"radian", "radians", "rad"})
+
+
+def _latitude_problem(array: _Array, values: pa.Array) -> str | None:
+    """Why the latitude coordinate ``array`` (decoded to ``values``) is not a latitude in degrees, else None.
+
+    CF requires latitude in degrees north, -90..90, and the reader relies on it (GRIB always stores it so). A store can
+    still label something else ``lat``: radians, a colatitude (0 at the north pole) or the latitude of a rotated pole
+    grid. Values alone can not always tell (a colatitude from 0 to 60 looks like a latitude), so the attributes are
+    checked first and the values only where they prove it (beyond +-90)."""
+    a = array.attrs
+    if str(a.get("units", "")).strip().lower() in _RADIAN_UNITS:
+        return "its units are radians"
+    labels = " ".join(str(x).lower() for x in (array.name, a.get("standard_name", ""), a.get("long_name", "")))
+    if "colat" in labels:
+        return "it is a colatitude"
+    if a.get("standard_name") == "grid_latitude":
+        return "it is the latitude of a rotated pole grid (standard_name 'grid_latitude'), not the true latitude"
+    bad = pc.fill_null(pc.or_(pc.less(values, -90.0), pc.greater(values, 90.0)), False)  # NaN compares False
+    count = pc.sum(pc.cast(bad, pa.int64())).as_py() or 0
+    if count:
+        first = pc.filter(values, bad)[0].as_py()
+        return f"{count} of its values are outside [-90, 90] (the first is {first!r})"
+    return None
+
+
 def _is_projected(name: str, array: _Array | None) -> bool:
     if name.lower() in _PROJECTED_NAMES:
         return True
@@ -827,7 +854,7 @@ class ZarrField:
         """The attributes of the array (as stored)."""
         return dict(self._var.array.attrs)
 
-    def get_data(self, *, names: ColumnNames | None = None) -> pa.Table:
+    def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
         """
         The data of the field.
 
@@ -836,6 +863,9 @@ class ZarrField:
         names : {"legacy", "v1"}, optional
             The column names, see `gribtoarrow.set_column_names`; defaults to that setting. ``"v1"`` gives
             ``latitude``, ``longitude`` and ``value``.
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitude of the grid point, see `gribtoarrow.set_longitudes` (whose setting is the default): in
+            [-180, 180), as the store holds it, or both.
 
         Returns
         -------
@@ -847,7 +877,7 @@ class ZarrField:
         table = pa.table(
             {colnames.GRID_LATITUDE: grid.lat, colnames.GRID_LONGITUDE: grid.lon, colnames.GRID_VALUE: self._values()}
         )
-        return colnames.apply(table, colnames.resolve(names))
+        return colnames.apply(table, colnames.resolve(names), _longitudes.resolve(longitudes))
 
     def to_numpy_grid(self) -> _grid.Grid:
         """
@@ -977,10 +1007,13 @@ class ZarrField:
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         """Arrow PyCapsule protocol: the same data as `get_data`, with the column names of
-        `gribtoarrow.set_column_names` (there is no per-call ``names=`` on a protocol method)."""
+        `gribtoarrow.set_column_names` and the longitudes of `gribtoarrow.set_longitudes` (there is no per-call argument on
+        a protocol method)."""
         return self.get_data().__arrow_c_stream__(requested_schema)
 
-    def get_data_with_locations(self, *, names: ColumnNames | None = None) -> pa.Table:
+    def get_data_with_locations(
+        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
+    ) -> pa.Table:
         """
         The values at the locations given to `ZarrReader.with_locations` which are inside the grid.
 
@@ -994,9 +1027,9 @@ class ZarrField:
             and ``value`` (null where missing). One row per location inside the grid, in the order of the locations,
             including locations that share a grid point. With ``names="v1"`` ``nearestlatitude`` /
             ``nearestlongitude`` are called ``latitude`` / ``longitude``; a pass through column with one of those names
-            raises ``ValueError``.
+            raises ``ValueError``. ``longitudes`` as in `get_data` (``"both"`` adds ``nearestfilelongitude``).
         """
-        return colnames.apply(self._data_with_locations(), colnames.resolve(names))
+        return colnames.apply(self._data_with_locations(), colnames.resolve(names), _longitudes.resolve(longitudes))
 
     def _data_with_locations(self) -> pa.Table:
         reader = self._reader
@@ -1025,7 +1058,7 @@ class ZarrField:
         reference = self.reference_time or valid
         return _located_columns(passthrough, n, (None, None, reference, valid), tail)
 
-    def get_data_in_shapes(self, *, names: ColumnNames | None = None) -> pa.Table:
+    def get_data_in_shapes(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
         """
         The values at the grid points inside the shapes given to `ZarrReader.with_shapes`.
 
@@ -1037,9 +1070,10 @@ class ZarrField:
             ``forecast_date``, ``datetime``, ``latitude``, ``longitude`` (the grid point) and ``value`` (null where
             missing). One row per (shape, grid point), by shape and then C order of the spatial dimensions. Only the
             chunks, blocks or inner chunks holding those points are read. These names are also those of
-            ``names="v1"`` (the argument is accepted for consistency).
+            ``names="v1"`` (the argument is accepted for consistency). ``longitudes`` as in `get_data` (``"both"``
+            adds ``file_longitude``).
         """
-        return colnames.apply(self._data_in_shapes(), colnames.resolve(names))
+        return colnames.apply(self._data_in_shapes(), colnames.resolve(names), _longitudes.resolve(longitudes))
 
     def _data_in_shapes(self) -> pa.Table:
         if self._reader._shapes is None:
@@ -1118,9 +1152,10 @@ def _normalise_coords(coords: Any) -> tuple[pa.Array, pa.Array]:
                 return lowered[n]
         raise ValueError(f"coords needs a {names[0]!r} entry (or one of {', '.join(names[1:])}), got {sorted(columns)}")
 
-    lat = pick(("latitude", "lat", "latitudes"))
-    lon = pick(("longitude", "lon", "longitudes"))
-    return _flatten_coords(lat, "latitude"), _flatten_coords(lon, "longitude")
+    lat = _flatten_coords(pick(("latitude", "lat", "latitudes")), "latitude")
+    lon = _flatten_coords(pick(("longitude", "lon", "longitudes")), "longitude")
+    _coords._check_latitude(lat, "raise", "coords 'latitude'")
+    return lat, lon
 
 
 def _wanted_mask(coord: _Coord, wanted: Any) -> pa.Array:
@@ -1173,7 +1208,9 @@ class ZarrReader(_BaseReader[ZarrField]):
     coords : mapping or table, optional
         ``latitude`` and ``longitude`` of the grid for projected variables that have no latitude / longitude
         coordinates (NOAA HRRR): flat arrays of ``ny * nx`` values, or 2-D nested lists, in the C order of the
-        variable's ``(y, x)`` dimensions.
+        variable's ``(y, x)`` dimensions. They also replace a latitude coordinate that is not a latitude in degrees
+        north (units radians, a colatitude, a rotated pole ``grid_latitude``, or values beyond +-90), which is
+        otherwise a ValueError. Their latitudes must be in [-90, 90].
     cache_bytes : int
         The size of the cache of decoded chunks (default 512 MiB).
     max_workers : int
@@ -1385,6 +1422,9 @@ class ZarrReader(_BaseReader[ZarrField]):
             la, lo = dimension_coords[lat_pos], dimension_coords[lon_pos]
             lat1, lon1 = self._read(la), self._read(lo)
             n0, n1 = (len(lat1), len(lon1)) if lat_pos < lon_pos else (len(lon1), len(lat1))
+            problem = _latitude_problem(la, lat1.cast(pa.float64()))
+            if problem is not None:
+                return tuple(order), self._user_grid(array, la, problem, (n0, n1))
             key = ("regular", la.path, lo.path, lat_pos < lon_pos)
             with self._coord_lock:
                 known = self._grids.get(key)
@@ -1420,6 +1460,9 @@ class ZarrReader(_BaseReader[ZarrField]):
             if known is not None:
                 return order, known
             lat_f, lon_f = self._read(la).cast(pa.float64()), self._read(lo).cast(pa.float64())
+            problem = _latitude_problem(la, lat_f)
+            if problem is not None:
+                return order, self._user_grid(array, la, problem, tuple(la.shape))
             identity = b"curvilinear|" + _buffer_bytes(lat_f) + b"|" + _buffer_bytes(lon_f)
             return order, self._build_grid(key, lat_f, lon_f, tuple(la.shape), identity)
 
@@ -1431,6 +1474,9 @@ class ZarrReader(_BaseReader[ZarrField]):
                 continue
             key = ("unstructured", la.path, lo.path)
             lat_f, lon_f = self._read(la).cast(pa.float64()), self._read(lo).cast(pa.float64())
+            problem = _latitude_problem(la, lat_f)
+            if problem is not None:
+                return (dims.index(la.dims[0]),), self._user_grid(array, la, problem, tuple(la.shape))
             identity = b"unstructured|" + _buffer_bytes(lat_f) + b"|" + _buffer_bytes(lon_f)
             return (dims.index(la.dims[0]),), self._build_grid(key, lat_f, lon_f, tuple(la.shape), identity)
 
@@ -1454,6 +1500,24 @@ class ZarrReader(_BaseReader[ZarrField]):
             identity = b"user|" + _buffer_bytes(lat) + b"|" + _buffer_bytes(lon)
             return positions, self._build_grid(("user", shape), lat, lon, shape, identity)
         return None
+
+    def _user_grid(self, array: _Array, latitude: _Array, problem: str, shape: tuple[int, ...]) -> _Grid:
+        """The grid of ``coords=`` in place of the latitude coordinate ``latitude``, which is not usable (``problem``)."""
+        n = math.prod(shape)
+        if self._user_coords is None:
+            raise ValueError(
+                f"The latitude coordinate {latitude.path!r} of {array.path!r} is not a latitude in degrees north: "
+                f"{problem}. Pass the true coordinates as ZarrReader(..., coords={{'latitude': ..., 'longitude': ...}}): "
+                f"flat arrays of {n} values in the C order of the grid's dimensions {tuple(latitude.dims)}."
+            )
+        lat, lon = self._user_coords
+        if len(lat) != n or len(lon) != len(lat):
+            raise ValueError(
+                f"coords has {len(lat)} latitudes and {len(lon)} longitudes but {array.path!r} has {n} grid points "
+                f"(its latitude coordinate {latitude.path!r} is not usable: {problem})"
+            )
+        identity = b"user|" + _buffer_bytes(lat) + b"|" + _buffer_bytes(lon)
+        return self._build_grid(("user", shape), lat, lon, shape, identity)
 
     def _analyse(self, array: _Array) -> _Var | None:
         """The `_Var` of an array if it is a data variable (it has spatial dimensions), else None."""
@@ -1708,11 +1772,11 @@ class ZarrReader(_BaseReader[ZarrField]):
 
     def _field_table(self, field: ZarrField, with_locations: bool) -> pa.Table:
         if not with_locations:
-            data = field.get_data(names="legacy")
+            data = field.get_data(names="legacy", longitudes="file")
         elif self._shapes is not None:
-            data = field.get_data_in_shapes(names="legacy")
+            data = field.get_data_in_shapes(names="legacy", longitudes="file")
         else:
-            data = field.get_data_with_locations(names="legacy")
+            data = field.get_data_with_locations(names="legacy", longitudes="file")
         n = data.num_rows
         level = field.level
         valid = field.valid_time
@@ -1825,6 +1889,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         geometry: Literal["point", "wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
         names: ColumnNames | None = None,
+        longitudes: Longitudes | None = None,
         **selection: Any,
     ) -> pa.Table:
         """
@@ -1849,6 +1914,8 @@ class ZarrReader(_BaseReader[ZarrField]):
             As in `to_table`: the point of the geometry is the location itself, or the grid point its value came from.
         names : {"legacy", "v1"}, optional
             As in `to_table`: the column names, defaulting to `gribtoarrow.set_column_names`.
+        longitudes : {"normalised", "file", "both"}, optional
+            As in `to_table`: the longitude of the grid point, defaulting to `gribtoarrow.set_longitudes`.
         **selection
             Conditions on the fields, as in `where` (``variable``, ``level``, ``valid_time=slice(...)`` ...).
         """
@@ -1863,7 +1930,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             local_time=local_time,
             invalid_lat=invalid_lat,
         ).where(**selection)
-        return clone._extract(geometry, geometry_point, colnames.resolve(names))
+        return clone._extract(geometry, geometry_point, colnames.resolve(names), _longitudes.resolve(longitudes))
 
     def extract_shapes(
         self,
@@ -1875,6 +1942,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         cells: Literal["centre", "touched", "fraction"] = "centre",
         geometry: Literal["point", "wkb"] | None = None,
         names: ColumnNames | None = None,
+        longitudes: Longitudes | None = None,
         **selection: Any,
     ) -> pa.Table:
         """
@@ -1892,6 +1960,8 @@ class ZarrReader(_BaseReader[ZarrField]):
             As in `to_table`: append a ``geometry`` column (the grid point) and GeoParquet metadata.
         names : {"legacy", "v1"}, optional
             As in `to_table`: the column names, defaulting to `gribtoarrow.set_column_names`.
+        longitudes : {"normalised", "file", "both"}, optional
+            As in `to_table`: the longitude of the grid point, defaulting to `gribtoarrow.set_longitudes`.
         variables : str or sequence of str, optional
             Only these variables (as for the constructor); default all the variables of the reader.
         **selection
@@ -1901,7 +1971,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         clone._locations = None
         clone._location_lat = clone._location_lon = None
         clone.with_shapes(shapes, label=label, properties=properties, if_empty=if_empty, cells=cells).where(**selection)
-        return clone._extract(geometry, names=colnames.resolve(names))
+        return clone._extract(geometry, names=colnames.resolve(names), longitudes=_longitudes.resolve(longitudes))
 
     def _clone(self, variables: str | Sequence[str] | None) -> ZarrReader:
         """A copy of the reader with its own selection state (and only ``variables``), for `extract_points` /
@@ -1926,6 +1996,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         geometry: Literal["point", "wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
         names: ColumnNames = "legacy",
+        longitudes: Longitudes = "normalised",
     ) -> pa.Table:
         """The table of the selection (locations or shapes) of every field of this (cloned) reader, the points of all
         the fields read in one planned batch."""
@@ -1946,8 +2017,10 @@ class ZarrReader(_BaseReader[ZarrField]):
             field._prefetched = field._var.array.finish(raw)
         tables = [clone._geometry_table(clone._field_table(field, True), geometry, geometry_point) for field in fields]
         if not tables:
-            return colnames.apply(clone._geometry_table(clone._empty_table(True), geometry, geometry_point), names)
-        return colnames.apply(pa.concat_tables(tables), names)
+            return colnames.apply(
+                clone._geometry_table(clone._empty_table(True), geometry, geometry_point), names, longitudes
+            )
+        return colnames.apply(pa.concat_tables(tables), names, longitudes)
 
     def location_cache_info(self) -> dict[str, int]:
         """The lookups of `with_locations` and `with_shapes`: ``grids`` held and ``builds`` done (one per grid)."""

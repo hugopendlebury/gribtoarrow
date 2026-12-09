@@ -394,7 +394,7 @@ def test_to_table_level_type_follows_the_coordinates():
 
 def test_to_table_concat_equals_per_field():
     reader = open_store("era5_like_v2")
-    whole = reader.to_table(max_workers=3)
+    whole = reader.to_table(max_workers=3, longitudes="file")  # _field_table leaves the longitudes as stored
     pieces = pa.concat_tables(reader._field_table(f, False) for f in open_store("era5_like_v2"))
     assert whole.equals(pieces)
 

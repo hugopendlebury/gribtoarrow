@@ -105,7 +105,7 @@ def test_touched_on_a_curvilinear_grid_uses_the_cells_of_the_2d_layout():
 
 def test_rows_are_ordered_by_shape_then_grid_point_and_overlaps_repeat():
     reader = open_store("era5_like_v2").with_shapes(spec_for(open_store("era5_like_v2")), if_empty="skip")
-    table = next(iter(reader)).get_data_in_shapes()
+    table = next(iter(reader)).get_data_in_shapes(longitudes="file")  # the order of the grid as stored
     ids = table["shape_id"].to_pylist()
     assert ids == sorted(ids)
     per_shape = {}
@@ -210,7 +210,7 @@ def test_grib_and_zarr_agree_on_a_global_regular_grid(tmp_path):
     from test_location_options import _write_zarr
 
     message = next(iter(GribReader(GLOBAL_GRIB)))
-    data = message.get_data().to_pydict()
+    data = message.get_data(longitudes="file").to_pydict()  # the axes as the GRIB stores them (0..359.5)
     ni = message.try_get_key("Ni")
     root = _write_zarr(tmp_path / "global.zarr", data["Latitudes"][::ni], data["Longitudes"][:ni], data["Values"], 6371229.0)
     spec = {

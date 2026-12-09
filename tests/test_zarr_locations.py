@@ -76,7 +76,7 @@ def expected_inside_box(axes, qlat, qlon):
 def check_against_brute(reader, locations, field=None, radius=RADIUS):
     reader.with_locations(locations)
     field = field or next(iter(reader))
-    out = field.get_data_with_locations()
+    out = field.get_data_with_locations(longitudes="file")  # compared with the coordinates as stored
     grid = grid_of(reader)
     lats, lons = grid.lat.to_pylist(), grid.lon.to_pylist()
     data = field.get_data()
@@ -218,7 +218,7 @@ def test_seam_poles_and_ties():
     table = next(iter(out)).get_data_with_locations()
     rows = {r["name"]: r for r in table.to_pylist()}
     assert rows["a"]["nearestlongitude"] == 0.0 and rows["b"]["nearestlongitude"] == 0.0  # across the seam
-    assert rows["c"]["nearestlongitude"] == 355.0 and rows["d"]["nearestlongitude"] == 0.0
+    assert rows["c"]["nearestlongitude"] == -5.0 and rows["d"]["nearestlongitude"] == 0.0  # 355 normalised
     assert rows["e"]["nearestlatitude"] == 90.0 and rows["e"]["distance"] == pytest.approx(0.0, abs=1e-6)
     assert rows["f"]["nearestlatitude"] == -90.0
     assert rows["g"]["nearestlatitude"] == 90.0
@@ -344,8 +344,9 @@ def test_grib_and_zarr_agree_on_a_regular_global_grid():
     )
     grib = GribReader(str(Path(__file__).parent / "gep01.t00z.pgrb2a.0p50.f003")).with_locations(locations)
     message = next(iter(grib))
-    want = message.get_data_with_locations()
-    data = message.get_data()
+    # the axes of the lookup are the coordinates as stored (0..359.5), so compare with the file's longitudes
+    want = message.get_data_with_locations(longitudes="file")
+    data = message.get_data(longitudes="file")
     lats, lons = data.column("Latitudes").combine_chunks(), data.column("Longitudes").combine_chunks()
     axis_lat = list(dict.fromkeys(lats.to_pylist()))
     axis_lon = list(dict.fromkeys(lons.to_pylist()))
