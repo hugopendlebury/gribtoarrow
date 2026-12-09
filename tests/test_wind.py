@@ -15,6 +15,7 @@ from gribtoarrow import (
     GribReader,
     ZarrReader,
     _core,
+    rotate_wind,
     wind,
     wind_fields,
     wind_from_components,
@@ -265,18 +266,45 @@ def test_ambiguous_ensemble_without_member_column():
         wind(both)
 
 
-def test_grid_relative_wind_raises(monkeypatch):
+def flag_grid_relative(monkeypatch, only=None, **keys):
+    """Makes the messages report uvRelativeToGrid=1 and the given keys (only those of the variable `only`)."""
     original = GribMessage.try_get_key
 
-    def flagged(self, name):
+    def patched(self, name):
+        if only is not None and self.variable != only:
+            return original(self, name)
         if name == "uvRelativeToGrid":
             return 1
-        if name == "gridType":
-            return "lambert"
+        if name in keys:
+            return keys[name]
         return original(self, name)
 
-    monkeypatch.setattr(GribMessage, "try_get_key", flagged)
-    with pytest.raises(ValueError, match=r"10u.*grid-relative.*lambert"):
+    monkeypatch.setattr(GribMessage, "try_get_key", patched)
+
+
+def test_grid_relative_wind_on_an_unsupported_grid_raises(monkeypatch):
+    flag_grid_relative(monkeypatch, gridType="lambert_azimuthal_equal_area")
+    with pytest.raises(
+        ValueError, match=r"10u.*grid-relative.*lambert_azimuthal_equal_area"
+    ):
+        wind(GribReader(NORWAY))
+
+
+def test_grid_relative_wind_with_a_missing_key_raises(monkeypatch):
+    flag_grid_relative(monkeypatch, gridType="lambert")
+    with pytest.raises(ValueError, match="LoVInDegrees"):
+        wind(GribReader(NORWAY))
+
+
+def test_mismatched_u_and_v_rotations_raise(monkeypatch):
+    flag_grid_relative(
+        monkeypatch,
+        only="10v",
+        gridType="polar_stereographic",
+        orientationOfTheGridInDegrees=0.0,
+        projectionCentreFlag=0,
+    )
+    with pytest.raises(ValueError, match="u is earth-relative but v is grid-relative"):
         wind(GribReader(NORWAY))
 
 
@@ -360,3 +388,455 @@ def test_wind_fields_duplicate_component(monkeypatch):
     )
     with pytest.raises(ValueError, match="ambiguous"):
         list(wind_fields(GribReader(MEPS), "10u", "nosuch"))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Rotation of grid-relative winds. The reference is a finite difference of the forward map of each projection,
+# independent of the closed forms in gribtoarrow: move the point 1e-5 degrees north, see where the move goes on
+# the grid (dx, dy), and the angle clockwise from true north to the grid's +y axis is atan2(-dx, dy). For a
+# Lambert grid in the northern hemisphere and a point east of LoV, true north points up and to the left of the
+# grid (the meridians converge towards the pole), so +y is clockwise of north: a > 0.
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def wrap180(x):
+    return x - 360.0 * math.floor((x + 180.0) / 360.0)
+
+
+def lambert_cone(lat1, lat2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    if lat1 == lat2:
+        return math.sin(p1)
+    return math.log(math.cos(p1) / math.cos(p2)) / math.log(
+        math.tan(math.pi / 4 + p2 / 2) / math.tan(math.pi / 4 + p1 / 2)
+    )
+
+
+def forward_lambert(lov, lat1, lat2):
+    n = lambert_cone(lat1, lat2)
+    p1 = math.radians(lat1)
+    f = math.cos(p1) * math.tan(math.pi / 4 + p1 / 2) ** n / n
+
+    def xy(lat, lon):
+        rho = f / math.tan(math.pi / 4 + math.radians(lat) / 2) ** n
+        theta = n * math.radians(wrap180(lon - lov))
+        return rho * math.sin(theta), -rho * math.cos(theta)
+
+    return xy
+
+
+def forward_polar(orientation, south):
+    def xy(lat, lon):
+        d = math.radians(wrap180(lon - orientation))
+        phi = math.radians(lat)
+        if south:
+            rho = 2 * math.tan(math.pi / 4 + phi / 2)
+            return rho * math.sin(d), rho * math.cos(d)
+        rho = 2 * math.tan(math.pi / 4 - phi / 2)
+        return rho * math.sin(d), -rho * math.cos(d)
+
+    return xy
+
+
+def forward_rotated(lat_south, lon_south):
+    def unit(lat, lon):
+        p, lm = math.radians(lat), math.radians(lon)
+        return (math.cos(p) * math.cos(lm), math.cos(p) * math.sin(lm), math.sin(p))
+
+    def cross(a, b):
+        return (
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        )
+
+    def dot(a, b):
+        return sum(x * y for x, y in zip(a, b))
+
+    north = unit(-lat_south, lon_south + 180.0)
+    e1 = cross((0.0, 0.0, 1.0), north)
+    norm = math.sqrt(dot(e1, e1))
+    e1 = tuple(x / norm for x in e1)
+    e2 = cross(north, e1)
+
+    def xy(lat, lon):
+        point = unit(lat, lon)
+        lat_r = math.asin(max(-1.0, min(1.0, dot(point, north))))
+        lon_r = math.atan2(dot(point, e2), dot(point, e1))
+        return lon_r, lat_r
+
+    # the grid is regular in (lon_r, lat_r): the physical east-west step is dlon_r * cos(lat_r)
+    xy.x_scale = lambda lat, lon: math.cos(xy(lat, lon)[1])
+    return xy
+
+
+def reference_angle(xy, lat, lon, eps=1e-5):
+    x0, y0 = xy(lat - eps, lon)  # central difference
+    x1, y1 = xy(lat + eps, lon)
+    dx, dy = x1 - x0, y1 - y0
+    scale = getattr(xy, "x_scale", None)
+    if dx > math.pi:  # a longitude wrap of the rotated frame
+        dx -= 2 * math.pi
+    elif dx < -math.pi:
+        dx += 2 * math.pi
+    if scale is not None:
+        dx *= scale(lat, lon)
+    return math.atan2(-dx, dy)
+
+
+LAMBERT_HRRR = {
+    "gridType": "lambert",
+    "LoVInDegrees": 262.5,
+    "Latin1InDegrees": 38.5,
+    "Latin2InDegrees": 38.5,
+}
+CASES = {
+    "tangent_lambert": (LAMBERT_HRRR, forward_lambert(262.5, 38.5, 38.5)),
+    "secant_lambert": (
+        {
+            "gridType": "lambert",
+            "LoVInDegrees": 265.0,
+            "Latin1InDegrees": 25.0,
+            "Latin2InDegrees": 50.0,
+        },
+        forward_lambert(265.0, 25.0, 50.0),
+    ),
+    "southern_lambert": (
+        {
+            "gridType": "lambert",
+            "LoVInDegrees": 135.0,
+            "Latin1InDegrees": -30.0,
+            "Latin2InDegrees": -60.0,
+        },
+        forward_lambert(135.0, -30.0, -60.0),
+    ),
+    "north_polar": (
+        {
+            "gridType": "polar_stereographic",
+            "orientationOfTheGridInDegrees": -105.0,
+            "projectionCentreFlag": 0,
+        },
+        forward_polar(-105.0, south=False),
+    ),
+    "south_polar": (
+        {
+            "gridType": "polar_stereographic",
+            "orientationOfTheGridInDegrees": 0.0,
+            "projectionCentreFlag": 128,
+        },
+        forward_polar(0.0, south=True),
+    ),
+    "rotated_40_10": (
+        {
+            "gridType": "rotated_ll",
+            "latitudeOfSouthernPoleInDegrees": -40.0,
+            "longitudeOfSouthernPoleInDegrees": 10.0,
+        },
+        forward_rotated(-40.0, 10.0),
+    ),
+    "rotated_0_0": (
+        {
+            "gridType": "rotated_ll",
+            "latitudeOfSouthernPoleInDegrees": 0.0,
+            "longitudeOfSouthernPoleInDegrees": 0.0,
+        },
+        forward_rotated(0.0, 0.0),
+    ),
+}
+
+
+def lattice(case):
+    lats = (
+        [10.0, 25.0, 38.5, 45.0, 60.0] if "south" not in case else [-70.0, -45.0, -20.0]
+    )
+    if case == "south_polar":
+        lats = [-80.0, -60.0, -30.0]
+    if case.startswith("north_polar"):
+        lats = [30.0, 50.0, 75.0]
+    lons = [-170.0, -120.0, -60.0, -10.0, 0.0, 15.0, 80.0, 135.0, 170.0]
+    return [(la, lo) for la in lats for lo in lons]
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_rotation_angle_matches_the_finite_difference(case):
+    keys, xy = CASES[case]
+    points = lattice(case)
+    # unit wind along the grid +x and the grid +y axis: (u_e, v_e) = (cos a, -sin a) and (sin a, cos a)
+    lat = [p[0] for p in points]
+    lon = [p[1] for p in points]
+    ones, zeros = [1.0] * len(points), [0.0] * len(points)
+    ue, ve = rotate_wind(zeros, ones, lat, lon, keys)  # grid +y: bearing a
+    for (la, lo), east, north in zip(points, ue.to_pylist(), ve.to_pylist()):
+        a = reference_angle(xy, la, lo)
+        assert east == pytest.approx(math.sin(a), abs=1e-6), (la, lo)
+        assert north == pytest.approx(math.cos(a), abs=1e-6), (la, lo)
+    ue, ve = rotate_wind(
+        ones, zeros, lat, lon, keys
+    )  # grid +x: a quarter turn clockwise further
+    for (la, lo), east, north in zip(points, ue.to_pylist(), ve.to_pylist()):
+        a = reference_angle(xy, la, lo)
+        assert east == pytest.approx(math.cos(a), abs=1e-6), (la, lo)
+        assert north == pytest.approx(-math.sin(a), abs=1e-6), (la, lo)
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_rotation_preserves_the_speed(case):
+    keys, _ = CASES[case]
+    rng = random.Random(3)
+    points = lattice(case)
+    u = [rng.uniform(-20, 20) for _ in points]
+    v = [rng.uniform(-20, 20) for _ in points]
+    ue, ve = rotate_wind(u, v, [p[0] for p in points], [p[1] for p in points], keys)
+    assert_close(hypot(ue.to_pylist(), ve.to_pylist()), hypot(u, v))
+
+
+def test_lambert_on_the_central_meridian_is_unchanged():
+    ue, ve = rotate_wind(
+        [3.0, -4.0], [5.0, 6.0], [30.0, 50.0], [262.5, -97.5], LAMBERT_HRRR
+    )
+    assert_close(ue.to_pylist(), [3.0, -4.0])
+    assert_close(ve.to_pylist(), [5.0, 6.0])
+
+
+def test_lambert_signs_east_and_west_of_lov():
+    ue, ve = rotate_wind(
+        [10.0, 10.0], [0.0, 0.0], [40.0, 40.0], [-80.0, -115.0], LAMBERT_HRRR
+    )
+    assert ve[0].as_py() < 0  # east of LoV: a grid-x wind blows a little to the south
+    assert ve[1].as_py() > 0  # west of LoV: a little to the north
+    assert ue[0].as_py() < 10 and ue[1].as_py() < 10
+
+
+def test_rotate_wind_accepts_chunked_arrays_and_nulls():
+    u = pa.chunked_array([[1.0, None], [3.0]])
+    ue, ve = rotate_wind(
+        u, [1, 2, 3], [40.0, 40.0, 40.0], [-80.0, -80.0, None], LAMBERT_HRRR
+    )
+    assert ue.type == pa.float64()
+    assert ue.null_count == 2 and ve.null_count == 1 + 1
+    assert ue[0].as_py() is not None
+    with pytest.raises(ValueError, match="different lengths"):
+        rotate_wind([1.0], [1.0, 2.0], [1.0], [1.0], LAMBERT_HRRR)
+
+
+def test_rotate_wind_passes_earth_relative_winds_through():
+    for grid in ({"gridType": "regular_ll"}, {"gridType": "mercator"}):
+        ue, ve = rotate_wind([1, 2], [3, 4], [50.0, 50.0], [10.0, 20.0], grid)
+        assert (ue.to_pylist(), ve.to_pylist()) == ([1.0, 2.0], [3.0, 4.0])
+        assert ue.type == pa.float64()
+    flagged_off = dict(LAMBERT_HRRR, uvRelativeToGrid=0)
+    ue, ve = rotate_wind([1.0], [3.0], [50.0], [-80.0], flagged_off)
+    assert (ue.to_pylist(), ve.to_pylist()) == ([1.0], [3.0])
+    message = next(iter(GribReader(NORWAY)))  # a regular_ll message
+    ue, ve = rotate_wind([1.0], [3.0], [50.0], [10.0], message)
+    assert (ue.to_pylist(), ve.to_pylist()) == ([1.0], [3.0])
+
+
+def test_rotate_wind_errors():
+    with pytest.raises(ValueError, match="lambert_azimuthal_equal_area"):
+        rotate_wind(
+            [1.0], [1.0], [50.0], [10.0], {"gridType": "lambert_azimuthal_equal_area"}
+        )
+    with pytest.raises(ValueError, match="LoVInDegrees"):
+        rotate_wind(
+            [1.0],
+            [1.0],
+            [50.0],
+            [10.0],
+            {"gridType": "lambert", "Latin1InDegrees": 30.0, "Latin2InDegrees": 30.0},
+        )
+    assert gribtoarrow.rotate_wind is rotate_wind
+
+
+# --- GRIB fixtures: grid-relative winds on real grids ---------------------------------------------------------
+
+GRID_KEYS = (
+    "gridType",
+    "uvRelativeToGrid",
+    "resolutionAndComponentFlags",
+    "LoVInDegrees",
+    "Latin1InDegrees",
+    "Latin2InDegrees",
+    "orientationOfTheGridInDegrees",
+    "projectionCentreFlag",
+    "latitudeOfSouthernPoleInDegrees",
+    "longitudeOfSouthernPoleInDegrees",
+)
+FIXTURES = {
+    "lambert": TESTS / "wind_lambert_grid_relative.grib2",
+    "polar_stereographic": TESTS / "wind_polar_stereo_grid_relative.grib2",
+    "rotated_ll": TESTS / "wind_rotated_ll_grid_relative.grib2",
+}
+
+
+def fixture_fields(path):
+    """(grid keys, [(lat, lon, u, v) lists per pair], pairs in file order) of a fixture."""
+    messages = list(GribReader(path))
+    keys = {k: messages[0].try_get_key(k) for k in GRID_KEYS}
+    pairs = []
+    for i in range(0, len(messages), 2):
+        mu, mv = messages[i], messages[i + 1]
+        assert (mu.variable, mv.variable) == ("10u", "10v")
+        du, dv = mu.get_data(), mv.get_data()
+        pairs.append(
+            (
+                du["Latitudes"].to_pylist(),
+                du["Longitudes"].to_pylist(),
+                du["Values"].to_pylist(),
+                dv["Values"].to_pylist(),
+            )
+        )
+    return keys, pairs
+
+
+def reference_rotation(xy, lats, lons, us, vs):
+    east, north = [], []
+    for la, lo, u, v in zip(lats, lons, us, vs):
+        a = reference_angle(xy, la, lo)
+        east.append(u * math.cos(a) + v * math.sin(a))
+        north.append(-u * math.sin(a) + v * math.cos(a))
+    return east, north
+
+
+def fixture_reference_map(keys):
+    if keys["gridType"] == "lambert":
+        return forward_lambert(
+            keys["LoVInDegrees"], keys["Latin1InDegrees"], keys["Latin2InDegrees"]
+        )
+    if keys["gridType"] == "polar_stereographic":
+        return forward_polar(
+            keys["orientationOfTheGridInDegrees"],
+            bool(int(keys["projectionCentreFlag"]) & 128),
+        )
+    return forward_rotated(
+        keys["latitudeOfSouthernPoleInDegrees"],
+        keys["longitudeOfSouthernPoleInDegrees"],
+    )
+
+
+@pytest.fixture(params=list(FIXTURES), ids=list(FIXTURES))
+def fixture(request):
+    path = FIXTURES[request.param]
+    keys, pairs = fixture_fields(path)
+    assert keys["gridType"] == request.param
+    assert keys["uvRelativeToGrid"] == 1 or keys["resolutionAndComponentFlags"] & 8
+    return path, keys, pairs, fixture_reference_map(keys)
+
+
+def test_fixture_whole_field(fixture):
+    path, keys, pairs, xy = fixture
+    out = wind(GribReader(path), keep_components=True)
+    n = len(pairs[0][0])
+    assert out.num_rows == 2 * n
+    want_u, want_v = [], []
+    for lats, lons, us, vs in pairs:
+        east, north = reference_rotation(xy, lats, lons, us, vs)
+        want_u += east
+        want_v += north
+    assert_close(out["u"].to_pylist(), want_u)
+    assert_close(out["v"].to_pylist(), want_v)
+    raw_speed = [s for _, _, us, vs in pairs for s in hypot(us, vs)]
+    assert_close(out["wind_speed"].to_pylist(), raw_speed)
+    d = out["wind_direction"].to_pylist()
+    assert min(d) >= 0 and max(d) < 360
+    # the first pair is a wind of (10, 0) in grid axes: the earth-relative u is below 10 except on the axis
+    assert max(out["u"].to_pylist()[:n]) <= 10 + 1e-9
+    assert any(abs(x) > 1e-3 for x in out["v"].to_pylist()[:n])
+    # wind_fields concatenated equals wind
+    tables = list(wind_fields(GribReader(path), keep_components=True))
+    assert len(tables) == 2
+    assert pa.concat_tables(tables).equals(out)
+    # rotate_wind of the raw components gives the same
+    lats, lons, us, vs = pairs[1]
+    message = next(iter(GribReader(path)))
+    east, north = rotate_wind(us, vs, lats, lons, message)
+    assert_close(east.to_pylist(), out["u"].to_pylist()[n:])
+    assert_close(north.to_pylist(), out["v"].to_pylist()[n:])
+
+
+def test_fixture_with_locations(fixture):
+    path, keys, pairs, xy = fixture
+    lats, lons, _, _ = pairs[0]
+    n = len(lats)
+    picks = [n // 3, n // 2, 2 * n // 3]
+    locations = pa.table(
+        {"lat": [lats[i] for i in picks], "lon": [lons[i] for i in picks]}
+    )
+    for options in ({}, {"neighbours": 4}, {"neighbours": 4, "interpolate": "idw"}):
+        reader = GribReader(path).with_locations(locations, **options)
+        out = wind(reader, keep_components=True)
+        assert out.num_rows >= 2 * 3
+        assert "u" in out.column_names
+        raw = wind_raw_located(path, locations, options)
+        east, north = rotate_wind(raw["u"], raw["v"], raw["lat"], raw["lon"], keys)
+        assert_close(out["u"].to_pylist(), east.to_pylist())
+        assert_close(out["v"].to_pylist(), north.to_pylist())
+        assert out["u"].to_pylist() != raw["u"]
+        assert_close(out["wind_speed"].to_pylist(), hypot(raw["u"], raw["v"]))
+    # without interpolation the rotation is the one of the reference finite difference at the grid point
+    out = wind(GribReader(path).with_locations(locations), keep_components=True)
+    nlat, nlon = out["nearestlatitude"].to_pylist(), out["nearestlongitude"].to_pylist()
+    raw = wind_raw_located(path, locations, {})
+    east, north = reference_rotation(xy, nlat, nlon, raw["u"], raw["v"])
+    assert_close(out["u"].to_pylist(), east)
+    assert_close(out["v"].to_pylist(), north)
+    assert len(list(wind_fields(GribReader(path).with_locations(locations)))) == 2
+
+
+def wind_raw_located(path, locations, options):
+    """The unrotated u, v and nearest point coordinates of the located values, in the order wind() returns."""
+    rows = {"u": [], "v": [], "lat": [], "lon": []}
+    messages = list(GribReader(path).with_locations(locations, **options))
+    by_step = {}
+    for m in messages:
+        by_step.setdefault(m.step, {})[m.variable] = m.get_data_with_locations()
+    for step in sorted(by_step):
+        du, dv = by_step[step]["10u"], by_step[step]["10v"]
+        rows["u"] += du["value"].to_pylist()
+        rows["v"] += dv["value"].to_pylist()
+        rows["lat"] += du["nearestlatitude"].to_pylist()
+        rows["lon"] += du["nearestlongitude"].to_pylist()
+    return rows
+
+
+def test_fixture_with_shapes(fixture):
+    path, keys, pairs, xy = fixture
+    lats, lons, _, _ = pairs[0]
+    n = len(lats)
+    i = n // 2
+    # a small box around a grid point (about 0.3 degrees)
+    la, lo = lats[i], lons[i]
+    d = 0.3
+    box = {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [lo - d, la - d],
+                [lo + d, la - d],
+                [lo + d, la + d],
+                [lo - d, la + d],
+                [lo - d, la - d],
+            ]
+        ],
+    }
+    reader = GribReader(path).with_shapes({"box": box})
+    out = wind(reader, keep_components=True)
+    assert out.num_rows > 0
+    by_step = {}
+    for m in GribReader(path).with_shapes({"box": box}):
+        by_step.setdefault(m.step, {})[m.variable] = m.get_data_in_shapes()
+    rows = {"u": [], "v": [], "lat": [], "lon": []}
+    for step in sorted(by_step):
+        du, dv = by_step[step]["10u"], by_step[step]["10v"]
+        rows["u"] += du["value"].to_pylist()
+        rows["v"] += dv["value"].to_pylist()
+        rows["lat"] += du["latitude"].to_pylist()
+        rows["lon"] += du["longitude"].to_pylist()
+    east, north = rotate_wind(rows["u"], rows["v"], rows["lat"], rows["lon"], keys)
+    assert_close(out["u"].to_pylist(), east.to_pylist())
+    assert_close(out["v"].to_pylist(), north.to_pylist())
+    ref_e, ref_n = reference_rotation(
+        xy, rows["lat"], rows["lon"], rows["u"], rows["v"]
+    )
+    assert_close(out["u"].to_pylist(), ref_e)
+    assert_close(out["v"].to_pylist(), ref_n)
