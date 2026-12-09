@@ -6,7 +6,7 @@ import urllib.request
 
 import pytest
 
-from gribtoarrow import GribReader
+from gribtoarrow import GribReader, deaccumulated
 
 pytestmark = pytest.mark.network
 
@@ -34,3 +34,20 @@ def test_gfs_2m_temperature_from_idx():
     data = message.get_data()
     assert data.num_rows == 721 * 1440
     assert 150 < data.column("Values")[0].as_py() < 350  # Kelvin
+
+
+def test_gfs_hourly_precipitation_from_the_previous_steps_file():
+    # f012 holds the 6-12 bucket of APCP. GFS 0.25 is hourly to 120 h, so f011 has 6-11 and the finest window is
+    # 11-12; 3 hour windows sum 9-10, 10-11 and 11-12, found through the .idx of f009 .. f011
+    url = latest_gfs_url().replace(".f000", ".f012")
+    pattern = url.replace(".f012", ".f{step:03d}")
+    hourly = GribReader.from_url(url, where={"variable": "APCP", "forecast": "6-12 hour acc fcst"})
+    assert [(f.start_step, f.step) for f in hourly.with_derived(deaccumulated("tp"), original="drop", search=pattern)] == [
+        (11, 12)
+    ]
+    reader = GribReader.from_url(url, where={"variable": "APCP", "forecast": "6-12 hour acc fcst"})
+    fields = list(reader.with_derived(deaccumulated("tp", interval=3), original="drop", search=pattern))
+    assert [(f.start_step, f.step) for f in fields] == [(9, 12)]
+    values = fields[0].get_data()["Values"]
+    assert values.null_count == 0
+    assert 0.0 <= min(values.to_pylist()) and max(values.to_pylist()) < 500  # kg m**-2 in 3 hours

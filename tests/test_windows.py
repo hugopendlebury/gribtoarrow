@@ -518,3 +518,82 @@ def test_run_totals_next_to_buckets(gfs_dir):
     assert sorted(found) == [(0, 3), (3, 9), (9, 12)]
     for (a, b), values in found.items():
         assert_close(values, accum(a, b))
+
+
+# -- from_url: the rest of the index, and the indexes of other URLs
+
+import json as _json  # noqa: E402
+
+from rangeserver import RangeServer, make_idx, message_ranges  # noqa: E402
+
+
+def _gfs_server_files(extra=None):
+    files = {}
+    for step, path in GFS.items():
+        files[f"/gfs.f{step:03d}.grib2"] = path.read_bytes()
+        files[f"/gfs.f{step:03d}.grib2.idx"] = make_idx(path).encode()
+    files["/gfs06z.f009.grib2"] = GFS_06Z.read_bytes()
+    files["/gfs06z.f009.grib2.idx"] = make_idx(GFS_06Z).encode()
+    return files
+
+
+def test_from_url_finds_the_previous_bucket_in_the_rest_of_its_index(tmp_path):
+    # one remote file holding every step; only the 6-12 row is selected
+    whole = tmp_path / "gfs.grib2"
+    whole.write_bytes(b"".join(GFS[s].read_bytes() for s in (3, 6, 9, 12)))
+    with RangeServer({"/gfs.grib2": whole.read_bytes(), "/gfs.grib2.idx": make_idx(whole).encode()}) as server:
+        reader = GribReader.from_url(
+            server.base + "/gfs.grib2", where={"variable": "TP", "forecast": "6-12 hour acc fcst"}
+        ).with_derived(deaccumulated("tp"), original="drop")
+        fields = list(reader)
+        assert [(f.start_step, f.step) for f in fields] == [(9, 12)]
+        assert_close(fields[0].get_data()["Values"].to_pylist(), accum(9, 12))
+        # only rows of the same variable and level were fetched: tp messages, never tcc / tmax
+        tp_offsets = {o for (o, _), m in zip(message_ranges(whole.read_bytes()), GribReader(whole)) if m.variable == "tp"}
+        starts = [
+            int(r.split("=")[1].split("-")[0])
+            for path, r in server.requests
+            if path == "/gfs.grib2" and r and r.startswith("bytes=")
+        ]
+        assert starts and set(starts) <= tp_offsets
+
+
+def test_from_url_searches_other_urls_by_list_and_by_step_pattern():
+    with RangeServer(_gfs_server_files()) as server:
+        url = server.base + "/gfs.f012.grib2"
+        listed = GribReader.from_url(url, where={"variable": "TP"}).with_derived(
+            deaccumulated("tp"), original="drop", search=[server.base + "/gfs.f009.grib2", server.base + "/gfs06z.f009.grib2"]
+        )
+        fields = list(listed)
+        # the 06 UTC run's f009 has another date in its index: never fetched, never used
+        assert [(f.start_step, f.step) for f in fields] == [(9, 12)]
+        assert_close(fields[0].get_data()["Values"].to_pylist(), accum(9, 12))
+        assert not any(path == "/gfs06z.f009.grib2" for path, _ in server.requests)
+        # a pattern: the steps 7 .. 11 are tried, those that don't exist are gaps no window needs
+        pattern = GribReader.from_url(url, where={"variable": "TP"}).with_derived(
+            deaccumulated("tp"), original="drop", search=server.base + "/gfs.f{step:03d}.grib2"
+        )
+        assert [(f.start_step, f.step) for f in pattern] == [(9, 12)]
+        # cumulative windows need the start of the run: 3 and 6 are found too
+        totals = deaccumulate(
+            GribReader.from_url(url, where={"variable": "TP"}), "tp", cumulative=True,
+            search=server.base + "/gfs.f{step:03d}.grib2",
+        )
+        assert_close(windows(totals)[(0, 12)], accum(0, 12))
+        # without search=, the rest of this file has nothing: the 6-12 bucket is all it can give
+        alone = list(GribReader.from_url(url, where={"variable": "TP"}).with_derived(deaccumulated("tp"), original="drop"))
+        assert [(f.start_step, f.step) for f in alone] == [(6, 12)]
+
+
+def test_from_url_with_an_ecmwf_index(tmp_path):
+    data = ECMWF.read_bytes()
+    lines = []
+    for (offset, length), message in zip(message_ranges(data), GribReader(ECMWF)):
+        row = {"date": "20260101", "time": "0000", "step": str(message.step), "levtype": "sfc",
+               "param": message.variable, "_offset": offset, "_length": length}  # fmt: skip
+        lines.append(_json.dumps(row))
+    with RangeServer({"/fc.grib2": data, "/fc.index": ("\n".join(lines) + "\n").encode()}) as server:
+        reader = GribReader.from_url(server.base + "/fc.grib2", where={"param": "tp", "step": "6"})
+        fields = list(reader.with_derived(deaccumulated("tp"), original="drop"))
+        assert [(f.start_step, f.step) for f in fields] == [(5, 6)]
+        assert_close(fields[0].get_data()["Values"].to_pylist(), accum(5, 6, 1e-3), tol=1e-6)

@@ -31,9 +31,12 @@ def make_idx(path: Path) -> str:
     lines = []
     for number, ((offset, _), message) in enumerate(zip(message_ranges(data), gribtoarrow.GribReader(path)), start=1):
         level = f"{message.get_numeric_parameter_or_default('level', 0)} {message.get_string_parameter_or_default('typeOfLevel')}"
+        # statistical fields carry their window, as NCEP writes it: "6-12 hour acc fcst"
+        kind = {"accum": "acc", "avg": "ave", "max": "max", "min": "min"}.get(message.step_type or "")
+        forecast = f"{message.start_step}-{message.step} hour {kind} fcst" if kind else f"{message.get_step()} hour fcst"
         lines.append(
-            f"{number}:{offset}:d={message.get_date_numeric()}00:{message.get_short_name().upper()}:{level}:"
-            f"{message.get_step()} hour fcst:"
+            f"{number}:{offset}:d={message.get_date_numeric()}{message.get_time_numeric() // 100:02d}:"
+            f"{message.get_short_name().upper()}:{level}:{forecast}:"
         )
     return "\n".join(lines) + "\n"
 
