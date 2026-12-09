@@ -88,6 +88,11 @@ endif()
 # ---------------------------------------------------------------------------
 # extension module gribtoarrow._core
 # ---------------------------------------------------------------------------
+# The C core of H3 (third_party/h3, Apache-2.0, plain C99), built into the extension. Its symbols are prefixed
+# (H3_PREFIX), so they can not clash with another H3 (h3-py) in the same process. H3_HAVE_VLA / H3_HAVE_ALLOCA are not
+# defined: the code then uses malloc only, which MSVC needs.
+file(GLOB GTA_H3_SOURCES CONFIGURE_DEPENDS third_party/h3/lib/*.c)
+
 # STABLE_ABI builds a single cp312-abi3 module on Python >= 3.12 (ignored on older versions)
 nanobind_add_module(_core STABLE_ABI NB_STATIC
   src/module.cpp
@@ -96,9 +101,19 @@ nanobind_add_module(_core STABLE_ABI NB_STATIC
   src/gribmessage.cpp
   src/gribreader.cpp
   src/gridarea.cpp
-  third_party/nanoarrow/nanoarrow.c)
+  src/h3bind.cpp
+  third_party/nanoarrow/nanoarrow.c
+  ${GTA_H3_SOURCES})
 
 target_include_directories(_core PRIVATE src third_party/nanoarrow/include)
+# the H3 headers have generic names (bbox.h, algos.h ...): visible to the H3 sources and the binding only
+set_source_files_properties(${GTA_H3_SOURCES} src/h3bind.cpp PROPERTIES
+  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/h3/include"
+  COMPILE_DEFINITIONS "H3_PREFIX=gta_h3_")
+# cell indexes must not depend on the compiler's fused multiply-add choices (clang enables FMA on arm64)
+if(NOT MSVC)
+  set_source_files_properties(${GTA_H3_SOURCES} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 
 # src/polygons.hpp must give the same bits as the pure Python reference (gribtoarrow/shapes.py), so floating point
 # contraction (FMA, which clang enables by default on arm64) is off for the one source that includes it,
