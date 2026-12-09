@@ -24,6 +24,7 @@ import pyarrow.parquet as pq
 
 from . import _longitudes, _names
 from . import geometry as _geometry
+from . import h3 as _h3
 
 if TYPE_CHECKING:
     from ._reader import _BaseReader
@@ -210,10 +211,12 @@ class _Grids:
         geometry: _geometry.Encoding | None = None,
         names: _names.ColumnNames = "legacy",
         longitudes: _longitudes.Longitudes = "normalised",
+        h3_resolution: _h3.H3Resolution | None = None,
     ) -> None:
         self._writer = writer
         self._reader = reader
         self._geometry = geometry
+        self._h3_resolution = h3_resolution
         self._names = names
         self._longitudes = longitudes
         self._lock = threading.Lock()
@@ -279,6 +282,7 @@ class _Grids:
                     )
                 else:
                     grid = _geometry.add_geometry(grid, cast(Any, self._geometry))
+            grid = self._reader._h3_table(grid, self._h3_resolution, field=message)
             grid = _names.apply(grid, self._names, self._longitudes)
             directory = os.path.join(self._writer.staging, "grid")
             os.makedirs(directory, exist_ok=True)
@@ -330,6 +334,7 @@ def to_parquet(
     prefetch: int | None,
     geometry: _geometry.Encoding | None = None,
     geometry_point: _geometry.Point = "location",
+    h3_resolution: _h3.H3Resolution | None = None,
     names: _names.ColumnNames = "legacy",
     longitudes: _longitudes.Longitudes = "normalised",
 ) -> ParquetResult:
@@ -354,6 +359,7 @@ def to_parquet(
             geometry, polygons=getattr(reader, "_cell_polygons", False)
         )
     _geometry._check_point(geometry_point)
+    h3_resolution = _h3._check_reader_resolution(h3_resolution)
     use_locations = reader._selects_points() if with_locations is None else with_locations
     if layout == "normalized" and use_locations:
         raise ValueError("layout='normalized' needs the whole grid, so it cannot be combined with locations")
@@ -369,7 +375,7 @@ def to_parquet(
         compression, compression_level, byte_stream_split, float32, row_group_size, max_rows_per_file, geometry
     )
     writer = _DatasetWriter(staging, options, single_file, keys)
-    grids = _Grids(writer, reader, geometry, names, longitudes) if layout == "normalized" else None
+    grids = _Grids(writer, reader, geometry, names, longitudes, h3_resolution) if layout == "normalized" else None
     # in the normalized layout the points belong to the grid table, not to every message's values
     row_geometry = None if grids is not None else geometry
     subdir = "values" if layout == "normalized" else ""
@@ -378,6 +384,8 @@ def to_parquet(
         table = reader._field_table(message, use_locations)
         if row_geometry is not None:
             table = reader._geometry_table(table, row_geometry, geometry_point, message)
+        if grids is None:
+            table = reader._h3_table(table, h3_resolution, field=message)
         partition = _partition_dir(reader, message, keys) if keys else None
         if single_file:
             return _names.apply(table, names, longitudes)  # written by the consumer in file order
@@ -406,6 +414,7 @@ def to_parquet(
             empty = reader._empty_table(use_locations)
             if row_geometry is not None:
                 empty = _geometry._for_reader(empty, row_geometry, geometry_point)
+            empty = reader._h3_table(empty, h3_resolution if grids is None else None)
             writer.write_single(_names.apply(empty, names, longitudes))
             writer.close()
         if not single_file and not os.path.isdir(staging):

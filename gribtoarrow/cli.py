@@ -440,8 +440,14 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     fmt = _resolve_format(args.format, args.output, "csv")
     selection = parse_where(args.where)
     _check_match(_fields_kept(args.inputs, selection), args)
+    h3_resolution = args.h3_resolution
     tables = [
-        _read(path, lambda: _open(path, selection).to_table()) for path in args.inputs
+        _read(
+            path,
+            lambda: _open(path, selection).to_table(h3_resolution=h3_resolution),
+            points=h3_resolution is not None,
+        )
+        for path in args.inputs
     ]
     table = _combine(args.inputs, tables)
     _write(_apply_limit(table, args.limit), args.output, fmt)
@@ -534,6 +540,18 @@ def _positive_int(text: str) -> int:
     value = int(text)
     if value < 0:
         raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
+def _h3_resolution(text: str) -> int | str:
+    if text == "auto":
+        return text
+    try:
+        value = int(text)
+    except ValueError:
+        value = -1
+    if not 0 <= value <= 15:
+        raise argparse.ArgumentTypeError("must be an integer from 0 to 15, or 'auto'")
     return value
 
 
@@ -705,6 +723,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_where(convert)
     _add_output(convert, default_output="CSV on stdout")
     _add_limit(convert)
+    convert.add_argument(
+        "--h3-resolution",
+        type=_h3_resolution,
+        default=None,
+        metavar="N",
+        help="add a column h3 (uint64) with the H3 hexagon of every row at resolution N (0 to 15), "
+        "or 'auto' to pick one per grid",
+    )
     convert.set_defaults(handler=_cmd_convert)
 
     points = commands.add_parser(

@@ -562,6 +562,89 @@ Checked with GeoPandas 1.2, lonboard 0.17, DuckDB 2.0 and GDAL 3.12: all read th
 lonboard also read `"point"`. DuckDB and GDAL 3.12 see the `"point"` encoding only as a struct of `x` and `y`, which is
 also what they do with the same encoding written by GeoPandas.
 
+### H3 hexagons
+
+An [H3](https://h3geo.org) index is a `uint64` naming one hexagon of a hierarchical grid of the globe. A column of them lets
+DuckDB, Databricks, Snowflake, BigQuery, Trino or ClickHouse aggregate, join and compare data from different model grids with
+no geometry at all: `GROUP BY h3`, `JOIN ... ON a.h3 = b.h3`. The H3 C library is built into the wheel (nothing to install),
+and every function works on whole Arrow arrays.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/docs/images/uk_rain_h3_dark.png">
+  <img alt="Left: a map of the UK and Ireland made of H3 hexagons shaded in blues by mean daily precipitation in November 2026, from ECMWF IFS 24 hour forecasts. Right: the mean precipitation of the land hexagons by degree of longitude, from 10 degrees west to 2 degrees east." src="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/docs/images/uk_rain_h3.png">
+</picture>
+
+*Mean daily precipitation, November 2026 (1 to 30 Nov, all 30 days), from ECMWF's IFS 0.25 degree open data (00 UTC run, rain accumulated over the first 24 hours), on H3 resolution 5 hexagons. In these forecasts the west of Great Britain is wetter: the land hexagons west of 2.1 degrees W average 3.4 mm / day and those east of it 2.0 mm / day (2.9 against 1.9 between 51.5 and 54.5 N); Ireland averages 3.7. One month of 24 hour forecasts is a proxy for the weather, not an observed climatology.*
+
+```python
+from gribtoarrow import GribReader, h3
+
+# A. index the points of the table (to_table, to_parquet, convert --h3-resolution); a new uint64 column `h3`, last
+table = GribReader("ifs.grib2").to_table(h3_resolution=4)            # or "auto": one resolution per grid
+GribReader("ifs.grib2").to_parquet("ifs_h3/", h3_resolution=4, names="v1")   # also for ZarrReader
+h3.add_h3(my_table, 4)                                               # any table with latitude / longitude columns
+
+# B. read the values at the centres of the hexagons: every dataset sampled this way has the same cells
+cells = h3.cells_in_shapes("uk.geojson", 5)                          # shape_id, shape, h3 (polyfill)
+table = GribReader("ifs.grib2").with_h3(cells["h3"]).to_table()      # or .with_h3("uk.geojson", 5) / method="bilinear"
+
+h3.suggest_h3_resolution(0.25), h3.suggest_h3_resolution(0.25, method="sample")   # (4, 5)
+h3.to_string(table["h3"])                                            # "85194ad3fffffff", for kepler.gl and BigQuery
+```
+
+Which one? With **A** (point binning) several grid points fall into one hexagon and you aggregate them (`GROUP BY h3`);
+it has no empty hexagons when the hexagon is at least about twice as large as the grid cell, so 0.25 degrees wants
+resolution 4 (1,770 km2, about 3.7 grid points a hexagon) and 0.5 degrees resolution 3. With **B** (`with_h3`) every
+hexagon gets one value and none are empty when the hexagon is no larger than the grid cell: resolution 5 (253 km2) for
+0.25 degrees, 4 for 0.5. `suggest_h3_resolution(spacing_deg_or_message, method="bin" | "sample")` works this out from the
+cell area. `with_h3(..., method="bilinear")` averages the four nearest grid points with inverse distance weights
+(`neighbours=4, interpolate="idw"`), which is close to, but not, a bilinear interpolation. Edge lengths and areas:
+
+| resolution | mean edge | mean hexagon area |
+|---|---|---|
+| 3 | 69.0 km | 12,393 km2 |
+| 4 | 26.1 km | 1,770 km2 |
+| 5 | 9.9 km | 253 km2 |
+| 6 | 3.7 km | 36 km2 |
+
+```sql
+-- DuckDB: INSTALL h3 FROM community; LOAD h3;
+SELECT h3, avg(value) - 273.15 AS t2m_c, h3_cell_to_boundary_wkt(h3) AS hexagon
+FROM 'ifs_h3/**/*.parquet' GROUP BY h3;
+
+-- Databricks SQL: Spark reads a Parquet uint64 as decimal(20,0): H3 indexes fit a BIGINT, which its h3_* functions take
+SELECT cast(h3 AS BIGINT) AS h3, avg(value) AS mean, h3_boundaryasgeojson(cast(h3 AS BIGINT)) AS hexagon
+FROM parquet.`/data/ifs_h3/` GROUP BY 1;
+```
+
+**`h3_resolution="auto"`** picks the resolution of each distinct grid of a file from that grid's own cell size (worked out
+once per grid): sized against the *largest* cell, because binning gaps appear first where cells are largest, which on a
+latitude / longitude grid is the cell nearest the equator (global 0.25 degrees gives 4, 0.5 degrees 3), and from
+`DxInMetres * DyInMetres` on projected grids (Lambert, polar stereographic, Mercator: a 50 km Lambert grid gives 3). A
+rotated, reduced or unstructured GRIB grid has no spacing to read, so `"auto"` raises `ValueError` there: pass an integer.
+A file with several grids therefore gets several resolutions in the one column, see below.
+
+**Mixing resolutions.** An H3 index stores its resolution (`h3_get_resolution`), so one column can hold cells of different
+resolutions, which is what `h3_resolution="auto"` gives for a file with several grids. But `=` joins and `GROUP BY h3` only
+match cells of the *same* resolution: a resolution 5 cell of an IFS grid and the resolution 4 cell of a GFS grid that
+contains it join zero rows on `a.h3 = b.h3`. To compare or combine datasets:
+
+1. Index each dataset at the resolution that suits its grid (a coarse grid gets coarse hexagons) and keep the dataset name,
+   or `h3_get_resolution(h3)`, in the table.
+2. Bring both to the **coarser** common resolution with `h3_cell_to_parent` and aggregate there:
+   `h3_cell_to_parent(a.h3, 4) = b.h3`. Going finer with `h3_cell_to_children` only duplicates values, and
+   `h3_cell_to_parent` to a finer resolution returns NULL.
+3. If datasets must join directly, cell to cell, give them one resolution with `with_h3` (B), which samples every dataset at
+   the same hexagon centres.
+
+Longitudes go through `normalise_lonlat`, so 0..360 grids and `-0.13` / `359.87` give the same cells; a latitude outside
+[-90, 90] gives a null cell; with locations the cell of the *location* is used (`geometry_point` does not apply); with
+`layout="normalized"` the column is written once per grid, in `grid/`. Not done yet: a conservative, area-weighted remap
+of grid cells onto hexagons (the cell polygons of `geometry="polygon"` make it possible), which would remove the choice
+between A and B; it is tracked as a follow-up. The figure above is `docs/examples/uk_rain_h3.py`: one month of ECMWF IFS
+open data from the public `ecmwf-forecasts` bucket, one message a day by byte range, `with_h3` at resolution 5 and
+`GROUP BY h3` in DuckDB.
+
 ### 2-D grids (numpy)
 
 `to_numpy_grid()` returns the values of a `GribMessage` or `ZarrField` as a 2-D numpy array with its latitudes and
@@ -1387,6 +1470,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 - **Output longitudes:** every longitude of a grid point in the output (`Longitudes`, `nearestlongitude`, the `longitude` of shapes) is now in [-180, 180) by default, whatever the file uses (GRIB2 grids came back 0..360). `longitudes="file"` (per call, or `set_longitudes` / the `longitudes` context manager for the process) gives the earlier output, and `"both"` adds the file's value as `FileLongitudes` / `nearestfilelongitude` / `file_longitude`. Lookups are unchanged. A Zarr latitude coordinate in radians, a colatitude, a rotated pole `grid_latitude` or with values beyond +-90 now raises `ValueError` (`coords=` replaces it). See "Output longitudes".
 - **Local time:** `with_locations(local_time=True)` appends `timezone` and `local_datetime` columns. New module `gribtoarrow.timezones` (`lookup`, `to_local`); `lookup` needs the optional extra `gribtoarrow[timezones]` (tzfpy).
 - **Geometry:** `geometry="point"` or `"wkb"` on `to_table`, `to_parquet`, `extract_points` and `extract_shapes` adds a GeoArrow `geometry` column, and `to_parquet` writes GeoParquet. New module `gribtoarrow.geometry` (`add_geometry`, `points`, `geometry_field`). See "Geometry for maps and GIS".
+- **H3 hexagons:** `to_table` / `to_parquet(h3_resolution=...)` (an integer or `"auto"`) and `convert --h3-resolution` add a `uint64` `h3` column; `with_h3(cells_or_shapes)` reads the values at the centres of hexagons. New module `gribtoarrow.h3` (`cells`, `add_h3`, `suggest_h3_resolution`, `cells_in_shapes`, `to_string`), built on the H3 C library (v4.6, vendored). See "H3 hexagons".
 - **Shapes:** `with_shapes` selects the grid points inside GeoJSON, shapefile, WKT / WKB or `__geo_interface__` polygons, for GRIB and Zarr, with labels, properties, `if_empty` and `cells=` ("centre", "touched" or "fraction"). `ZarrReader.extract_shapes` is the batched form. Shapefiles need the optional extra `gribtoarrow[shapes]` (pyshp). See "Selecting regions with shapes".
 
 ## What changed in 0.3

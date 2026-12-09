@@ -115,6 +115,26 @@ def cell_edges(axis: Any, is_latitude: bool) -> ArrowData:
 def cell_corners(lats: Any, lons: Any, nj: int, ni: int) -> ArrowData:
     """The (nj + 1) * (ni + 1) cell corners (columns latitude, longitude; C order) of a 2-D layout of centres."""
 
+def h3_version() -> str:
+    """The version of the vendored H3 C library."""
+
+def h3_hex_area_km2(resolution: int) -> float:
+    """The average area of an H3 hexagon of the resolution, in km2 (pentagons excluded)."""
+
+def h3_latlng_to_cell(lats: Any, lons: Any, resolution: int) -> ArrowData:
+    """The H3 cell (uint64, column h3) of every latitude / longitude in degrees; null for a null, NaN or invalid one."""
+
+def h3_string_to_cell(strings: Any) -> ArrowData:
+    """The H3 cells (uint64, column h3) of hexadecimal strings; null for a null string or one that is not a valid cell."""
+
+def h3_cell_to_latlng(cells: Any) -> ArrowData:
+    """The centre (columns latitude, longitude, degrees) of every H3 cell; null for a null or invalid cell."""
+
+def h3_polygon_to_cells(
+    x: Any, y: Any, ring_offsets: Any, part_offsets: Any, shape_offsets: Any, resolution: int, containment: int = 0
+) -> ArrowData:
+    """The H3 cells of the shapes in GeoArrow's MultiPolygon layout (as PolygonSet): columns shape_id (uint32) and h3 (uint64), sorted by shape then cell, every cell once per shape. containment 0: the cell centre is inside, 1: the cell is fully inside, 2: the cell overlaps the shape."""
+
 class GribReader:
     @overload
     def __init__(self, filepath: str) -> None: ...
