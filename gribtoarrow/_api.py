@@ -129,6 +129,15 @@ class FieldReader(Protocol[_F_co]):
         cells: Literal["centre", "touched", "fraction"] = "centre",
     ) -> _R: ...
 
+    def with_h3(
+        self: _R,
+        cells_or_shapes: Any,
+        resolution: int | None = None,
+        *,
+        method: Literal["nearest", "bilinear"] = "nearest",
+        invalid_lat: Literal["drop", "raise", "clamp"] = "drop",
+    ) -> _R: ...
+
     def with_conversions(self: _R, conversions: TableLike) -> _R: ...
 
     def where(self: _R, **selection: Any) -> _R:
@@ -153,6 +162,7 @@ class FieldReader(Protocol[_F_co]):
         with_locations: bool | None = None,
         geometry: Literal["point", "wkb", "polygon", "polygon_wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
+        h3_resolution: int | Literal["auto"] | None = None,
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
     ) -> pa.Table: ...
@@ -176,6 +186,7 @@ class FieldReader(Protocol[_F_co]):
         prefetch: int | None = None,
         geometry: Literal["point", "wkb", "polygon", "polygon_wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
+        h3_resolution: int | Literal["auto"] | None = None,
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
     ) -> ParquetResult: ...

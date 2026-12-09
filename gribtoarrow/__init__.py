@@ -8,6 +8,7 @@ except PackageNotFoundError:
 from . import (
     _winpath,  # noqa: F401  (must run before the compiled module is imported)
     geometry,
+    h3,
     index,
     shapes,
     timezones,
@@ -61,6 +62,7 @@ __all__ = [
     "get_column_names",
     "geometry",
     "get_longitudes",
+    "h3",
     "index",
     "longitudes",
     "normalise_lonlat",

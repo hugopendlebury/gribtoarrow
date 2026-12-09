@@ -366,7 +366,7 @@ def test_area_weighted_mean_duckdb(cells):
 
     f = "fraction" if cells == "fraction" else "1.0"
     w = f"({f} * cos(radians(latitude)))"
-    means = duckdb.sql(
+    relation = duckdb.sql(
         f"""
         select message_id, shape, sum(value * {w}) / sum({w}) as mean
         from points
@@ -374,7 +374,9 @@ def test_area_weighted_mean_duckdb(cells):
         group by message_id, shape
         order by message_id, shape
         """
-    ).arrow()
+    )
+    # duckdb 2 renamed fetch_arrow_table (which returned a table; .arrow() now returns a reader)
+    means = relation.to_arrow_table() if hasattr(relation, "to_arrow_table") else relation.arrow()
     got = {(r["message_id"], r["shape"]): r["mean"] for r in means.to_pylist()}
     want = reference_means(points, cells)
     assert got.keys() == want.keys()

@@ -32,6 +32,7 @@ import pyarrow.csv as pacsv
 from . import _coords, _core, _gridio, _longitudes, _names
 from . import geometry as _geometry
 from . import grid as _grid
+from . import h3 as _h3
 from . import shapes as _shapes
 from . import timezones as _timezones
 from ._core import (
@@ -469,6 +470,16 @@ class GribMessage:
             ``Latitudes``, ``Longitudes``; ``value``, ``latitude``, ``longitude`` with ``names="v1"``).
         """
         return _names.apply(_to_table(self._core.getData()), _names.resolve(names), _longitudes.resolve(longitudes))
+
+    def _h3_grid(self) -> tuple[pa.Array, pa.Array, tuple[int, int] | None]:
+        """The points of the whole grid and its 2-D layout (None for reduced / unstructured grids), for
+        `gribtoarrow.h3.suggest_h3_resolution`."""
+        data = self.get_data(names="legacy", longitudes="file")
+        return (
+            _combine(data.column("Latitudes")),
+            _combine(data.column("Longitudes")),
+            _layout(self, data.num_rows),
+        )
 
     def to_numpy_grid(self) -> _grid.Grid:
         """
@@ -1181,6 +1192,9 @@ class _BaseReader(Generic[_F]):
         self._cells: dict[tuple[str, str, int], pa.Array] = {}
         # map() builds the cell table of several messages at once: the cache is read and changed under this lock
         self._cells_lock = threading.Lock()
+        # h3_resolution="auto": the resolution of each grid (by grid_id), found once; map() asks from several threads
+        self._h3_auto: dict[str, int] = {}
+        self._h3_lock = threading.Lock()
         self._locations = None
         self._shapes = None
         self._location_options = _location_options("cell", None, 1, None)
@@ -1448,6 +1462,54 @@ class _BaseReader(Generic[_F]):
         self._apply_shapes(shape_set, if_empty, cells)
         return self
 
+    def with_h3(
+        self: _R,
+        cells_or_shapes: Any,
+        resolution: int | None = None,
+        *,
+        method: Literal["nearest", "bilinear"] = "nearest",
+        invalid_lat: _coords.InvalidLocationLat = "drop",
+    ) -> _R:
+        """
+        Reads the fields at the centres of H3 hexagons (see `gribtoarrow.h3`): every dataset read this way is sampled at
+        exactly the same cells, so datasets of different grids join cell to cell on the ``h3`` column.
+
+        Parameters
+        ----------
+        cells_or_shapes
+            Either the cells: a ``uint64`` Arrow array (or hexadecimal strings, or a list of either), or a table with an
+            ``h3`` column, whose other columns are passed through like those of `with_locations`. Or shapes, anything
+            `with_shapes` accepts, which are covered with the cells of ``resolution`` whose centre is inside
+            (`gribtoarrow.h3.cells_in_shapes`, which has the other containment modes: pass its result to use them).
+        resolution : int, optional
+            The H3 resolution (0 to 15) of the cells covering shapes: required for shapes (see
+            `gribtoarrow.h3.suggest_h3_resolution` with ``method="sample"``), not allowed for cells.
+        method : {"nearest", "bilinear"}, default "nearest"
+            ``"nearest"``: the value of the grid point nearest to the centre. ``"bilinear"``: the weighted mean of the
+            four nearest grid points (``neighbours=4, interpolate="idw"`` of `with_locations`: inverse distance
+            weights, which for a regular grid is close to, but not the same as, bilinear interpolation).
+        invalid_lat
+            As in `with_locations`; the centres of valid cells are always valid, so this only matters for
+            consistency.
+
+        Returns
+        -------
+        GribReader
+            This reader, so calls can be chained. It is `with_locations` of the centres: the ``lat`` / ``lon`` columns
+            of the result are the centres, ``h3`` is the cell (``uint64``, a pass through column), and
+            ``nearestlatitude`` / ``nearestlongitude`` / ``distance`` say where the value came from. With shapes
+            there are also ``shape_id`` and ``shape``. Mutually exclusive with `with_shapes`, and `to_table`'s
+            ``h3_resolution=`` can not be added to it (the column exists).
+        """
+        if method not in ("nearest", "bilinear"):
+            raise ValueError(f"method must be 'nearest' or 'bilinear', not {method!r}")
+        if resolution is not None:
+            resolution = _h3._check_resolution(resolution)
+        locations = _h3.location_table(cells_or_shapes, resolution)
+        if method == "bilinear":
+            return self.with_locations(locations, neighbours=4, interpolate="idw", invalid_lat=invalid_lat)
+        return self.with_locations(locations, invalid_lat=invalid_lat)
+
     def with_conversions(self: _R, conversions: TableLike) -> _R:
         """
         Adds conversions which are applied to each message with a matching parameterId.
@@ -1620,6 +1682,30 @@ class _BaseReader(Generic[_F]):
             return _cell_table(self, table, geometry, message)
         return _geometry._for_reader(table, geometry, point)
 
+    def _auto_h3_resolution(self, field: Any) -> int:
+        """The resolution ``h3_resolution="auto"`` gives to the grid of ``field`` (``suggest_h3_resolution(method="bin")``),
+        worked out once per grid."""
+        grid: str = field.grid_id
+        with self._h3_lock:
+            known = self._h3_auto.get(grid) if grid else None
+        if known is None:
+            known = _h3.suggest_h3_resolution(field, method="bin")
+            if grid:
+                with self._h3_lock:
+                    self._h3_auto[grid] = known
+        return known
+
+    def _h3_table(
+        self,
+        table: pa.Table,
+        h3_resolution: _h3.H3Resolution | None,
+        point: _geometry.Point = "location",
+        field: Any = None,
+    ) -> pa.Table:
+        if h3_resolution is None:
+            return table
+        return _h3.for_reader(self, table, h3_resolution, field, point)
+
     def to_table(
         self,
         max_workers: int | None = None,
@@ -1627,6 +1713,7 @@ class _BaseReader(Generic[_F]):
         with_locations: bool | None = None,
         geometry: _geometry.Encoding | None = None,
         geometry_point: _geometry.Point = "location",
+        h3_resolution: _h3.H3Resolution | None = None,
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
     ) -> pa.Table:
@@ -1654,6 +1741,14 @@ class _BaseReader(Generic[_F]):
             station), ``"grid"`` the grid point its value came from (``nearestlatitude`` / ``nearestlongitude``,
             null where none was within ``max_distance``). Without locations every row is a grid point and this has
             no effect.
+        h3_resolution : int or "auto", optional
+            Append a ``h3`` column (``uint64``, last): the H3 hexagon (see `gribtoarrow.h3`) of every row, at this
+            resolution (0 to 15). The row is the grid point, or with locations the location itself (a latitude outside
+            [-90, 90] gives a null cell). Several grid points share a hexagon: aggregate with ``GROUP BY h3``.
+            ``"auto"`` picks `gribtoarrow.h3.suggest_h3_resolution` (``method="bin"``) for the grid of each message, so
+            a file with several grids can hold cells of different resolutions in one column: compare or join
+            data of different resolutions only after ``h3_cell_to_parent`` to the coarser one. In the table the
+            ``h3`` column comes after the ``geometry`` column, if any.
         names : {"legacy", "v1"}, optional
             The column names, see `gribtoarrow.set_column_names`; defaults to that setting. ``"v1"`` names the
             coordinates and the value ``latitude`` / ``longitude`` / ``value`` on every path (the grid point the
@@ -1680,19 +1775,19 @@ class _BaseReader(Generic[_F]):
         if geometry is not None:
             _geometry._check_encoding(geometry, polygons=self._cell_polygons)
         _geometry._check_point(geometry_point)
+        h3_resolution = _h3._check_reader_resolution(h3_resolution)
         names = _names.resolve(names)
         lons = _longitudes.resolve(longitudes)
         use_locations = self._selects_points() if with_locations is None else with_locations
-        tables = list(
-            self.map(
-                lambda m: self._geometry_table(self._field_table(m, use_locations), geometry, geometry_point, m),
-                max_workers=max_workers,
-            )
-        )
+
+        def build(message: _F) -> pa.Table:
+            table = self._geometry_table(self._field_table(message, use_locations), geometry, geometry_point, message)
+            return self._h3_table(table, h3_resolution, field=message)
+
+        tables = list(self.map(build, max_workers=max_workers))
         if not tables:
-            return _names.apply(
-                self._geometry_table(self._empty_table(use_locations), geometry, geometry_point), names, lons
-            )
+            empty = self._geometry_table(self._empty_table(use_locations), geometry, geometry_point)
+            return _names.apply(self._h3_table(empty, h3_resolution), names, lons)
         return _names.apply(pa.concat_tables(tables), names, lons)
 
     def to_parquet(
@@ -1714,6 +1809,7 @@ class _BaseReader(Generic[_F]):
         prefetch: int | None = None,
         geometry: _geometry.Encoding | None = None,
         geometry_point: _geometry.Point = "location",
+        h3_resolution: _h3.H3Resolution | None = None,
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
     ) -> ParquetResult:
@@ -1774,6 +1870,9 @@ class _BaseReader(Generic[_F]):
             smaller and faster but newer. With ``layout="normalized"`` the geometry goes in the ``grid/`` table.
         geometry_point : {"location", "grid"}, default "location"
             As in `to_table`: with locations, the location itself or the grid point its value came from.
+        h3_resolution : int or "auto", optional
+            As in `to_table`: a ``h3`` column (``uint64``) with the H3 hexagon of every row. With
+            ``layout="normalized"`` it goes in the ``grid/`` table, next to the geometry.
         names : {"legacy", "v1"}, optional
             As in `to_table`. The ``grid/`` and ``values/`` tables of ``layout="normalized"`` use the same names.
         longitudes : {"normalised", "file", "both"}, optional
@@ -1827,6 +1926,7 @@ class _BaseReader(Generic[_F]):
             prefetch=prefetch,
             geometry=geometry,
             geometry_point=geometry_point,
+            h3_resolution=h3_resolution,
             names=_names.resolve(names),
             longitudes=_longitudes.resolve(longitudes),
         )

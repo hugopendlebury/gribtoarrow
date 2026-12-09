@@ -879,6 +879,13 @@ class ZarrField:
         )
         return colnames.apply(table, colnames.resolve(names), _longitudes.resolve(longitudes))
 
+    def _h3_grid(self) -> tuple[pa.Array, pa.Array, tuple[int, int] | None]:
+        """The points of the whole grid and its 2-D layout (None unless it is 2-D), for
+        `gribtoarrow.h3.suggest_h3_resolution`."""
+        grid = self._var.grid
+        shape = (grid.shape[0], grid.shape[1]) if len(grid.shape) == 2 else None
+        return grid.lat, grid.lon, shape
+
     def to_numpy_grid(self) -> _grid.Grid:
         """
         The values on their 2-D grid as numpy arrays (needs numpy: ``pip install gribtoarrow[grid]``).
