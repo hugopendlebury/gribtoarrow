@@ -25,6 +25,29 @@ using std::string;
 
 namespace {
 
+    // ecCodes' nearest search on a rotated lat / lon grid rotates the location into the grid's frame and runs the
+    // iterator there: it sets iteratorDisableUnrotate = 1 on the handle it is given and does not set it back
+    // (geo/nearest/Regular.cc, ECC-600, still so in 2.41). Every later iterator on that handle then returns the
+    // points in the rotated frame: getData's coordinates and the candidates of the neighbour search were those of
+    // the rotated grid when they were built on a handle a nearest search had run on. So the flag is cleared before
+    // every iterator of ours and after every nearest search.
+    // The key is transient (never stored in the message, 0 when it is read: grib2 template.3.latlon.def) and exists
+    // for callers who choose rotated-frame points (ECC-808). Nothing in gribtoarrow sets it and every coordinate it
+    // returns is geographic, so the only 1 seen here is the one a search left behind. An option for rotated-frame
+    // coordinates would have to be honoured here (and the value saved and restored) rather than forced to 0.
+    void clearDisableUnrotate(codes_handle* h) {
+        long disabled = 0;
+        if (h != nullptr && codes_get_long(h, "iteratorDisableUnrotate", &disabled) == 0 && disabled != 0) {
+            codes_set_long(h, "iteratorDisableUnrotate", 0);
+        }
+    }
+
+    // Clears the flag when the scope of a nearest search ends, however it ends
+    struct ClearDisableUnrotateOnExit {
+        codes_handle* handle;
+        ~ClearDisableUnrotateOnExit() { clearDisableUnrotate(handle); }
+    };
+
     // Days since 1970-01-01 for a proleptic Gregorian civil date (Howard Hinnant's algorithm).
     // Avoids mktime / timegm so the result never depends on the local time zone.
     int64_t daysFromCivil(int64_t y, int64_t m, int64_t d) {
@@ -267,6 +290,7 @@ namespace {
             lats = allocateShared<double>(numberOfPoints, "latitudes");
             lons = allocateShared<double>(numberOfPoints, "longitudes");
             values = allocateShared<double>(numberOfPoints, "values");
+            clearDisableUnrotate(h.get());
             auto err = codes_grib_get_data(h.get(), lats->data(), lons->data(), values->data());
             if (err != 0) {
                 fail(err);
@@ -544,6 +568,8 @@ namespace {
         // search a cheaply decodable copy where possible (see makeNearestSearchHandle)
         auto searchCopy = makeNearestSearchHandle();
         codes_handle* search = searchCopy ? searchCopy.get() : h.get();
+        ClearDisableUnrotateOnExit clearAfterSearch{search};
+        clearDisableUnrotate(h.get());
         std::unique_ptr<codes_iterator, int (*)(codes_iterator*)> it(codes_grib_iterator_new(h.get(), 0, &err),
                                                                      codes_grib_iterator_delete);
         std::unique_ptr<codes_nearest, int (*)(codes_nearest*)> nearest(codes_grib_nearest_new(search, &err),
@@ -670,6 +696,7 @@ namespace {
             return false;
         }
         int err = 0;
+        clearDisableUnrotate(h.get());
         std::unique_ptr<codes_iterator, int (*)(codes_iterator*)> it(codes_grib_iterator_new(h.get(), 0, &err),
                                                                      codes_grib_iterator_delete);
         if (!it || err != 0) {
@@ -820,6 +847,7 @@ namespace {
             auto lats = allocateShared<double>(numberOfPoints, "latitudes");
             auto lons = allocateShared<double>(numberOfPoints, "longitudes");
             auto values = allocateVector<double>(numberOfPoints, "values");
+            clearDisableUnrotate(h.get());
             auto err = codes_grib_get_data(h.get(), lats->data(), lons->data(), values.data());
             if (err != 0) {
                 std::ostringstream oss;
@@ -1087,6 +1115,7 @@ namespace {
             // eccodes decodes the whole field for every point it searches for when the message is not simple
             // packed (about 5 ms per point for GFS), so search a cheaply decodable copy where possible
             auto searchHandle = makeNearestSearchHandle();
+            ClearDisableUnrotateOnExit clearAfterSearch{searchHandle ? searchHandle.get() : h.get()};
             // is_lsm = 0 -> plain nearest neighbour (1 would treat this message as a land sea mask)
             auto err = codes_grib_nearest_find_multiple(searchHandle ? searchHandle.get() : h.get(), 0, inlats.data(), inlons.data(),
                                     numberOfPoints, outlats->data(), outlons->data(), outvalues.data(),
@@ -1156,6 +1185,7 @@ namespace {
             searchCopy = makeNearestSearchHandle();
         }
         codes_handle* search = searchCopy ? searchCopy.get() : h.get();
+        ClearDisableUnrotateOnExit clearAfterSearch{search};
 
         auto findNearest = [&]() {
             if (done) {
