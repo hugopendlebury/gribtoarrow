@@ -54,7 +54,21 @@ class Field(Protocol):
         ...
 
     @property
-    def step(self) -> int | None: ...
+    def step(self) -> int | None:
+        """The end of the field's time window (the lead time of instantaneous fields)."""
+        ...
+
+    @property
+    def start_step(self) -> int | None:
+        """The start of the time window of a statistical field (in the units of `step`): 0 for an accumulation
+        ``0-6``, 6 for ``6-12``; equal to `step` for instantaneous fields."""
+        ...
+
+    @property
+    def step_type(self) -> str | None:
+        """The statistic over the window: ``instant``, ``accum``, ``avg``, ``max``, ``min`` ... (ecCodes
+        ``stepType``); None if unknown."""
+        ...
 
     @property
     def member(self) -> int | None: ...
@@ -141,8 +155,8 @@ class FieldReader(Protocol[_F_co]):
     def with_conversions(self: _R, conversions: TableLike) -> _R: ...
 
     def where(self: _R, **selection: Any) -> _R:
-        """Keep the fields matching ``variable=``, ``level=``, ``level_type=``, ``step=``, ``member=``,
-        ``valid_time=`` (scalar or ``slice(start, stop)``), ``reference_time=`` or any key of the format;
+        """Keep the fields matching ``variable=``, ``level=``, ``level_type=``, ``step=``, ``start_step=``,
+        ``step_type=``, ``member=``, ``valid_time=`` (scalar or ``slice(start, stop)``), ``reference_time=`` or any key of the format;
         a list / set of values matches any of them."""
         ...
 

@@ -195,6 +195,7 @@ _ID_FIELDS: dict[str, pa.DataType] = {
     "shortName": pa.dictionary(pa.int8(), pa.string()),
     "parameterId": pa.int32(),
     "step": pa.int64(),
+    "startStep": pa.int64(),
     "level": pa.int64(),
     "typeOfLevel": pa.dictionary(pa.int8(), pa.string()),
     "datetime": pa.timestamp("us"),
@@ -217,6 +218,7 @@ def _message_table(message: GribMessage, with_locations: bool) -> pa.Table:
         "shortName": _repeat_string(core.getShortName(), n),
         "parameterId": _repeat(core.getParameterId(), pa.int32(), n),
         "step": _repeat(core.getStep(), pa.int64(), n),
+        "startStep": _repeat(core.getStartStep(), pa.int64(), n),
         "level": _repeat(level if isinstance(level, int) else None, pa.int64(), n),
         "typeOfLevel": _repeat_string(message.get_string_parameter_or_default("typeOfLevel", ""), n),
         "datetime": _repeat(core.getObsDateMicros(), pa.timestamp("us"), n),
@@ -389,7 +391,9 @@ def _predicate(reader: _BaseReader[Any], name: str, wanted: Any) -> Callable[[An
 
 
 #: The names of `where` which are properties of a field (the others are keys of the format)
-_SELECTORS = frozenset({"variable", "level", "level_type", "step", "member", "valid_time", "reference_time"})
+_SELECTORS = frozenset(
+    {"variable", "level", "level_type", "step", "start_step", "step_type", "member", "valid_time", "reference_time"}
+)
 
 
 class GribMessage:
@@ -794,6 +798,16 @@ class GribMessage:
         """
         return self._core.getStepUnits()
 
+    def get_step_range(self) -> str:
+        """The step range, e.g. ``0-6`` for an accumulation over the first 6 steps, or ``3`` for an instantaneous
+        field.
+
+        Returns
+        -------
+        str
+        """
+        return self._core.getStepRange()
+
     def get_short_name(self) -> str:
         """The short name, e.g. tcc (total cloud cover) or tp (total precipitation).
 
@@ -1030,6 +1044,18 @@ class GribMessage:
         return self._core.getStep()
 
     @property
+    def start_step(self) -> int | None:
+        """The start of the time window (``startStep``), in the unit of `get_step_units`: 0 for an accumulation
+        ``0-6``, 6 for ``6-12``; equal to `step` for instantaneous fields."""
+        return self._core.getStartStep()
+
+    @property
+    def step_type(self) -> str | None:
+        """The statistic over the time window (ecCodes ``stepType``): ``instant``, ``accum``, ``avg``, ``max``,
+        ``min`` ..."""
+        return self._core.getStepType()
+
+    @property
     def member(self) -> int | None:
         """The ``perturbationNumber`` (ensemble member), None for messages which are not part of an ensemble."""
         for key in ("perturbationNumber", "number"):
@@ -1088,6 +1114,7 @@ class GribMessage:
     getModelNumber = get_model_number
     getStep = get_step
     getStepUnits = get_step_units
+    getStepRange = get_step_range
     getShortName = get_short_name
     getDate = get_date
     getDataType = get_data_type
@@ -1576,8 +1603,8 @@ class _BaseReader(Generic[_F]):
         Parameters
         ----------
         **selection
-            ``variable`` (GRIB shortName), ``level``, ``level_type``, ``step``, ``member``, ``valid_time`` and
-            ``reference_time``, the properties of a field, or the name of any key of the format (e.g. an eccodes key
+            ``variable`` (GRIB shortName), ``level``, ``level_type``, ``step``, ``start_step``, ``step_type``,
+            ``member``, ``valid_time`` and ``reference_time``, the properties of a field, or the name of any key of the format (e.g. an eccodes key
             such as ``gridType`` or ``paramId``). A value is
 
             * a scalar: the field must equal it (``None`` matches a field which has no such value);

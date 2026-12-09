@@ -869,7 +869,7 @@ the selected messages: `gribtoarrow.open("https://.../gfs.t00z.pgrb2.0p25.f000",
 
 `gribtoarrow.open()` also opens Zarr stores: a directory or a name ending in `.zarr`, or an `http(s)://`, `gs://` or `s3://` URL with a
 `.zarr` path segment. It returns a `ZarrReader`, with the same `Field` interface (`variable`, `level`, `valid_time`, `reference_time`,
-`step`, `member`, `units`, `grid_id`, `get_data()`), so code that works on GRIB fields works on Zarr ones. Pass `format="grib"` or
+`step`, `start_step`, `step_type`, `member`, `units`, `grid_id`, `get_data()`), so code that works on GRIB fields works on Zarr ones. Pass `format="grib"` or
 `format="zarr"` to skip the detection. See "Reading Zarr" below.
 
 ```python
@@ -965,7 +965,7 @@ Both narrow the reader before any value is decoded, and they can be combined. Th
 
 | | `sel(**dimensions)` | `where(**properties)` |
 |---|---|---|
-| Names | dimensions of the store, as written there (`time`, `level`, `step`, ...) | properties of the field (`variable`, `level`, `level_type`, `valid_time`, `reference_time`, `step`, `member`, ...) |
+| Names | dimensions of the store, as written there (`time`, `level`, `step`, ...) | properties of the field (`variable`, `level`, `level_type`, `valid_time`, `reference_time`, `step`, `start_step`, `step_type`, `member`, ...) |
 | `slice(a, b)` | both ends included, like xarray's `.sel` | `a <= value < b`, either end may be `None`, like `GribReader.where` |
 | A list | those values | any of those values |
 | Compared with | the decoded coordinate: datetimes (or ISO strings), `timedelta` for lead times, numbers | the same properties `GribReader.where` uses |
@@ -1096,7 +1096,7 @@ reader = GribReader("hrrr.t00z.wrfsfcf00.grib2").with_locations("stations.csv")
 for table in reader.map(lambda m: m.get_data_with_locations(), max_workers=8):
     ...
 
-# or everything in one table, with message_id, shortName, parameterId, step, level, typeOfLevel and datetime columns
+# or everything in one table, with message_id, shortName, parameterId, step, startStep, level, typeOfLevel and datetime columns
 table = GribReader("gfs.grib2").to_table(max_workers=8)
 ```
 
@@ -1473,6 +1473,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 - **`where` pushdown:** conditions on `variable`, `valid_time`, `reference_time`, `step`, `level`, `level_type` and `member` are
   applied before decoding: to the coordinates of a Zarr store, and to the message metadata for GRIB (`GribReader.where`, new). `sel`
   selects Zarr dimensions by coordinate value.
+- **Time windows:** fields have `start_step` and `step_type` (`instant`, `accum`, `avg`, `max`, `min`: ecCodes `startStep` / `stepType`, or CF `cell_methods` / cfgrib's `GRIB_stepType` on Zarr), and `GribMessage.get_step_range()` gives the `stepRange` (`0-6`). `to_table` / `to_parquet` have a new `startStep` column after `step`, so a `0-6` and a `5-6` accumulation with the same end step can be told apart, and `where(step_type="accum")` / `where(start_step=...)` select on them before decoding. `step` is the end of the window.
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".

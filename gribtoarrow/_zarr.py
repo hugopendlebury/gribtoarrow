@@ -741,6 +741,16 @@ def _aliases(path: str, root: str) -> frozenset[str]:
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+#: CF ``cell_methods`` over time and the ecCodes ``stepType`` they correspond to
+_CELL_METHOD_STEP_TYPES = {"sum": "accum", "mean": "avg", "maximum": "max", "minimum": "min", "point": "instant"}
+
+
+def _step_type_of_cell_methods(methods: str) -> str | None:
+    """The ``stepType`` of CF ``cell_methods`` such as ``"time: sum"`` or ``"area: mean time: maximum"``."""
+    match = re.search(r"\btime\s*:\s*(\w+)", methods)
+    return _CELL_METHOD_STEP_TYPES.get(match.group(1)) if match else None
+
+
 class ZarrField:
     """
     One 2-D slice of a variable of a `ZarrReader`: the whole grid at fixed values of the other dimensions.
@@ -834,6 +844,32 @@ class ZarrField:
             lead = valid - reference
         hours = lead / datetime.timedelta(hours=1)
         return int(round(hours))
+
+    @property
+    def step_type(self) -> str | None:
+        """The statistic over the time window: the ``GRIB_stepType`` attribute (as written by cfgrib), else read
+        from CF ``cell_methods`` (``time: sum`` is ``accum``, ``mean`` ``avg``, ``maximum`` / ``minimum`` ``max``
+        / ``min``, ``point`` ``instant``); None if the array says neither."""
+        attrs = self._var.array.attrs
+        value = attrs.get("GRIB_stepType")
+        if isinstance(value, str) and value:
+            return value
+        methods = attrs.get("cell_methods")
+        if isinstance(methods, str):
+            return _step_type_of_cell_methods(methods)
+        return None
+
+    @property
+    def start_step(self) -> int | None:
+        """The start of the time window in hours: the ``GRIB_startStep`` attribute if the array has one, `step`
+        for instantaneous fields (or when the statistic is unknown), None for a statistical field whose window
+        start is not stored."""
+        value = self._var.array.attrs.get("GRIB_startStep")
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+        if self.step_type in (None, "instant"):
+            return self.step
+        return None
 
     @property
     def member(self) -> int | None:
@@ -1800,6 +1836,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             "shortName": _repeat_string(field.variable, n),
             "parameterId": _repeat(None, pa.int32(), n),
             "step": _repeat(step, pa.int64(), n),
+            "startStep": _repeat(field.start_step, pa.int64(), n),
             "level": _repeat(None if level is None else (int(level) if self._level_is_int else level), self._level_type(), n),
             "typeOfLevel": _repeat_string(field.level_type or "", n),
             "datetime": _repeat(valid, pa.timestamp("us"), n),

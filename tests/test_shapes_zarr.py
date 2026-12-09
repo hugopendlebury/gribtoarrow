@@ -261,7 +261,7 @@ def test_to_table_columns_and_worker_counts_and_parquet(tmp_path):
     one = reader.to_table(max_workers=1)
     four = open_store("era5_like_v2").with_shapes(spec).to_table(max_workers=4)
     assert one.equals(four) and one.num_rows > 0
-    assert one.schema.names[:5] == ["message_id", "shortName", "step", "level", "typeOfLevel"]
+    assert one.schema.names[:6] == ["message_id", "shortName", "step", "startStep", "level", "typeOfLevel"]
     assert {"shape_id", "shape", "latitude", "longitude", "value"} <= set(one.schema.names)
     assert reader.to_table(with_locations=False).num_rows == 8 * 72 * 37
     reader.to_parquet(tmp_path / "out", single_file=True)
