@@ -73,10 +73,47 @@ def test_a_file_already_in_range_is_unchanged():
     assert message.get_data()["Longitudes"].equals(message.get_data(longitudes="file")["Longitudes"])
 
 
+def _address(column):
+    return column.chunk(0).buffers()[1].address
+
+
 def test_the_normalised_grid_is_computed_once_per_grid():
     reader = GribReader(GLOBAL)
     first, second = (m.get_data()["Longitudes"] for m, _ in zip(reader, range(2)))
-    assert first.chunk(0).buffers()[1].address == second.chunk(0).buffers()[1].address
+    assert _address(first) == _address(second)
+
+
+def test_a_grid_already_in_range_shares_the_stored_longitudes():
+    # nothing to change: the normalised longitudes are the stored array itself, no copy
+    message = _message(GribReader(str(Path(__file__).parent / "missing_values.grib")))  # 39,377 points, -13..45
+    assert _address(message.get_data()["Longitudes"]) == _address(message.get_data(longitudes="file")["Longitudes"])
+
+
+def test_the_normalised_grid_is_freed_with_its_reader():
+    # the normalised longitudes live with the reader's grid: once the reader and the tables are gone, the column's
+    # address no longer leads to them (it used to stay in a process wide cache of 8 grids)
+    reader = GribReader(GLOBAL)
+    raw = _message(reader).get_data(longitudes="file")["Longitudes"].chunk(0)
+    address, length = raw.buffers()[1].address, len(raw)
+    assert gribtoarrow._core._gridNormalisedLongitudes(address, length) is not None
+    del reader, raw
+    assert gribtoarrow._core._gridNormalisedLongitudes(address, length) is None
+
+
+def test_grids_evicted_by_the_byte_budget_are_rebuilt():
+    # three grids alternate in this file; with a budget of 1 byte only the newest geometry is kept, so the others
+    # are rebuilt from their messages over and over: the output is the same
+    path = str(Path(__file__).parent / "multi_version_multi_grids.grib")
+    expected = [(m.get_data(), m.get_data(longitudes="file")) for m in GribReader(path)]
+    budget = gribtoarrow._core._gridGeometryBudget()
+    gribtoarrow._core._setGridGeometryBudget(1)
+    try:
+        got = [(m.get_data(), m.get_data(longitudes="file")) for m in GribReader(path)]
+    finally:
+        gribtoarrow._core._setGridGeometryBudget(budget)
+    assert len(got) == len(expected) > 2
+    for (a, a_file), (b, b_file) in zip(expected, got):
+        assert a.equals(b) and a_file.equals(b_file)
 
 
 # ---- locations and shapes -------------------------------------------------------------------------------------------
@@ -186,9 +223,26 @@ def test_zarr_outputs_are_normalised():
     assert reader.extract_points(_locations(), longitudes="file")["value"].equals(points["value"])
 
 
-def _store(root: Path, lat, lat_attrs, lat_name="latitude"):
+def test_zarr_normalises_a_grid_once_and_frees_it_with_the_reader(tmp_path):
+    import gc
+    import weakref
+
+    lat = [float(v) for v in range(-80, 80)]  # 160 x 72 = 11,520 points: enough to be shared
+    root = _store(tmp_path / "s.zarr", lat, {"units": "degrees_north", "standard_name": "latitude"},
+                  lon=[float(v) for v in range(0, 360, 5)])  # fmt: skip
+    reader = ZarrReader(str(root))
+    first, second = (f.get_data()["Longitudes"] for f in [next(iter(reader)), next(iter(reader))])
+    assert _in_range(first) and _address(first) == _address(second)
+    assert first.to_pylist() == _normalised(next(iter(reader)).get_data(longitudes="file")["Longitudes"]).to_pylist()
+    shared = weakref.ref(reader._grids[next(iter(reader._grids))].shared_lon)
+    del reader, first, second
+    gc.collect()
+    assert shared() is None
+
+
+def _store(root: Path, lat, lat_attrs, lat_name="latitude", lon=(0.0, 90.0, 180.0, 270.0)):
     """A v2 store with a 1-D latitude (``lat_name``, ``lat_attrs``), longitude 0, 90, 180, 270 and a variable ``t``."""
-    lon = [0.0, 90.0, 180.0, 270.0]
+    lon = list(lon)
     root.mkdir(parents=True)
     (root / ".zgroup").write_text(json.dumps({"zarr_format": 2}))
 
@@ -202,7 +256,8 @@ def _store(root: Path, lat, lat_attrs, lat_name="latitude"):
 
     array(lat_name, lat, [lat_name], lat_attrs, [len(lat)])
     array("longitude", lon, ["longitude"], {"units": "degrees_east", "standard_name": "longitude"}, [len(lon)])
-    array("t", [float(i) for i in range(len(lat) * len(lon))], [lat_name, "longitude"], {"units": "K"}, [len(lat), 4])
+    array("t", [float(i) for i in range(len(lat) * len(lon))], [lat_name, "longitude"], {"units": "K"},
+          [len(lat), len(lon)])
     return root
 
 
