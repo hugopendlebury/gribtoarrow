@@ -687,3 +687,92 @@ def test_from_url_with_an_ecmwf_index(tmp_path):
         fields = list(reader.with_derived(deaccumulated("tp"), original="drop"))
         assert [(f.start_step, f.step) for f in fields] == [(5, 6)]
         assert_close(fields[0].get_data()["Values"].to_pylist(), accum(5, 6, 1e-3), tol=1e-6)
+
+
+# -- grids of derived fields: to_numpy_grid, to_xarray, to_geotiff, and points missing under a bitmap
+
+MASKED = TESTS / "windows_masked.grib2"
+
+
+def _by_point(table):
+    return {(round(a, 6), round(o, 6)): v for a, o, v in zip(*(table[c].to_pylist() for c in ("Latitudes", "Longitudes", "Values")))}
+
+
+def _grid_by_point(grid, np):
+    lat, lon = (np.meshgrid(grid.lon, grid.lat)[::-1] if grid.lat.ndim == 1 else (grid.lat, grid.lon))
+    return {(round(float(a), 6), round(float(o), 6)): float(v) for a, o, v in zip(lat.ravel(), lon.ravel(), grid.values.ravel())}
+
+
+def test_to_numpy_grid_of_derived_fields(gfs_dir):
+    np = pytest.importorskip("numpy")
+    reader = GribReader(gfs_dir / GFS[12].name).where(variable="tp").with_derived(deaccumulated("tp"), original="drop")
+    (field,) = list(reader)
+    grid = field.to_numpy_grid()
+    layout = GribReader(gfs_dir / GFS[12].name).where(variable="tp").__iter__().__next__().to_numpy_grid()
+    assert grid.values.shape == layout.values.shape and grid.grid_type == layout.grid_type
+    np.testing.assert_array_equal(grid.lat, layout.lat)
+    np.testing.assert_array_equal(grid.lon, layout.lon)
+    # the same values as get_data, laid out on the grid; the end field's own values are not used
+    data = field.get_data(longitudes="file")
+    assert _grid_by_point(grid, np) == pytest.approx(_by_point(data))
+    assert sorted(_by_point(data).values()) == pytest.approx(sorted(accum(9, 12)))
+
+
+def test_points_missing_under_a_bitmap_stay_missing():
+    # points 0 and 7 are missing at every step, point 3 only at step 4: a difference of two missing values isn't 0
+    np = pytest.importorskip("numpy")
+    fields = list(GribReader(MASKED).with_derived(deaccumulated("tp"), original="drop"))
+    assert [(f.start_step, f.step) for f in fields] == [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6)]
+    for f in fields:
+        missing = {0, 7} | ({3} if 4 in (f.start_step, f.step) else set())
+        values = f.get_data()["Values"].to_pylist()
+        expected = accum(f.start_step, f.step, 1e-3)
+        for p in range(POINTS):
+            if p in missing:
+                assert values[p] == 9999.0  # as GribMessage.get_data leaves them (the end field's missingValue)
+            else:
+                assert abs(values[p] - expected[p]) <= 1e-6
+        grid = f.to_numpy_grid()
+        assert int(np.isnan(grid.values).sum()) == len(missing)
+    # a window over the step that lacks point 3 is still known there: 3-6 is 0-6 minus 0-3
+    table = deaccumulate(GribReader(MASKED), "tp", interval=3)
+    by_window = windows(table)
+    assert by_window[(3, 6)][3] == pytest.approx(accum(3, 6, 1e-3)[3], abs=1e-6)
+    assert by_window[(3, 6)][0] == 9999.0 and by_window[(0, 3)][7] == 9999.0
+
+
+def test_points_missing_under_a_bitmap_at_locations_are_null():
+    data = next(iter(GribReader(MASKED))).get_data()
+    lat, lon = data["Latitudes"].to_pylist(), data["Longitudes"].to_pylist()
+    locations = pa.table({"lat": [lat[0], lat[1]], "lon": [lon[0], lon[1]]})
+    reader = GribReader(MASKED).with_locations(locations).with_derived(deaccumulated("tp"), original="drop")
+    for f in reader:
+        values = f.get_data_with_locations()["value"].to_pylist()
+        assert values[0] is None and values[1] == pytest.approx(accum(f.start_step, f.step, 1e-3)[1], abs=1e-6)
+
+
+def test_to_xarray_of_a_derived_field(gfs_dir):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("xarray")
+    (field,) = list(
+        GribReader(gfs_dir / GFS[12].name).where(variable="tp").with_derived(deaccumulated("tp"), original="drop")
+    )
+    da = field.to_xarray()
+    np.testing.assert_array_equal(da.values, field.to_numpy_grid().values)
+    assert da.attrs["GRIB_startStep"] == 9 and da.attrs["GRIB_stepType"] == "accum"
+    assert da.coords["step"].values == np.timedelta64(12, "h")
+
+
+def test_to_geotiff_of_a_derived_field(gfs_dir, tmp_path):
+    np = pytest.importorskip("numpy")
+    rasterio = pytest.importorskip("rasterio")
+    (field,) = list(
+        GribReader(gfs_dir / GFS[12].name).where(variable="tp").with_derived(deaccumulated("tp"), original="drop")
+    )
+    path = tmp_path / "tp_9_12.tif"
+    field.to_geotiff(path)
+    with rasterio.open(path) as dataset:
+        band = dataset.read(1)
+        tags = dataset.tags(1)  # band tags
+    np.testing.assert_allclose(band, field.to_numpy_grid().values.astype(np.float32))
+    assert tags["startStep"] == "9" and tags["stepType"] == "accum"

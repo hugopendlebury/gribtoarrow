@@ -579,6 +579,12 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
     the message.
   - They keep the `shortName` / `paramId` of the source, since the window says what they are. `short_name=`,
     `param_id=` and `units=` change them (e.g. `tprate`, 260048, for a rate).
+  - `to_numpy_grid()`, `to_xarray()` and `to_geotiff()` work as for a message, laid out on the end field's grid. The
+    window is in the attrs (`GRIB_startStep`, `GRIB_stepType`) and the GeoTIFF band tags, for messages too.
+- **Missing points.** A point missing in any field of a window (a bitmap, e.g. a land / sea mask) is missing in the
+  window, never the difference of two placeholders: `get_data()` gives the end field's `missingValue` there, as for
+  a message, `to_numpy_grid()` gives NaN and locations give null. A window whose fields all have the point stays
+  known: with the point missing at step 4 only, `3-6` is `0-6` minus `0-3`.
 - **Negative amounts.** Packing noise makes small negative differences. With the default `clip_negative="auto"`
   these are set to 0 for variables which can't be negative (`tp`, `cp`, `sf`, `ssrd` ...), but not for fluxes such
   as `slhf`.
@@ -588,7 +594,8 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
 - **Zarr.** The other fields of a window are the same array at other lead times. When the store does not record where
   a window starts, `window="since_start"`, `"per_step"` or `"buckets:N"` says how it accumulates.
 - **Tables.** `deaccumulate(table, "tp")` takes a `to_table()` result with the `startStep` column (several files
-  concatenated is fine).
+  concatenated is fine). Missing points must be null there: a table has no bitmap to tell a `missingValue`
+  placeholder from a value, so turn placeholders into nulls first, or pass the reader instead.
 - **Run totals labelled instantaneous.** For files that store run totals as instantaneous fields,
   `step_type="instant"` takes them as accumulated from the start of the run.
 
