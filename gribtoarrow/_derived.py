@@ -24,6 +24,7 @@ from __future__ import annotations
 import collections
 import datetime
 import glob
+import math
 import os
 import re
 import threading
@@ -883,58 +884,107 @@ class DerivedField:
 
     # -- data --
 
-    def _values(self, base: pa.Table, read: Callable[[Any], pa.Table], check: bool) -> pa.Table:
-        """``base`` (the table of the window's end field) with the window's values."""
+    def _values(
+        self,
+        base: pa.Table,
+        source: Any,
+        read: Callable[[Any], pa.Table],
+        check: bool,
+        *,
+        placeholders: bool = False,
+        fill: bool = True,
+    ) -> pa.Table:
+        """``base`` (the table of the window's end field ``source``) with the window's values.
+
+        ``placeholders``: the tables are whole grids from `GribMessage.get_data`, which leaves the points missing under
+        a bitmap at the message's missingValue. They are missing while combining (a difference of two placeholders is
+        not 0), then, with ``fill``, set back to the end field's missingValue like `get_data` (else left null)."""
         output = self._output
         tables = []
-        trigger_values = None
+        masked = False
         for field, _ in output.terms:
             if field is self._trigger:
-                trigger_values = trigger_values if trigger_values is not None else base
-                tables.append(trigger_values)
-                continue
-            table = read(self._state.source_field(field))
-            if check or field.source != 0:
-                _same_points(self, base, table)
+                table, message = base, source
+            else:
+                message = self._state.source_field(field)
+                table = read(message)
+                if check or field.source != 0:
+                    _same_points(self, base, table)
+            if placeholders:
+                table, had_bitmap = _without_placeholders(table, message)
+                masked = masked or had_bitmap
             tables.append(table)
         clip = output.statistic == "accum" and (
             self._derivation.clip_negative is True
             or (self._derivation.clip_negative == "auto" and self._trigger.variable.lower() in _windows._NON_NEGATIVE)
         )
         values = _windows._combined_values(output, tables, base.num_rows, rate=self._derivation.rate, clip=clip)
+        if placeholders and fill and masked and values.null_count:
+            missing = source.get_double_parameter_or_default("missingValue", 9999.0)
+            values = _pc.fill_null(values, pa.scalar(missing, pa.float64()))
         name = _windows._value_name(base)
         return base.set_column(base.column_names.index(name), name, values)
 
     def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
-        """The data of the whole grid, as `GribMessage.get_data`, with the values of the window."""
-        base = self._source().get_data(names=names, longitudes=longitudes)
-        return self._values(base, lambda m: m.get_data(names=names, longitudes=longitudes), False)
+        """The data of the whole grid, as `GribMessage.get_data`, with the values of the window. Points missing in any
+        input are missing: at the end field's missingValue, as `GribMessage.get_data` leaves them."""
+        source = self._source()
+        base = source.get_data(names=names, longitudes=longitudes)
+        read = lambda m: m.get_data(names=names, longitudes=longitudes)  # noqa: E731
+        return self._values(base, source, read, False, placeholders=True)
 
     def get_data_with_locations(
         self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
     ) -> pa.Table:
         """The rows at the locations set on the reader, as `GribMessage.get_data_with_locations`."""
-        base = self._source().get_data_with_locations(names=names, longitudes=longitudes)
-        return self._values(base, lambda m: m.get_data_with_locations(names=names, longitudes=longitudes), False)
+        source = self._source()
+        base = source.get_data_with_locations(names=names, longitudes=longitudes)
+        read = lambda m: m.get_data_with_locations(names=names, longitudes=longitudes)  # noqa: E731
+        return self._values(base, source, read, False)
 
     def get_data_in_shapes(
         self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
     ) -> pa.Table:
         """The rows inside the shapes set on the reader, as `GribMessage.get_data_in_shapes`."""
-        base = self._source().get_data_in_shapes(names=names, longitudes=longitudes)
-        return self._values(base, lambda m: m.get_data_in_shapes(names=names, longitudes=longitudes), False)
+        source = self._source()
+        base = source.get_data_in_shapes(names=names, longitudes=longitudes)
+        read = lambda m: m.get_data_in_shapes(names=names, longitudes=longitudes)  # noqa: E731
+        return self._values(base, source, read, False)
 
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
         return self.get_data().__arrow_c_stream__(requested_schema)
 
     def to_numpy_grid(self) -> Any:
-        raise NotImplementedError("to_numpy_grid is not available for derived fields yet: use get_data()")
+        """The window's values on their 2-D grid, as `GribMessage.to_numpy_grid` (needs numpy); points missing in any
+        input are NaN."""
+        from ._reader import _numpy_grid
+
+        source = self._source()
+        base = source.get_data(names="legacy", longitudes="file")
+        read = lambda m: m.get_data(names="legacy", longitudes="file")  # noqa: E731
+        table = self._values(base, source, read, False, placeholders=True, fill=False)
+        return _numpy_grid(source, table, placeholders=False)
+
+    def _field_meta(self) -> Any:
+        from ._reader import _field_meta
+
+        return _field_meta(self)
 
     def to_xarray(self) -> Any:
-        raise NotImplementedError("to_xarray is not available for derived fields yet: use get_data()")
+        """The field as a CF-style `xarray.DataArray`, as `GribMessage.to_xarray` (needs xarray). ``step`` is the end of
+        the window; the attrs ``GRIB_startStep`` and ``GRIB_stepType`` give the window."""
+        from . import _gridio
 
-    def to_geotiff(self, path: Any, **kwargs: Any) -> None:
-        raise NotImplementedError("to_geotiff is not available for derived fields yet: use get_data()")
+        return _gridio.to_xarray(self.to_numpy_grid(), self._field_meta())
+
+    def to_geotiff(
+        self, path: Any, *, cog: bool = False, compress: str = "deflate", nodata: float = math.nan
+    ) -> None:
+        """Writes the field as a float32 GeoTIFF, as `GribMessage.to_geotiff` (``regular_ll`` grids, needs rasterio);
+        the tags include ``startStep`` and ``stepType``."""
+        from . import _gridio
+
+        _gridio.to_geotiff(self.to_numpy_grid(), self._field_meta(), path, cog=cog, compress=compress, nodata=nodata)
 
     def _table(self, reader: Any, with_locations: bool) -> pa.Table:
         """The rows `to_table` writes for this field: those of the end field, with the window's values and identity."""
@@ -946,8 +996,21 @@ class DerivedField:
             read = lambda m: m.get_data_in_shapes(names="legacy", longitudes="file")  # noqa: E731
         else:
             read = lambda m: m.get_data_with_locations(names="legacy", longitudes="file")  # noqa: E731
-        table = self._values(base, read, False)
+        table = self._values(base, source, read, False, placeholders=not with_locations)
         return _identity(table, self)
+
+
+def _without_placeholders(table: pa.Table, message: Any) -> tuple[pa.Table, bool]:
+    """``table`` (a whole grid from `GribMessage.get_data`) with its points missing under a bitmap as nulls, and
+    whether the message has a bitmap. Zarr fields already give nulls."""
+    has_bitmap = getattr(message, "get_numeric_parameter_or_default", None)
+    if has_bitmap is None or has_bitmap("bitmapPresent", 0) != 1:
+        return table, False
+    missing = message.get_double_parameter_or_default("missingValue", 9999.0)
+    name = _windows._value_name(table)
+    values = table.column(name)
+    masked = _windows.pc.if_else(_windows.pc.equal(values, pa.scalar(missing, values.type)), pa.scalar(None, values.type), values)
+    return table.set_column(table.column_names.index(name), name, masked), True
 
 
 def _same_points(field: DerivedField, base: pa.Table, other: pa.Table) -> None:

@@ -223,7 +223,8 @@ Every longitude of a grid point that the library returns (`Longitudes`, `nearest
 `v1` `longitude`) is in **[-180, 180)** by default, by the same rule, whatever the file uses. GRIB2 can only store 0..360 (the
 field is unsigned), GRIB1 and most Zarr stores use -180..180, so the convention otherwise depended on the file. The lookups
 (nearest point, bounding box, shapes) still run on the coordinates as stored, since they give positions in the data array:
-only the output columns change, and their values are computed once per grid.
+only the output columns change, and their values are computed once per grid. They are kept with the grid's coordinates
+and freed with the reader. A grid already in range (GRIB1, ECMWF open data) isn't copied.
 
 | `longitudes=` | the longitude of the grid point |
 | --- | --- |
@@ -579,6 +580,12 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
     the message.
   - They keep the `shortName` / `paramId` of the source, since the window says what they are. `short_name=`,
     `param_id=` and `units=` change them (e.g. `tprate`, 260048, for a rate).
+  - `to_numpy_grid()`, `to_xarray()` and `to_geotiff()` work as for a message, laid out on the end field's grid. The
+    window is in the attrs (`GRIB_startStep`, `GRIB_stepType`) and the GeoTIFF band tags, for messages too.
+- **Missing points.** A point missing in any field of a window (a bitmap, e.g. a land / sea mask) is missing in the
+  window, never the difference of two placeholders: `get_data()` gives the end field's `missingValue` there, as for
+  a message, `to_numpy_grid()` gives NaN and locations give null. A window whose fields all have the point stays
+  known: with the point missing at step 4 only, `3-6` is `0-6` minus `0-3`.
 - **Negative amounts.** Packing noise makes small negative differences. With the default `clip_negative="auto"`
   these are set to 0 for variables which can't be negative (`tp`, `cp`, `sf`, `ssrd` ...), but not for fluxes such
   as `slhf`.
@@ -588,7 +595,8 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
 - **Zarr.** The other fields of a window are the same array at other lead times. When the store does not record where
   a window starts, `window="since_start"`, `"per_step"` or `"buckets:N"` says how it accumulates.
 - **Tables.** `deaccumulate(table, "tp")` takes a `to_table()` result with the `startStep` column (several files
-  concatenated is fine).
+  concatenated is fine). Missing points must be null there: a table has no bitmap to tell a `missingValue`
+  placeholder from a value, so turn placeholders into nulls first, or pass the reader instead.
 - **Parquet.** `deaccumulate("tp_dataset/", "tp")` (also `time_mean`, `time_extremes`) takes a file or directory
   written by `to_parquet`: any options, either layout (`normalized` gives `grid_id` / `point`: join `grid/` for the
   coordinates), and several `to_parquet` outputs under one directory (e.g. one per GFS step).

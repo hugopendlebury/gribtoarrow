@@ -652,6 +652,8 @@ class _Grid:
         #: the 1-D axes of a regular (lat, lon) / (lon, lat) grid, which locations search by index arithmetic
         self.axes: _zarr_locations.GridAxes | None = None
         self.grid_id = hashlib.md5(identity).hexdigest()  # noqa: S324 (an identifier, not security)
+        #: the longitudes normalised once for every field on this grid, freed with it (see `_longitudes.share`)
+        self.shared_lon = _longitudes.share(lon)
 
 
 class _Located:
