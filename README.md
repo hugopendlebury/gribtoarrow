@@ -1206,6 +1206,25 @@ The locations runs scale less because the first message of each grid has to buil
 for GFS) before the others can reuse it. That part is sequential, the rest scales. `get_data` also got faster even without threads
 (HRRR 11.4 s to 1.6 s): the coordinates of a grid are computed once and shared by every message with that grid.
 
+#### Memory and the number of workers
+
+Parallel decoding uses more memory by design. It doesn't leak, but every message in flight holds its whole decoded field and the
+table made from it. Up to `prefetch` messages (2 x `max_workers` by default) are in flight. `max_workers` defaults to the number
+of CPUs, up to 32. So the peak grows roughly in line with the number of workers and with the size of the grid. On the
+ECMWF IFS 0.1 degree open data, with 6.5 million points a field, writing 16 fields with `to_parquet` peaked at:
+
+| `max_workers` | 1 | 2 | 4 | 10 |
+|---|---|---|---|---|
+| Peak memory | 0.8 GB | 1.3 GB | 2.3 GB | 5.0 GB |
+| Wall time | 10.3 s | 5.5 s | 3.2 s | 2.4 s |
+
+That's about 0.24 GB more per message in flight on this grid. A field with fewer points costs proportionally less, e.g. about
+6 times less on a 0.25 degree global grid (an estimate from the number of points, not measured).
+
+On a machine with little memory, such as a Raspberry Pi, a small VM or container, or an embedded board, pass a small
+`max_workers` (1 or 2) or a small `prefetch`. Plain iteration (`for m in reader`) holds one message at a time. Fewer workers make
+it slower, but the results are the same.
+
 #### Compared with eccodes-python and xarray in parallel
 
 <picture>
