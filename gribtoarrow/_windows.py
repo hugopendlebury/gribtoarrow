@@ -143,16 +143,21 @@ def _native_windows(fields: list[_Field], statistic: str) -> list[tuple[int, int
     """The finest windows the fields give, as (start, end, terms) sorted by start.
 
     The series is cut at every window start and end, and each piece is derived the cheapest way: a field with
-    exactly that window, else the difference of two fields of one chain (same start), preferring the latest start
-    (smaller values, less cancellation). A piece which can't be derived is joined with the next ones until the
-    window can be (a coarser window, e.g. a whole bucket), or skipped (a gap). So GFS buckets, ECMWF run totals and
-    files holding both (HRRR, GFS 0.25 hourly: ``6-12`` and ``0-12``) all come out as consecutive windows."""
+    exactly that window, else the difference of two fields of one chain (same start, ``(0-6) - (0-5)``), preferring
+    the latest start (smaller values, less cancellation), else the difference of two fields with the same end
+    (``(0-6) - (5-6)`` is ``0-5``), preferring the earliest end. A piece which can't be derived is joined with the
+    next ones until the window can be (a coarser window, e.g. a whole bucket), or skipped (a gap). So GFS buckets,
+    ECMWF run totals and files holding both (HRRR, GFS 0.25 hourly: ``6-12`` and ``0-12``) all come out as
+    consecutive windows."""
     scale = (lambda f: float(f.end - f.start)) if statistic == "avg" else (lambda f: 1.0)
     exact = {(f.start, f.end): f for f in fields}
     chains: dict[int, dict[int, _Field]] = collections.defaultdict(dict)
+    closing: dict[int, dict[int, _Field]] = collections.defaultdict(dict)  # end -> start -> field
     for field in fields:
         chains[field.start][field.end] = field
+        closing[field.end][field.start] = field
     latest_first = sorted(chains, reverse=True)
+    earliest_end_first = sorted(closing)
 
     def derive(a: int, b: int) -> tuple[Any, ...] | None:
         field = exact.get((a, b))
@@ -163,6 +168,11 @@ def _native_windows(fields: list[_Field], statistic: str) -> list[tuple[int, int
             if start < a and a in ends and b in ends:
                 later, earlier = ends[b], ends[a]
                 return ((later, scale(later)), (earlier, -scale(earlier)))
+        for end in earliest_end_first:
+            starts = closing[end]
+            if end > b and a in starts and b in starts:
+                longer, shorter = starts[a], starts[b]
+                return ((longer, scale(longer)), (shorter, -scale(shorter)))
         return None
 
     bounds = sorted({f.start for f in fields} | {f.end for f in fields})
@@ -231,10 +241,18 @@ def _plan_series(fields: list[_Field], interval: int | None, cumulative: bool) -
             windows.append((a, b, tuple((f, 1.0) for f in inside) if inside and reach == b else None))
     else:
         natives = _native_windows(fields, statistic)
+        scale = float if statistic == "avg" else (lambda _: 1.0)
+
+        def whole(a: int, b: int) -> Terms | None:
+            """A field with exactly the window ``a-b``: better than a sum of pieces (no packing error adds up)."""
+            field = seen.get((a, b))
+            return None if field is None else ((field, scale(b - a)),)
+
         if interval is not None and not cumulative:
             for t in range(first, last - interval + 1, interval):
                 inside = _covering(natives, t, t + interval)
-                windows.append((t, t + interval, None if inside is None else _merge(*(n[2] for n in inside))))
+                pieces = None if inside is None else _merge(*(n[2] for n in inside))
+                windows.append((t, t + interval, whole(t, t + interval) or pieces))
         else:
             running: Terms | None = ()
             expected = natives[0][0]
@@ -244,7 +262,7 @@ def _plan_series(fields: list[_Field], interval: int | None, cumulative: bool) -
                         windows.append((expected, a, None))
                     running = None  # a total from the start can't be known after a gap
                 if cumulative:
-                    running = None if running is None else _merge(running, terms)
+                    running = whole(first, b) or (None if running is None else _merge(running, terms))
                     windows.append((first, b, running))
                 else:
                     windows.append((a, b, terms))

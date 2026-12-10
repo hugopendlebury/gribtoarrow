@@ -565,7 +565,10 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
   reader.with_derived(gta.deaccumulated("tp", interval=3), search=url.replace("f012", "f{step:03d}"))
   ```
 - **Overlapping windows.** Files holding both run totals and buckets (HRRR, GFS 0.25°'s `0-12` next to `6-12`) are
-  cut into the finest windows the fields give, each from the cheapest difference.
+  cut into the finest windows the fields give, each from the cheapest difference. Two fields with the same end count
+  too: an HRRR file read alone gives its last hour (`5-6`), and `0-5` is `0-6` minus `5-6`. A window the source has
+  whole (a run total for `cumulative=True`, a bucket for `interval=`) is used as it is rather than added up from
+  shorter ones, whose packing errors would add up.
 - **Gaps.** A difference is never taken across a missing step. A window which can't be computed raises when iteration
   starts, listing the missing windows; `on_gap="null"` yields it with null values and `on_gap="skip"` leaves it out.
   `deaccumulate([files])` also checks that the windows of all the files tile.

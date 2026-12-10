@@ -113,6 +113,7 @@ def test_zarr_start_step_attribute(tmp_path):
 import datetime  # noqa: E402
 
 import pyarrow as pa  # noqa: E402
+import pyarrow.compute as pc  # noqa: E402
 
 import gribtoarrow  # noqa: E402
 from gribtoarrow import (  # noqa: E402
@@ -518,6 +519,47 @@ def test_run_totals_next_to_buckets(gfs_dir):
     assert sorted(found) == [(0, 3), (3, 9), (9, 12)]
     for (a, b), values in found.items():
         assert_close(values, accum(a, b))
+
+
+def _window_field(template, start, end, message_id, values):
+    """``template`` (one tp field as a table) with the window ``start-end`` and the given values. The valid time
+    moves with the end, so the reference time (``datetime - step``) stays the template's."""
+    n = template.num_rows
+    shift = pa.scalar(datetime.timedelta(hours=end - template["step"][0].as_py()), pa.duration("us"))
+    valid = pc.add(template["datetime"], shift)
+    template = template.set_column(template.column_names.index("datetime"), "datetime", valid)
+    for name, value in (("startStep", start), ("step", end), ("message_id", message_id)):
+        template = template.set_column(template.column_names.index(name), name, pa.array([value] * n, pa.int64()))
+    return template.set_column(template.column_names.index("Values"), "Values", pa.array(values, pa.float64()))
+
+
+def test_a_total_and_its_last_hour_alone(gfs_dir):
+    # one HRRR file read alone: 0-12 and 11-12. 0-11 is (0-12) - (11-12), fields with the same end: the last hour
+    # must not be swallowed by a 0-12 window
+    template = GribReader(gfs_dir / GFS[12].name).where(variable="tp").to_table()
+    table = pa.concat_tables([
+        _window_field(template, 0, 12, 1, accum(0, 12)), _window_field(template, 11, 12, 2, accum(11, 12)),
+    ])  # fmt: skip
+    found = windows(deaccumulate(table, "tp"))
+    assert sorted(found) == [(0, 11), (11, 12)]
+    for (a, b), values in found.items():
+        assert_close(values, accum(a, b))
+
+
+def test_whole_windows_are_used_when_the_source_has_them(gfs_dir):
+    # HRRR: hourly fields and run totals. A total from the source is used as it is, not rebuilt from the hourly
+    # fields, whose packing errors would add up: here the 0-12 total differs from the sum of the pieces on purpose
+    template = GribReader(gfs_dir / GFS[12].name).where(variable="tp").to_table()
+    off = [v + 0.25 for v in accum(0, 12)]
+    table = pa.concat_tables([
+        _window_field(template, 0, 10, 1, accum(0, 10)), _window_field(template, 10, 11, 2, accum(10, 11)),
+        _window_field(template, 11, 12, 3, accum(11, 12)), _window_field(template, 0, 12, 4, off),
+    ])  # fmt: skip
+    totals = windows(deaccumulate(table, "tp", cumulative=True))
+    assert sorted(totals) == [(0, 10), (0, 11), (0, 12)]
+    assert_close(totals[(0, 12)], off)
+    assert_close(totals[(0, 11)], accum(0, 11))
+    assert_close(windows(deaccumulate(table, "tp", interval=12))[(0, 12)], off)
 
 
 # -- from_url: the rest of the index, and the indexes of other URLs
