@@ -41,7 +41,14 @@ from ._parquet import ParquetResult
 from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
 from ._wind import rotate_wind, wind, wind_fields, wind_from_components
-from ._windows import deaccumulate, time_extremes, time_mean
+from ._windows import (
+    deaccumulate,
+    deaccumulate_fields,
+    time_extremes,
+    time_extremes_fields,
+    time_mean,
+    time_mean_fields,
+)
 from ._zarr import ZarrField, ZarrReader
 from .grid import Grid
 from .index import read_index
@@ -89,7 +96,10 @@ __all__ = [
     "averaged",
     "combined_extremes",
     "deaccumulate",
+    "deaccumulate_fields",
     "deaccumulated",
     "time_extremes",
+    "time_extremes_fields",
     "time_mean",
+    "time_mean_fields",
 ]

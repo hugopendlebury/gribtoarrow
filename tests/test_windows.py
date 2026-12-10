@@ -121,9 +121,12 @@ from gribtoarrow import (  # noqa: E402
     averaged,
     combined_extremes,
     deaccumulate,
+    deaccumulate_fields,
     deaccumulated,
     time_extremes,
+    time_extremes_fields,
     time_mean,
+    time_mean_fields,
 )
 
 ECMWF = TESTS / "windows_ecmwf_tp.grib2"
@@ -687,3 +690,186 @@ def test_from_url_with_an_ecmwf_index(tmp_path):
         fields = list(reader.with_derived(deaccumulated("tp"), original="drop"))
         assert [(f.start_step, f.step) for f in fields] == [(5, 6)]
         assert_close(fields[0].get_data()["Values"].to_pylist(), accum(5, 6, 1e-3), tol=1e-6)
+
+
+# -- Parquet datasets written by to_parquet: read one field at a time
+
+def _rows(table):
+    keys = ("startStep", "step", "Latitudes", "Longitudes")
+    columns = [c for c in (*keys, "Values") if c in table.column_names]
+    return table.select(columns).sort_by([(c, "ascending") for c in keys if c in columns]).to_pylist()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"max_workers": 3},
+        {"partition_by": ["shortName", "step"]},
+        {"row_group_size": 7, "max_workers": 1},  # a field spread over row groups, and row groups holding two fields
+        {"single_file": True},
+    ],
+    ids=["long", "workers", "partitioned", "small_row_groups", "single_file"],
+)
+def test_parquet_dataset_gives_the_windows_of_its_grib(tmp_path, options):
+    path = tmp_path / ("tp.parquet" if options.get("single_file") else "tp")
+    GribReader(ECMWF).to_parquet(path, **options)
+    for kwargs in ({}, {"interval": 3}, {"cumulative": True, "interval": 2}, {"rate": True}):
+        expected = deaccumulate(GribReader(ECMWF), "tp", **kwargs)
+        got = deaccumulate(path, "tp", **kwargs)
+        assert _rows(got) == _rows(expected), kwargs
+        assert got.schema.field("Values").metadata == expected.schema.field("Values").metadata
+
+
+def test_parquet_gfs_buckets_and_means(gfs_dir, tmp_path):
+    for step in (3, 6, 9, 12):  # GFS: one file per step, each written under one dataset directory
+        GribReader(gfs_dir / GFS[step].name).to_parquet(tmp_path / "gfs" / f"f{step:03d}")
+    assert _rows(deaccumulate(tmp_path / "gfs", "tp")) == _rows(deaccumulate(gfs_files(gfs_dir, 3, 6, 9, 12), "tp"))
+    means = time_mean(tmp_path / "gfs", ["tcc"])
+    assert _rows(means) == _rows(time_mean(gfs_files(gfs_dir, 3, 6, 9, 12), ["tcc"]))
+
+
+def test_parquet_normalized_layout(tmp_path):
+    GribReader(ECMWF).to_parquet(tmp_path / "n", layout="normalized")
+    got = deaccumulate(tmp_path / "n", "tp")
+    assert "grid_id" in got.column_names and "point" in got.column_names and "Latitudes" not in got.column_names
+    grid = pq.read_table(tmp_path / "n" / "grid")
+    joined = got.join(grid, ["grid_id", "point"])
+    assert _rows(joined) == _rows(deaccumulate(GribReader(ECMWF), "tp"))
+
+
+def test_parquet_reads_each_field_once(tmp_path, monkeypatch):
+    from gribtoarrow import _parquet_windows
+
+    GribReader(ECMWF).to_parquet(tmp_path / "tp", max_workers=1)
+    reads = []
+    original = _parquet_windows._Reader.close
+
+    def close(self):
+        reads.append((self.reads, self.peak))
+        original(self)
+
+    monkeypatch.setattr(_parquet_windows._Reader, "close", close)
+    deaccumulate(tmp_path / "tp", "tp")
+    # 12 hourly windows from 12 fields: each read once, and at most two held (the window's end and the field before)
+    assert reads == [(12, 2)]
+
+
+def test_parquet_errors(tmp_path):
+    GribReader(ECMWF).to_parquet(tmp_path / "tp")
+    with pytest.raises(ValueError, match="variable="):
+        deaccumulate(tmp_path / "tp")
+    with pytest.raises(ValueError, match="no field of 'sf'"):
+        deaccumulate(tmp_path / "tp", "sf")
+    pq.write_table(GribReader(ECMWF).to_table().drop_columns(["startStep"]), tmp_path / "old.parquet")
+    with pytest.raises(ValueError, match="startStep"):
+        deaccumulate(tmp_path / "old.parquet", "tp")
+
+
+def _duckdb_windows(path):
+    """The recipe in docs/interoperability.md."""
+    duckdb = pytest.importorskip("duckdb")
+    return duckdb.sql(f"""
+        SELECT shortName, level, datetime,
+               coalesce(lag(step) OVER w, startStep) AS startStep,
+               step,
+               Latitudes, Longitudes,
+               greatest(Values - coalesce(lag(Values) OVER w, 0), 0) AS Values
+        FROM read_parquet('{path}/**/*.parquet')
+        WHERE shortName = 'tp'
+        WINDOW w AS (
+            PARTITION BY shortName, level, typeOfLevel, datetime - to_hours(step), startStep, Latitudes, Longitudes
+            ORDER BY step
+        )
+    """).to_arrow_table()
+
+
+def test_duckdb_recipe_matches_deaccumulate(gfs_dir, tmp_path):
+    GribReader(ECMWF).to_parquet(tmp_path / "ecmwf")
+    for step in (3, 6, 9, 12):
+        GribReader(gfs_dir / GFS[step].name).to_parquet(tmp_path / "gfs" / f"f{step:03d}")
+    for name, source in (("ecmwf", GribReader(ECMWF)), ("gfs", gfs_files(gfs_dir, 3, 6, 9, 12))):
+        sql = _rows(_duckdb_windows(tmp_path / name))
+        ours = _rows(deaccumulate(source, "tp"))
+        assert len(sql) == len(ours)
+        for a, b in zip(sql, ours):
+            assert a.keys() == b.keys() and all(
+                a[k] == b[k] if k != "Values" else abs(a[k] - b[k]) <= 1e-9 for k in a
+            ), (name, a, b)
+
+
+
+# -- the *_fields generators: the same windows, one table at a time
+
+def _sources(gfs_dir, tmp_path):
+    """The GFS tp windows' sources: a list of files, a reader, a table and a Parquet dataset of the same fields."""
+    for step in (3, 6, 9, 12):
+        GribReader(gfs_dir / GFS[step].name).to_parquet(tmp_path / "gfs" / f"f{step:03d}")
+    table = pa.concat_tables([GribReader(gfs_dir / GFS[s].name).to_table() for s in (3, 6, 9, 12)])
+    return {
+        "files": gfs_files(gfs_dir, 3, 6, 9, 12),
+        "reader": lambda: GribReader(gfs_dir / GFS[12].name),  # a reader is iterated once: a new one per call
+        "table": table,
+        "parquet": tmp_path / "gfs",
+    }
+
+
+@pytest.mark.parametrize("kind", ["files", "reader", "table", "parquet"])
+def test_fields_generators_give_the_windows_of_the_table_functions(gfs_dir, tmp_path, kind):
+    sources = _sources(gfs_dir, tmp_path)
+    for function, fields, kwargs in (
+        (deaccumulate, deaccumulate_fields, {"variable": "tp"}),
+        (deaccumulate, deaccumulate_fields, {"variable": "tp", "interval": 6, "rate": True}),
+        (time_mean, time_mean_fields, {"variable": ["tcc"]}),
+        (time_extremes, time_extremes_fields, {"variable": "tmax", "statistic": "max", "interval": 12}),
+    ):
+        source = sources[kind]() if kind == "reader" else sources[kind]
+        tables = list(fields(source, **kwargs))
+        assert all(isinstance(t, pa.Table) for t in tables) and len(tables) > 0
+        windows_seen = [(t["startStep"][0].as_py(), t["step"][0].as_py()) for t in tables]
+        assert len(set(windows_seen)) == len(windows_seen)  # one table per window
+        source = sources[kind]() if kind == "reader" else sources[kind]
+        assert _rows(pa.concat_tables(tables)) == _rows(function(source, **kwargs)), (fields.__name__, kwargs)
+
+
+def test_fields_generator_writes_parquet_one_window_at_a_time(tmp_path):
+    GribReader(ECMWF).to_parquet(tmp_path / "tp")
+    writer = None
+    for table in deaccumulate_fields(tmp_path / "tp", "tp"):
+        if writer is None:
+            writer = pq.ParquetWriter(tmp_path / "hourly.parquet", table.schema)
+        writer.write_table(table)
+    assert writer is not None
+    writer.close()
+    assert _rows(pq.read_table(tmp_path / "hourly.parquet")) == _rows(deaccumulate(GribReader(ECMWF), "tp"))
+
+
+def test_fields_generator_gaps(gfs_dir, tmp_path):
+    (gfs_dir / GFS[6].name).unlink()  # 3-6 can't be known
+    files = gfs_files(gfs_dir, 3, 9, 12)
+    # files: the gap between files is known at the end; the windows yielded before it are valid
+    seen = []
+    with pytest.raises(ValueError, match="3-6"):
+        for table in deaccumulate_fields(files, "tp"):
+            seen.append((table["startStep"][0].as_py(), table["step"][0].as_py()))
+    assert sorted(seen) == [(0, 3), (6, 9), (9, 12)]
+    tables = list(deaccumulate_fields(files, "tp", on_gap="null"))
+    last = tables[-1]
+    assert (last["startStep"][0].as_py(), last["step"][0].as_py()) == (3, 6) and last["Values"].null_count == POINTS
+    # Parquet: planned when called, so the gap raises before anything is read
+    for step in (3, 9, 12):
+        GribReader(gfs_dir / GFS[step].name).to_parquet(tmp_path / "gfs" / f"f{step:03d}")
+    with pytest.raises(ValueError, match="3-6"):
+        deaccumulate_fields(tmp_path / "gfs", "tp")
+
+
+def test_fields_generator_errors(tmp_path):
+    with pytest.raises(TypeError, match="to_parquet dataset"):
+        deaccumulate_fields(42, "tp")
+    with pytest.raises(ValueError, match="no accum window of 'sf'"):
+        list(deaccumulate_fields(GribReader(ECMWF), "sf"))
+    GribReader(ECMWF).to_parquet(tmp_path / "tp")
+    with pytest.raises(ValueError, match="statistic='max' or 'min'"):
+        time_extremes(tmp_path / "tp", "tp", interval=6)
+    with pytest.raises(ValueError, match="statistic='max' or 'min'"):
+        time_extremes_fields(tmp_path / "tp", "tp", interval=6)

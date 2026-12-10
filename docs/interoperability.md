@@ -177,6 +177,36 @@ duckdb.sql("""
 
 For large grids, use `with_locations(neighbours=k)` instead of a spatial join. It is much faster, because the k-d tree already does the work.
 
+**Hourly rain from run totals and buckets in SQL (DuckDB)**
+
+`tp` in GRIB is an accumulation over a window `startStep`–`step`: ECMWF from the start of the run (`0-1`, `0-2` ...),
+GFS in 6-hour buckets (`0-3`, `0-6`, `6-9`, `6-12`). Putting `startStep` in the partition makes one `lag()` handle
+both: a field minus the previous field of its own bucket, and the first field of a bucket is already an amount.
+`datetime - step` is the run.
+
+```python
+import duckdb, gribtoarrow
+
+for step in (3, 6, 9, 12):
+    gribtoarrow.open(f"gfs.t00z.pgrb2.0p25.f{step:03d}").where(variable="tp").to_parquet(f"tp/f{step:03d}")
+duckdb.sql("""
+  select shortName, level, datetime,
+         coalesce(lag(step) over w, startStep) as startStep, step,
+         Latitudes, Longitudes,
+         greatest(Values - coalesce(lag(Values) over w, 0), 0) as Values   -- clip packing noise below 0
+  from read_parquet('tp/**/*.parquet')
+  where shortName = 'tp'
+  window w as (partition by shortName, level, typeOfLevel, datetime - to_hours(step), startStep,
+                            Latitudes, Longitudes
+               order by step)
+""").show()
+```
+
+This equals `gribtoarrow.deaccumulate("tp/", "tp")` (a test checks it on ECMWF and GFS fixtures), which reads the same
+dataset one field at a time instead of sorting every point. The SQL doesn't cover HRRR, which has both `0-N` and
+`N-1..N` in a file (keep one family with `where startStep = 0`), a missing step (the difference silently spans
+the gap; `deaccumulate` raises), means (weight by window length) or `interval=` / `rate=`.
+
 **ERA5 climatology to a dashboard (Zarr, Parquet, Grafana or Superset)**
 
 ```python

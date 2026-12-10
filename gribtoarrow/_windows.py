@@ -31,7 +31,7 @@ import collections
 import dataclasses
 import datetime
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -76,6 +76,7 @@ _NON_NEGATIVE = frozenset(
 #: Coordinate columns checked to line up between the fields of a table source
 _COORDINATE_COLUMNS = (
     "Latitudes", "Longitudes", "latitude", "longitude", "nearestlatitude", "nearestlongitude", "lat", "lon",
+    "grid_id", "point",  # the normalized Parquet layout
 )  # fmt: skip
 
 _STATISTICS = ("accum", "avg", "max", "min")
@@ -462,14 +463,7 @@ _TABLE_KEYS = ("message_id", "shortName", "step", "startStep", "level", "typeOfL
 
 def _scan_table(table: pa.Table, statistic: str, variable: Any) -> list[_Field]:
     """The fields of a table: its runs of rows with the same identity (as `to_table` writes them)."""
-    for name in ("shortName", "step", "startStep", "datetime"):
-        if name not in table.column_names:
-            hint = (
-                " (tables from to_table / to_parquet have it since 0.4; or add it: the start of each field's window)"
-                if name == "startStep"
-                else ""
-            )
-            raise ValueError(f"the table has no {name!r} column{hint}")
+    _check_table_columns(table.column_names)
     keys = [k for k in _TABLE_KEYS if k in table.column_names]
     n = table.num_rows
     if n == 0:
@@ -486,27 +480,42 @@ def _scan_table(table: pa.Table, statistic: str, variable: Any) -> list[_Field]:
     boundaries = pc.indices_nonzero(change).to_pylist() if change is not None else []
     starts = [0, *(i + 1 for i in boundaries)]
     counts = [b - a for a, b in zip(starts, [*starts[1:], n])]
-    firsts = table.select(keys).take(pa.array(starts, pa.int64())).to_pydict()
+    firsts = table.select(keys).take(pa.array(starts, pa.int64())).to_pylist()
     wanted = _wanted(variable)
-    fields: list[_Field] = []
-    for i, (start, count) in enumerate(zip(starts, counts)):
-        name = firsts["shortName"][i]
-        if wanted is not None and name not in wanted:
-            continue
-        step, start_step = firsts["step"][i], firsts["startStep"][i]
-        if start_step == step:
-            start_step = 0  # a run total stored as an instantaneous field (MetNo): from the start of the run
-        valid = firsts["datetime"][i]
-        reference = None if valid is None or step is None else valid - datetime.timedelta(hours=step)
-        level = firsts["level"][i] if "level" in firsts else None
-        level_type = firsts["typeOfLevel"][i] if "typeOfLevel" in firsts else None
-        member = firsts["member"][i] if "member" in firsts else None
-        series = (name, level, level_type, member, count, reference, "h", statistic)
-        message_id = firsts["message_id"][i] if "message_id" in firsts else None
-        fields.append(
-            _Field(series, name, statistic, start_step, step, 1.0, reference, 0, (start, count), message_id)
-        )
-    return fields
+    fields = [_table_field(first, count, (start, count), statistic, wanted) for first, start, count in zip(firsts, starts, counts)]
+    return [f for f in fields if f is not None]
+
+
+def _table_field(
+    identity: dict[str, Any], count: int, locator: Any, statistic: str, wanted: set[str] | None
+) -> _Field | None:
+    """The field of a table (or Parquet) run of ``count`` rows with the identity columns ``identity`` (as `to_table`
+    writes them: steps in hours), or None if its variable isn't wanted."""
+    name = identity["shortName"]
+    if wanted is not None and name not in wanted:
+        return None
+    step, start_step = identity["step"], identity["startStep"]
+    if start_step == step:
+        start_step = 0  # a run total stored as an instantaneous field (MetNo): from the start of the run
+    valid = identity["datetime"]
+    reference = None if valid is None or step is None else valid - datetime.timedelta(hours=step)
+    level = identity.get("level")
+    level_type = identity.get("typeOfLevel")
+    member = identity.get("member")
+    series = (name, level, level_type, member, count, reference, "h", statistic)
+    return _Field(series, name, statistic, start_step, step, 1.0, reference, 0, locator, identity.get("message_id"))
+
+
+def _check_table_columns(names: Iterable[str]) -> None:
+    present = set(names)
+    for name in ("shortName", "step", "startStep", "datetime"):
+        if name not in present:
+            hint = (
+                " (tables from to_table / to_parquet have it since 0.4; or add it: the start of each field's window)"
+                if name == "startStep"
+                else ""
+            )
+            raise ValueError(f"the table has no {name!r} column{hint}")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -518,22 +527,35 @@ def _table_windows(
     rate: bool, clip_negative: ClipNegative,
 ) -> pa.Table:  # fmt: skip
     """The windows of a table source (in memory already): planned over its runs of rows, combined from slices."""
+    outputs = _table_outputs(table, variable, statistic, interval, cumulative, on_gap)
+    return _concat(list(_output_tables(outputs, lambda f, whole: table.slice(*f.locator), rate, clip_negative)))
+
+
+def _table_outputs(
+    table: pa.Table, variable: Any, statistic: str, interval: int | None, cumulative: bool, on_gap: OnGap
+) -> list[_Output]:
     if variable is None:
         raise ValueError("a table does not say which of its fields are accumulated / averaged: name them with variable=")
     fields = _scan_table(table, statistic, variable)
     if not fields:
         raise ValueError(f"no field of {variable!r} found in the table")
-    results = []
-    for output in _plan(fields, interval, cumulative, on_gap):
+    return _plan(fields, interval, cumulative, on_gap)
+
+
+def _output_tables(
+    outputs: list[_Output], read: Callable[[_Field, bool], pa.Table], rate: bool, clip_negative: ClipNegative
+) -> Iterator[pa.Table]:
+    """The table of each output window (of a table or Parquet source), in plan order. ``read(field, whole)`` gives a
+    field's rows: all its columns for the template (``whole``), at least its values and coordinates for a term."""
+    for output in outputs:
         template = output.template
         assert template is not None
-        start, count = template.locator
-        tables = [table.slice(*f.locator) for f, _ in output.terms]
+        whole = read(template, True)
+        tables = [whole if f is template else read(f, False) for f, _ in output.terms]
         clip = output.statistic == "accum" and (
             clip_negative is True or (clip_negative == "auto" and output.series[0].lower() in _NON_NEGATIVE)
         )
-        results.append(_combine(output, tables, table.slice(start, count), check=True, rate=rate, clip=clip))
-    return _concat(results)
+        yield _combine(output, tables, whole, check=True, rate=rate, clip=clip)
 
 
 def _concat(tables: list[pa.Table]) -> pa.Table:
@@ -553,20 +575,31 @@ def _reader_windows(
 ) -> pa.Table:
     """The derived fields of the readers of ``source`` (a list of files: each gives the windows ending in it, and
     the others are where it looks for the rest)."""
-    from ._derived import DerivedField
+    tables = list(_derived_tables(_source_readers(source), derivation, search, max_workers, with_locations))
+    if not derivation.cumulative:  # (cumulative windows after a gap are gaps already, raised by the file they end in)
+        tables = _tile(tables, derivation.on_gap)
+    return _names.apply(_concat(tables), _names.resolve(names), _longitudes.resolve(longitudes)) if tables else pa.table({})
 
+
+def _source_readers(source: Any) -> list[Any]:
     readers = _readers(source)
     if readers is None:
         raise TypeError(
-            "the source must be a reader, a path, a list of readers / paths or an Arrow table, not "
-            f"{type(source).__name__}"
+            "the source must be a reader, a path, a list of readers / paths, an Arrow table or a to_parquet dataset, "
+            f"not {type(source).__name__}"
         )
+    return readers
+
+
+def _derived_tables(
+    readers: list[Any], derivation: Any, search: Any, max_workers: int | None, with_locations: bool | None
+) -> Iterator[pa.Table]:
+    """The table of each derived field of the readers, in file order (each reader decodes in parallel)."""
+    from ._derived import DerivedField
+
     if search is None:
         paths = [r._core.getFilePath() for r in readers if hasattr(getattr(r, "_core", None), "getFilePath")]
         search = [p for p in paths if p and os.path.isfile(p)] if len(readers) > 1 else "directory"
-    naming = _names.resolve(names)
-    lons = _longitudes.resolve(longitudes)
-    tables = []
     for reader in readers:
         saved = reader._derived
         reader.with_derived(derivation, original="drop", search=search)
@@ -578,12 +611,31 @@ def _reader_windows(
                     return None
                 return reader._field_table(field, use).drop_columns(["derived"])
 
-            tables.extend(t for t in reader.map(build, ordered=True, max_workers=max_workers) if t is not None)
+            yield from (t for t in reader.map(build, ordered=True, max_workers=max_workers) if t is not None)
         finally:
             reader._derived = saved
-    if not derivation.cumulative:  # (cumulative windows after a gap are gaps already, raised by the file they end in)
-        tables = _tile(tables, derivation.on_gap)
-    return _names.apply(_concat(tables), naming, lons) if tables else pa.table({})
+
+
+def _series_of(table: pa.Table) -> tuple[tuple[Any, ...], int, int]:
+    """(series, start, end) of a window's table."""
+    first = table.slice(0, 1).to_pylist()[0]
+    step, start, valid = first.get("step"), first.get("startStep"), first.get("datetime")
+    reference = None if valid is None or step is None else valid - datetime.timedelta(hours=step)
+    return (first.get("shortName"), first.get("level"), first.get("typeOfLevel"), first.get("member"), reference), start, step
+
+
+def _gaps(windows: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The windows missing between ``windows`` (start, end) of a series."""
+    ordered = sorted(windows)
+    return [(end, start) for (_, end), (start, _) in zip(ordered, ordered[1:]) if start > end]
+
+
+def _raise_gaps(gaps: list[str]) -> None:
+    shown = "; ".join(gaps[:5]) + (f"; ... ({len(gaps)} in all)" if len(gaps) > 5 else "")
+    raise ValueError(
+        f"windows missing from the source (no file gives them: a step is missing): {shown}. Pass on_gap='null' to "
+        "output them with null values or on_gap='skip' to leave them out"
+    )
 
 
 def _tile(tables: list[pa.Table], on_gap: str) -> list[pa.Table]:
@@ -591,28 +643,40 @@ def _tile(tables: list[pa.Table], on_gap: str) -> list[pa.Table]:
     not in the list (GFS f006 missing: 3-6) is a gap that no single file sees."""
     series: dict[tuple[Any, ...], list[tuple[int, int, pa.Table]]] = collections.defaultdict(list)
     for table in tables:
-        first = table.slice(0, 1).to_pylist()[0]
-        step, start, valid = first.get("step"), first.get("startStep"), first.get("datetime")
-        reference = None if valid is None or step is None else valid - datetime.timedelta(hours=step)
-        key = (first.get("shortName"), first.get("level"), first.get("typeOfLevel"), first.get("member"), reference)
-        series[key].append((start, step, table))
+        key, start, end = _series_of(table)
+        series[key].append((start, end, table))
     out: list[pa.Table] = []
     gaps: list[str] = []
     for key, windows in series.items():
         windows.sort(key=lambda w: (w[0], w[1]))
-        for (_, end, table), (start, _, _) in zip(windows, windows[1:]):
-            if start > end:
-                gaps.append(f"{key[0]!r} {end}-{start}")
-                if on_gap == "null":
-                    out.append(_null_window(table, end, start))
+        for a, b in _gaps([(w[0], w[1]) for w in windows]):
+            gaps.append(f"{key[0]!r} {a}-{b}")
+            if on_gap == "null":
+                out.append(_null_window(windows[0][2], a, b))
         out.extend(t for _, _, t in windows)
     if gaps and on_gap == "raise":
-        shown = "; ".join(gaps[:5]) + (f"; ... ({len(gaps)} in all)" if len(gaps) > 5 else "")
-        raise ValueError(
-            f"windows missing from the source (no file gives them: a step is missing): {shown}. Pass on_gap='null' to "
-            "output them with null values or on_gap='skip' to leave them out"
-        )
+        _raise_gaps(gaps)
     return out
+
+
+def _tiled_stream(tables: Iterable[pa.Table], on_gap: str) -> Iterator[pa.Table]:
+    """`_tile` for a stream: the tables pass through as they come; the gaps between files are known once every file
+    has been read, so they raise (or their null windows are yielded) at the end. Holds one table per series for
+    ``on_gap="null"`` (the coordinates of its null windows), else only the windows' steps."""
+    series: dict[tuple[Any, ...], list[tuple[int, int]]] = collections.defaultdict(list)
+    neighbours: dict[tuple[Any, ...], pa.Table] = {}
+    for table in tables:
+        key, start, end = _series_of(table)
+        series[key].append((start, end))
+        if on_gap == "null":
+            neighbours.setdefault(key, table)
+        yield table
+    gaps = [(key, a, b) for key, windows in series.items() for a, b in _gaps(windows)]
+    if gaps and on_gap == "raise":
+        _raise_gaps([f"{key[0]!r} {a}-{b}" for key, a, b in gaps])
+    if on_gap == "null":
+        for key, a, b in gaps:
+            yield _null_window(neighbours[key], a, b)
 
 
 def _null_window(neighbour: pa.Table, start: int, end: int) -> pa.Table:
@@ -645,6 +709,13 @@ def _dispatch(
     names: _names.ColumnNames | None,
     longitudes: _longitudes.Longitudes | None,
 ) -> pa.Table:
+    from . import _parquet_windows
+
+    files = _parquet_windows.parquet_files(source)
+    if files is not None:
+        return _parquet_windows.parquet_windows(
+            files, variable, statistic, interval, cumulative, on_gap, rate, clip_negative
+        )
     if not _is_table(source):
         result = _reader_windows(source, derivation, search, max_workers, with_locations, names, longitudes)
         if result.num_columns == 0:
@@ -656,11 +727,67 @@ def _dispatch(
     return _table_windows(_to_table(source), variable, statistic, interval, cumulative, on_gap, rate, clip_negative)
 
 
-_SOURCE_DOC = """source : reader, path, list of readers / paths, or Arrow table
+def _dispatch_fields(
+    source: Any,
+    variable: Any,
+    derivation: Any,
+    *,
+    statistic: str,
+    interval: int | None,
+    cumulative: bool,
+    rate: bool,
+    on_gap: OnGap,
+    clip_negative: ClipNegative,
+    search: Any,
+    max_workers: int | None,
+    with_locations: bool | None,
+    names: _names.ColumnNames | None,
+    longitudes: _longitudes.Longitudes | None,
+) -> Iterator[pa.Table]:
+    """`_dispatch`, one table per window. A table or Parquet source is planned here, so its gaps raise now; readers
+    are planned file by file as the iteration reaches them."""
+    from . import _parquet_windows
+
+    files = _parquet_windows.parquet_files(source)
+    if files is not None:
+        return _parquet_windows.parquet_window_tables(
+            files, variable, statistic, interval, cumulative, on_gap, rate, clip_negative
+        )
+    if _is_table(source):
+        from ._reader import _to_table
+
+        table = _to_table(source)
+        outputs = _table_outputs(table, variable, statistic, interval, cumulative, on_gap)
+        return _output_tables(outputs, lambda f, whole: table.slice(*f.locator), rate, clip_negative)
+    readers = _source_readers(source)
+    naming, lons = _names.resolve(names), _longitudes.resolve(longitudes)
+    return _reader_fields(readers, variable, statistic, derivation, search, max_workers, with_locations, naming, lons)
+
+
+def _reader_fields(
+    readers: list[Any], variable: Any, statistic: str, derivation: Any, search: Any, max_workers: int | None,
+    with_locations: bool | None, naming: Any, lons: Any,
+) -> Iterator[pa.Table]:  # fmt: skip
+    tables = _derived_tables(readers, derivation, search, max_workers, with_locations)
+    if not derivation.cumulative:
+        tables = _tiled_stream(tables, derivation.on_gap)
+    found = False
+    for table in tables:
+        found = True
+        yield _names.apply(table, naming, lons)
+    if not found:
+        of = "" if variable is None else f" of {variable!r}"
+        raise ValueError(f"no {statistic} window{of} found")
+
+
+_SOURCE_DOC = """source : reader, path, list of readers / paths, Arrow table or Parquet dataset
         A `GribReader` / `ZarrReader` (its ``where`` / ``with_locations`` / ``with_conversions`` apply; it is left as
         it was), a path opened with `gribtoarrow.open`, or a list of them: one file per step (GFS, HRRR), in any order.
         Or a table from ``to_table()`` (several files concatenated is fine) with the ``startStep`` column; its fields
-        are its runs of rows, its steps are taken as hours, and ``variable`` must be given."""
+        are its runs of rows, its steps are taken as hours, and ``variable`` must be given. Or the path of a Parquet
+        file or dataset directory written by ``to_parquet`` (either layout; several runs in one directory is fine),
+        read one field at a time: its fields are found from the row group statistics, and ``variable`` must be
+        given."""
 
 _SEARCH_DOC = """search : "directory", "file" or paths, optional
         Where a reader looks for the fields it lacks, as in ``with_derived``. By default the other files of the list,
@@ -801,17 +928,144 @@ def time_extremes(
     interval, cumulative, on_gap, search, max_workers, with_locations, names, longitudes
         As for `deaccumulate`.
     """
-    from ._derived import combined_extremes
 
-    derivation = combined_extremes(variable, interval=interval, cumulative=cumulative, statistic=statistic, on_gap=on_gap)
-    if _is_table(source) and statistic is None:
-        raise ValueError("a table does not store whether its fields are max or min: pass statistic='max' or 'min'")
+    derivation = _extremes(source, variable, interval, cumulative, statistic, on_gap)
     return _dispatch(
         source, variable, derivation, statistic=statistic or "max", interval=interval, cumulative=cumulative,
         rate=False, on_gap=on_gap, clip_negative=False, search=search, max_workers=max_workers,
         with_locations=with_locations, names=names, longitudes=longitudes,
     )  # fmt: skip
 
+
+def _extremes(
+    source: Any, variable: Any, interval: int | None, cumulative: bool, statistic: Literal["max", "min"] | None,
+    on_gap: OnGap,
+) -> Any:
+    from . import _parquet_windows
+    from ._derived import combined_extremes
+
+    derivation = combined_extremes(variable, interval=interval, cumulative=cumulative, statistic=statistic, on_gap=on_gap)
+    if statistic is None and (_is_table(source) or _parquet_windows.parquet_files(source) is not None):
+        raise ValueError(
+            "a table or Parquet dataset does not store whether its fields are max or min: pass statistic='max' or 'min'"
+        )
+    return derivation
+
+
+_FIELDS_DOC = """
+    The tables come one window at a time, so the result needn't fit in memory: write them with
+    ``pyarrow.parquet.ParquetWriter`` (or process them) as they come. What is held at once:
+
+    - a Parquet dataset: the fields of the current window (each is read when needed and kept until its last use:
+      two at a time for a run total);
+    - readers: what ``reader.map`` decodes ahead (about ``2 x max_workers`` fields);
+    - a table: the table you passed.
+
+    A Parquet dataset or a table is planned when this is called, so a gap raises before anything is yielded. Readers
+    are planned file by file: a step missing from a list of files (GFS f006 not given: 3-6 is missing) is only known
+    once every file has been read, so it raises at the end (``on_gap="null"``: its null window comes last); the
+    windows yielded before stay valid. The tables are in plan order (Parquet, table) or file order (readers), not
+    sorted like the result of `{name}`."""
+
+
+def deaccumulate_fields(
+    source: Any,
+    variable: str | Iterable[str] | None = None,
+    *,
+    interval: int | None = None,
+    cumulative: bool = False,
+    rate: bool = False,
+    step_type: str | None = None,
+    on_gap: OnGap = "raise",
+    clip_negative: ClipNegative = "auto",
+    search: Any = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> Iterator[pa.Table]:
+    """
+    `deaccumulate`, streamed: one table per window. The arguments are those of `deaccumulate`.
+    {fields}
+
+    Examples
+    --------
+    >>> with pq.ParquetWriter("tp_hourly.parquet", schema) as writer:   # schema: that of the first table
+    ...     for table in gribtoarrow.deaccumulate_fields("tp_dataset/", "tp"):
+    ...         writer.write_table(table)
+    """
+    from ._derived import deaccumulated
+
+    derivation = deaccumulated(
+        variable, interval=interval, cumulative=cumulative, rate=rate, step_type=step_type, on_gap=on_gap,
+        clip_negative=clip_negative,
+    )  # fmt: skip
+    return _dispatch_fields(
+        source, variable, derivation, statistic="accum", interval=interval, cumulative=cumulative, rate=rate,
+        on_gap=on_gap, clip_negative=clip_negative, search=search, max_workers=max_workers,
+        with_locations=with_locations, names=names, longitudes=longitudes,
+    )  # fmt: skip
+
+
+def time_mean_fields(
+    source: Any,
+    variable: str | Iterable[str] | None = None,
+    *,
+    interval: int | None = None,
+    cumulative: bool = False,
+    on_gap: OnGap = "raise",
+    search: Any = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> Iterator[pa.Table]:
+    """
+    `time_mean`, streamed: one table per window. The arguments are those of `time_mean`.
+    {fields}
+    """
+    from ._derived import averaged
+
+    derivation = averaged(variable, interval=interval, cumulative=cumulative, on_gap=on_gap)
+    return _dispatch_fields(
+        source, variable, derivation, statistic="avg", interval=interval, cumulative=cumulative, rate=False,
+        on_gap=on_gap, clip_negative=False, search=search, max_workers=max_workers, with_locations=with_locations,
+        names=names, longitudes=longitudes,
+    )  # fmt: skip
+
+
+def time_extremes_fields(
+    source: Any,
+    variable: str | Iterable[str] | None = None,
+    *,
+    interval: int | None = None,
+    cumulative: bool = False,
+    statistic: Literal["max", "min"] | None = None,
+    on_gap: OnGap = "raise",
+    search: Any = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> Iterator[pa.Table]:
+    """
+    `time_extremes`, streamed: one table per window. The arguments are those of `time_extremes`.
+    {fields}
+    """
+    derivation = _extremes(source, variable, interval, cumulative, statistic, on_gap)
+    return _dispatch_fields(
+        source, variable, derivation, statistic=statistic or "max", interval=interval, cumulative=cumulative,
+        rate=False, on_gap=on_gap, clip_negative=False, search=search, max_workers=max_workers,
+        with_locations=with_locations, names=names, longitudes=longitudes,
+    )  # fmt: skip
+
+
+for _function, _table in (
+    (deaccumulate_fields, "deaccumulate"), (time_mean_fields, "time_mean"), (time_extremes_fields, "time_extremes"),
+):  # fmt: skip
+    if _function.__doc__:
+        _function.__doc__ = _function.__doc__.replace("{fields}", _FIELDS_DOC.replace("{name}", _table))
+del _table
 
 for _function in (deaccumulate, time_mean, time_extremes):
     if _function.__doc__:
