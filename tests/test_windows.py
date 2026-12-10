@@ -609,6 +609,30 @@ def test_from_url_searches_other_urls_by_list_and_by_step_pattern():
         assert [(f.start_step, f.step) for f in alone] == [(6, 12)]
 
 
+def test_from_url_a_search_url_that_fails_is_an_error_not_a_gap():
+    # a step that is not published (404) is a gap; a server error that outlasts the retries must not pass for one
+    files = _gfs_server_files()
+    with RangeServer(files) as good, RangeServer(files, fail_first=100) as failing:
+        url = good.base + "/gfs.f012.grib2"
+        missing = GribReader.from_url(url, where={"variable": "TP"}).with_derived(
+            deaccumulated("tp", on_gap="skip"), original="drop", search=[good.base + "/gfs.f010.grib2"]
+        )
+        assert [(f.start_step, f.step) for f in missing] == [(6, 12)]
+        broken = GribReader.from_url(url, where={"variable": "TP"}).with_derived(
+            deaccumulated("tp", on_gap="skip"), original="drop", search=[failing.base + "/gfs.f009.grib2"]
+        )
+        with pytest.raises(OSError, match="giving up after 3 attempts") as raised:
+            list(broken)
+        assert not isinstance(raised.value, FileNotFoundError)
+    # a transient failure is retried
+    with RangeServer(files) as good, RangeServer(files, fail_first=1) as flaky:
+        url = good.base + "/gfs.f012.grib2"
+        fields = list(GribReader.from_url(url, where={"variable": "TP"}).with_derived(
+            deaccumulated("tp"), original="drop", search=[flaky.base + "/gfs.f009.grib2"]
+        ))  # fmt: skip
+        assert [(f.start_step, f.step) for f in fields] == [(9, 12)]
+
+
 def test_from_url_with_an_ecmwf_index(tmp_path):
     data = ECMWF.read_bytes()
     lines = []

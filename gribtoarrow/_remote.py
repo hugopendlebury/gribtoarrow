@@ -31,6 +31,10 @@ class RangeRequestError(OSError):
     """A byte range could not be fetched (the server answered something other than 206 Partial Content, ...)."""
 
 
+class _NotFoundError(RangeRequestError, FileNotFoundError):
+    """The server answered 404 or 410: the file doesn't exist (as opposed to a failure that may be transient)."""
+
+
 def merge_ranges(ranges: Sequence[ByteRange]) -> list[ByteRange]:
     """Sort ranges and merge those which touch or overlap, so the fewest possible requests are needed.
 
@@ -126,14 +130,22 @@ def read_bytes(
     text = os.fspath(source)
     if _is_http(text):
         request = urllib.request.Request(text, headers={"User-Agent": _USER_AGENT})
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-                data: bytes = response.read()
-                return data
-        except urllib.error.HTTPError as e:
-            raise RangeRequestError(f"{text}: HTTP {e.code} {e.reason}") from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            raise RangeRequestError(f"{text}: {e}") from None
+        error: Exception | None = None
+        for attempt in range(_RETRIES):
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+                    data: bytes = response.read()
+                    return data
+            except urllib.error.HTTPError as e:
+                if e.code in (404, 410):
+                    raise _NotFoundError(f"{text}: HTTP {e.code} {e.reason}") from None
+                if e.code < 500:
+                    raise RangeRequestError(f"{text}: HTTP {e.code} {e.reason}") from None
+                error = e
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                error = e
+            time.sleep(0.25 * 2**attempt)
+        raise RangeRequestError(f"{text}: giving up after {_RETRIES} attempts: {error}") from None
     if _is_other_url(text):
         fs, path = _fsspec_filesystem(text, storage_options)
         return bytes(fs.cat_file(path))

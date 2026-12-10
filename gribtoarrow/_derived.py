@@ -468,7 +468,7 @@ def _remote_sources(remote: RemoteSource, headers: list[_Header], config: _Confi
     def matching(location: str) -> tuple[str, Any] | None:
         try:
             index = _find_index(location, remote.timeout)
-        except OSError:
+        except FileNotFoundError:
             return None  # no such file (a step that was not published): its windows are gaps
         key = _index_identity(index)
         rows = [i for i in _windowed_rows(index, variables) if key(i) in wanted]
