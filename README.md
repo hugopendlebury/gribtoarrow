@@ -597,6 +597,44 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
 - **Tables.** `deaccumulate(table, "tp")` takes a `to_table()` result with the `startStep` column (several files
   concatenated is fine). Missing points must be null there: a table has no bitmap to tell a `missingValue`
   placeholder from a value, so turn placeholders into nulls first, or pass the reader instead.
+- **Parquet.** `deaccumulate("tp_dataset/", "tp")` (also `time_mean`, `time_extremes`) takes a file or directory
+  written by `to_parquet`: any options, either layout (`normalized` gives `grid_id` / `point`: join `grid/` for the
+  coordinates), and several `to_parquet` outputs under one directory (e.g. one per GFS step).
+  - The fields are found from the row group statistics. Each window then reads only its fields' row groups (just
+    values and coordinates for a field it subtracts), and a field is kept only until its last use: two at a time for
+    a run total.
+  - `deaccumulate` returns one table of every window, about as large as the dataset. To keep memory to a few
+    fields, stream the windows with `deaccumulate_fields` (below).
+  - As for tables, points missing under a bitmap were written as the message's `missingValue` and are taken as
+    values: make them null first if your fields have a bitmap.
+  - A DuckDB `lag()` version is in [docs/interoperability.md](docs/interoperability.md#recipes).
+- **Streaming.** `deaccumulate_fields`, `time_mean_fields` and `time_extremes_fields` take the same arguments and
+  yield one table per window, for sources whose result doesn't fit in memory:
+
+  ```python
+  import pyarrow.parquet as pq
+
+  writer = None
+  for table in gta.deaccumulate_fields("tp_dataset/", "tp"):       # or a reader, a list of files, a table
+      writer = writer or pq.ParquetWriter("tp_hourly.parquet", table.schema)
+      writer.write_table(table)
+  writer.close()
+  ```
+
+  - **Memory.** Peak memory for 48 hourly windows of IFS 0.1° `tp`, written as above:
+
+    | Source | Generator | Table function |
+    |---|---|---|
+    | Parquet | 2.4 GB | 8.6–8.9 GB (`pq.read_table` of the dataset alone: 7.4 GB) |
+    | GRIB, 1 worker | 1.4 GB | |
+    | GRIB, 4 workers | 2.8 GB | |
+
+    With Parquet, a field is kept only until its last use (two at a time for a run total). With readers, what
+    `map` decodes ahead (about `2 x max_workers` fields) is held.
+  - **Errors.** A Parquet dataset or table is planned when the function is called, so a gap raises before anything
+    is yielded. A step missing from a list of files is only known after the last file: it raises then, and the
+    windows already yielded stay valid. With `on_gap="null"`, its null window comes last.
+  - **Order.** Tables come in plan order (Parquet, table) or file order (readers).
 - **Run totals labelled instantaneous.** For files that store run totals as instantaneous fields,
   `step_type="instant"` takes them as accumulated from the start of the run.
 
