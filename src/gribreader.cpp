@@ -1,4 +1,11 @@
+#include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
+#include <iterator>
+#include <string>
+#include <limits>
+#include <new>
 #include <cstdio>
 #include <numeric>
 #include <sstream>
@@ -8,6 +15,7 @@
 #include "gribmessage.hpp"
 #include "exceptions/nosuchgribfileexception.hpp"
 #include "exceptions/gribexception.hpp"
+#include "exceptions/memoryallocationexception.hpp"
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -185,6 +193,116 @@ void GribReader::clearCache() {
     location_cache.clear();
 }
 
+std::shared_ptr<std::vector<double>> normaliseLongitudes(const std::shared_ptr<std::vector<double>>& lons) {
+    const std::vector<double>& in = *lons;
+    const size_t n = in.size();
+    size_t first = 0;
+    while (first < n && in[first] >= -180.0 && in[first] < 180.0) {  // NaN fails both, like a value out of range
+        ++first;
+    }
+    if (first == n) {
+        return lons;
+    }
+    std::shared_ptr<std::vector<double>> out;
+    try {
+        out = std::make_shared<std::vector<double>>(n);
+    } catch (const std::bad_alloc&) {
+        throw MemoryAllocationException("Error: unable to allocate " + std::to_string(n * sizeof(double)) +
+                                        " bytes for normalised longitudes");
+    }
+    double* o = out->data();
+    std::copy(in.begin(), in.begin() + static_cast<std::ptrdiff_t>(first), o);
+    for (size_t i = first; i < n; ++i) {
+        const double v = in[i];
+        if (v >= -180.0 && v < 180.0) {
+            o[i] = v;
+        } else if (std::isinf(v)) {
+            o[i] = std::numeric_limits<double>::quiet_NaN();  // no position on the circle
+        } else {
+            // NaN stays NaN; a tiny value below -180 rounds to 180 when a turn is added: that is the point -180
+            const double w = v - std::floor((v + 180.0) / 360.0) * 360.0;
+            o[i] = w >= 180.0 ? -180.0 : w;
+        }
+    }
+    return out;
+}
+
+std::shared_ptr<std::vector<double>> GridGeometry::normalisedLongitudes() {
+    std::lock_guard<std::mutex> lock(normaliseMutex);
+    if (!normalised) {
+        normalised = normaliseLongitudes(longitudes);
+    }
+    return normalised;
+}
+
+size_t GridGeometry::bytes() const {
+    size_t total = perm.size() * sizeof(int);
+    if (latitudes) {
+        total += latitudes->size() * sizeof(double);
+    }
+    if (longitudes) {
+        total += longitudes->size() * sizeof(double);
+    }
+    std::lock_guard<std::mutex> lock(normaliseMutex);
+    if (normalised && normalised != longitudes) {
+        total += normalised->size() * sizeof(double);
+    }
+    return total;
+}
+
+namespace {
+    std::atomic<size_t> geometryBudget{size_t(512) << 20};
+}
+
+size_t gridGeometryBudget() {
+    return geometryBudget.load();
+}
+
+void setGridGeometryBudget(size_t bytes) {
+    geometryBudget.store(bytes);
+}
+
+namespace {
+    // The geometries by the address of their longitudes. Weak: a grid dies with its reader (or when the reader's
+    // cache evicts it), whatever is registered here. An address is only looked up while the caller holds the column
+    // exported from those longitudes, so a live entry with that address is that grid; a dead one is a miss.
+    std::mutex registryMutex;
+    std::unordered_map<const void*, std::weak_ptr<GridGeometry>> registry;
+
+    void registerGeometry(const std::shared_ptr<GridGeometry>& geometry) {
+        if (!geometry || !geometry->longitudes || geometry->longitudes->empty()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(registryMutex);
+        registry[geometry->longitudes->data()] = geometry;
+        if (registry.size() > 64) {
+            for (auto it = registry.begin(); it != registry.end();) {
+                it = it->second.expired() ? registry.erase(it) : std::next(it);
+            }
+        }
+    }
+}
+
+std::shared_ptr<std::vector<double>> normalisedGridLongitudes(const void* data, size_t length) {
+    std::shared_ptr<GridGeometry> geometry;
+    {
+        std::lock_guard<std::mutex> lock(registryMutex);
+        auto it = registry.find(data);
+        if (it == registry.end()) {
+            return nullptr;
+        }
+        geometry = it->second.lock();
+        if (!geometry) {
+            registry.erase(it);
+            return nullptr;
+        }
+    }
+    if (!geometry->longitudes || geometry->longitudes->data() != data || geometry->longitudes->size() != length) {
+        return nullptr;
+    }
+    return geometry->normalisedLongitudes();
+}
+
 std::shared_ptr<GridGeometry> GribReader::getOrBuildGeometry(
         const GridArea& area, const std::function<std::unique_ptr<GridGeometry>()>& build) {
     std::shared_ptr<GeometrySlot> slot;
@@ -204,11 +322,43 @@ std::shared_ptr<GridGeometry> GribReader::getOrBuildGeometry(
             geometries.emplace_back(area, slot);
         }
     }
-    std::lock_guard<std::mutex> slotLock(slot->mutex);
-    if (!slot->data) {
+    std::shared_ptr<GridGeometry> data;
+    {
+        std::lock_guard<std::mutex> slotLock(slot->mutex);
+        if (slot->data) {
+            return slot->data;
+        }
         slot->data = build();
+        data = slot->data;
     }
-    return slot->data;
+    registerGeometry(data);
+    // The byte budget: the oldest other grids go until the rest fits (the new grid stays, whatever its size). Tables
+    // already made keep the arrays they share alive; an evicted grid is rebuilt by the next message that needs it.
+    const size_t budget = gridGeometryBudget();
+    std::lock_guard<std::mutex> lock(geometryMutex);
+    size_t total = 0;
+    for (auto& entry : geometries) {
+        std::unique_lock<std::mutex> slotLock(entry.second->mutex, std::try_to_lock);
+        if (slotLock.owns_lock() && entry.second->data) {  // a grid being built isn't counted yet
+            total += entry.second->data->bytes();
+        }
+    }
+    for (auto it = geometries.begin(); total > budget && it != geometries.end();) {
+        if (it->second == slot) {
+            ++it;
+            continue;
+        }
+        std::unique_lock<std::mutex> slotLock(it->second->mutex, std::try_to_lock);
+        if (!slotLock.owns_lock()) {  // being built by another thread: leave it
+            ++it;
+            continue;
+        }
+        // a grid built since the sum wasn't counted: never below 0
+        total -= std::min(total, it->second->data ? it->second->data->bytes() : size_t(0));
+        slotLock.unlock();
+        it = geometries.erase(it);
+    }
+    return data;
 }
 
 size_t GribReader::locationCacheSize() const {

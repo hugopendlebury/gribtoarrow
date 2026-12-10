@@ -223,7 +223,8 @@ Every longitude of a grid point that the library returns (`Longitudes`, `nearest
 `v1` `longitude`) is in **[-180, 180)** by default, by the same rule, whatever the file uses. GRIB2 can only store 0..360 (the
 field is unsigned), GRIB1 and most Zarr stores use -180..180, so the convention otherwise depended on the file. The lookups
 (nearest point, bounding box, shapes) still run on the coordinates as stored, since they give positions in the data array:
-only the output columns change, and their values are computed once per grid.
+only the output columns change, and their values are computed once per grid. They are kept with the grid's coordinates
+and freed with the reader. A grid already in range (GRIB1, ECMWF open data) isn't copied.
 
 | `longitudes=` | the longitude of the grid point |
 | --- | --- |

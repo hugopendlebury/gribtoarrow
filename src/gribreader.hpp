@@ -26,7 +26,32 @@ struct GridGeometry
     std::shared_ptr<std::vector<double>> longitudes;
     // iterator position k holds values[perm[k]]; empty when the iterator order is the order of "values"
     std::vector<int> perm;
+
+    // The longitudes in [-180, 180) by the rule of gribtoarrow.normalise_lonlat, computed once on first use and
+    // shared like the others: `longitudes` itself when no value changes (most GRIB1 grids, ECMWF open data).
+    // Normalising does not move a point: index k is the same point in both.
+    std::shared_ptr<std::vector<double>> normalisedLongitudes();
+
+    // The memory held, for the cache's budget
+    size_t bytes() const;
+
+    private:
+        mutable std::mutex normaliseMutex;
+        std::shared_ptr<std::vector<double>> normalised;
 };
+
+// `lons` in [-180, 180) by the rule of gribtoarrow.normalise_lonlat (a value already in range is unchanged, 180 becomes
+// -180, +-inf becomes NaN): `lons` itself when no value changes, else a new vector.
+std::shared_ptr<std::vector<double>> normaliseLongitudes(const std::shared_ptr<std::vector<double>>& lons);
+
+// The normalised longitudes of the grid whose longitudes are the `length` doubles at `data` (a column exported by
+// getData, which keeps them alive while the caller holds it), or null if no live grid geometry owns them. The
+// geometries are found through a registry of weak pointers, so it never keeps a grid alive.
+std::shared_ptr<std::vector<double>> normalisedGridLongitudes(const void* data, size_t length);
+
+// The memory the grid geometries of one reader may hold (default 512 MiB); a test hook sets it.
+size_t gridGeometryBudget();
+void setGridGeometryBudget(size_t bytes);
 
 // Thread safety: once configured (setLocations, withEnabledStationFiltering, withRepeatableIterator), any number
 // of threads may use the messages of one reader at the same time (decode, nearest point search ...). The
@@ -110,8 +135,9 @@ public:
 
     void clearCache();
 
-    // The geometry of a grid, built with `build` once per grid (same protocol as getOrBuildLocationData). Only the
-    // most recent few grids are kept.
+    // The geometry of a grid, built with `build` once per grid (same protocol as getOrBuildLocationData). The most
+    // recent grids are kept, at most maxGeometries of them and gridGeometryBudget() bytes in all (the newest is
+    // always kept); an evicted grid is rebuilt from its message when needed again.
     std::shared_ptr<GridGeometry> getOrBuildGeometry(
         const GridArea& area, const std::function<std::unique_ptr<GridGeometry>()>& build);
 

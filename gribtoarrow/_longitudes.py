@@ -19,14 +19,14 @@ The columns of the locations you pass (``lat`` / ``lon`` and the others) are nev
 from __future__ import annotations
 
 import threading
-from collections import OrderedDict
+import weakref
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Literal, cast, get_args
 
 import pyarrow as pa
 
-from . import _coords
+from . import _coords, _core
 
 __all__ = ["Longitudes", "get_longitudes", "longitudes", "set_longitudes"]
 
@@ -92,29 +92,86 @@ def resolve(value: Longitudes | None) -> Longitudes:
     return _current if value is None else check(value)
 
 
-# The longitudes of a whole grid are shared (zero copy) by every message on that grid, so they are normalised once:
-# keyed by the address of their buffer, with the source array kept alive so that the address can not be reused.
-_CACHE_SIZE = 8
-_cache: OrderedDict[tuple[int, int, int], tuple[pa.Array, pa.Array]] = OrderedDict()
-_cache_lock = threading.Lock()
+# The longitudes of a whole grid are shared (zero copy) by every message on that grid, so they are normalised once per
+# grid and the result is kept with the grid, freed with it:
+#
+# * GRIB: the C++ grid geometry the column was exported from normalises its longitudes and keeps them.
+# * Zarr: the reader's grid holds a `SharedLongitudes` (see `share`).
+#
+# A column is matched to its grid by the address of its data, through registries of weak references: an address is only
+# looked up while the caller holds the column, so a live entry with that address is that grid, and nothing here keeps a
+# grid alive after its reader.
+_SMALL = 4096  # cheaper to compute than to look up
+
+
+class SharedLongitudes:
+    """The longitudes of a grid held outside the C++ geometries (Zarr), normalised once on first use."""
+
+    def __init__(self, lon: pa.Array) -> None:
+        self.lon = lon
+        self._normalised: pa.Array | None = None
+        self._lock = threading.Lock()
+
+    def normalised(self) -> pa.Array:
+        with self._lock:
+            if self._normalised is None:
+                self._normalised = cast(pa.Array, _coords._wrap(self.lon, -180.0))
+            return self._normalised
+
+
+_shared: dict[int, weakref.ref[SharedLongitudes]] = {}
+_shared_lock = threading.Lock()
+
+
+def _address(chunk: pa.Array) -> int | None:
+    """The address of the values of a float64 chunk without nulls worth looking up, else None."""
+    if len(chunk) < _SMALL or chunk.null_count != 0 or chunk.type != pa.float64():
+        return None
+    data = chunk.buffers()[1]
+    return None if data is None else data.address + chunk.offset * 8
+
+
+def share(lon: pa.Array | pa.ChunkedArray) -> SharedLongitudes | None:
+    """Registers the longitudes of a grid so that the columns made of them are normalised once. The caller keeps the
+    returned object for as long as the grid lives (the registry only holds it weakly)."""
+    if isinstance(lon, pa.ChunkedArray):
+        if lon.num_chunks != 1:
+            return None
+        lon = lon.chunk(0)
+    address = _address(lon)
+    if address is None:
+        return None
+    shared = SharedLongitudes(lon)
+    with _shared_lock:
+        _shared[address] = weakref.ref(shared)
+        if len(_shared) > 64:
+            for key in [k for k, ref in _shared.items() if ref() is None]:
+                del _shared[key]
+    return shared
+
+
+def _column(data: _core.ArrowData) -> pa.Array:
+    """The one column of a `_core.ArrowData`, zero copy. Read as a C stream: ``pa.table(data)`` would first check
+    whether it is a pandas DataFrame, which imports pandas (0.15 s) when it is installed."""
+    if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
+        reader = pa.RecordBatchReader.from_stream(data)
+    else:  # pyarrow 14 can import the capsule but has no public from_stream
+        reader = pa.RecordBatchReader._import_from_c_capsule(data.__arrow_c_stream__())
+    return reader.read_all().column(0).chunk(0)
 
 
 def _normalised_chunk(chunk: pa.Array) -> pa.Array:
-    if len(chunk) < 4096:  # cheaper to compute than to look up
-        return cast(pa.Array, _coords._wrap(chunk, -180.0))
-    data = chunk.buffers()[1]
-    key = (data.address if data is not None else 0, chunk.offset, len(chunk))
-    with _cache_lock:
-        hit = _cache.get(key)
-        if hit is not None:  # the entry holds the source alive, so its address belongs to that same buffer
-            _cache.move_to_end(key)
-            return hit[1]
-    wrapped = cast(pa.Array, _coords._wrap(chunk, -180.0))
-    with _cache_lock:
-        _cache[key] = (chunk, wrapped)
-        while len(_cache) > _CACHE_SIZE:
-            _cache.popitem(last=False)
-    return wrapped
+    address = _address(chunk)
+    if address is not None:
+        from_grib = _core._gridNormalisedLongitudes(address, len(chunk))
+        if from_grib is not None:
+            return _column(from_grib)
+        with _shared_lock:
+            ref = _shared.get(address)
+        shared = ref() if ref is not None else None
+        if shared is not None and _address(shared.lon) == address and len(shared.lon) == len(chunk):
+            return shared.normalised()
+    return cast(pa.Array, _coords._wrap(chunk, -180.0))
 
 
 def normalised(column: pa.Array | pa.ChunkedArray) -> pa.Array | pa.ChunkedArray:

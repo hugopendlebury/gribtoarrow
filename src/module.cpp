@@ -403,6 +403,20 @@ NB_MODULE(_core, m)
             }, "parameterName"_a);
 #ifdef GRIBTOARROW_WITH_ZARR
     // Private native self-tests / building blocks for the Zarr reader (see src/zarr/codecs.hpp).
+    // The normalised longitudes of the grid whose longitudes column (exported by getData) starts at `address` and
+    // has `length` values, computed once per grid and shared; None if no live grid owns that column.
+    m.def("_setGridGeometryBudget", &setGridGeometryBudget, "bytes"_a);
+    m.def("_gridGeometryBudget", &gridGeometryBudget);
+    m.def("_gridNormalisedLongitudes", [](uintptr_t address, size_t length) -> std::shared_ptr<ArrowData> {
+            auto lons = normalisedGridLongitudes(reinterpret_cast<const void*>(address), length);
+            if (!lons) {
+                return nullptr;
+            }
+            auto data = std::make_shared<ArrowData>(static_cast<int64_t>(length));
+            data->addDoubles("Longitudes", std::move(lons));
+            return data;
+        }, "address"_a, "length"_a, nb::call_guard<nb::gil_scoped_release>());
+
     m.def("_crc32c", [](nb::bytes data) -> uint32_t {
             return gta::zarr::crc32c(reinterpret_cast<const uint8_t*>(data.c_str()), data.size());
         }, "data"_a);
