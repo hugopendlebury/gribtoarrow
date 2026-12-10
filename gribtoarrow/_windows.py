@@ -38,7 +38,7 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _longitudes, _names
+from . import _longitudes, _names, _rates
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
@@ -96,6 +96,7 @@ class _Field:
     source: int  # index of the reader (0 for a table)
     locator: Any  # GRIB: (offset, message_id); other readers: the field; table: (first row, row count)
     message_id: int | None
+    param_id: int | None = None  # for the name and units of a rate (see _rates)
 
     @property
     def window(self) -> str:
@@ -371,8 +372,19 @@ def _combined_values(output: _Output, tables: list[pa.Table], n: int, *, rate: b
         values = pc.if_else(pc.less(values, 0.0), pa.scalar(0.0, pa.float64()), values)
     if rate:
         hours = output.template.hours if output.template is not None else 1.0
-        values = pc.divide(values, pa.scalar(length * hours, pa.float64()))
+        known = rate_of(output)
+        if known is None:  # per hour, in the units of the source
+            values = pc.divide(values, pa.scalar(length * hours, pa.float64()))
+        else:  # per second, in the units of the ecCodes parameter
+            values = pc.multiply(values, pa.scalar(known.factor / (length * hours * 3600.0), pa.float64()))
     return values
+
+
+def rate_of(output: _Output) -> _rates.Rate | None:
+    """The ecCodes time-mean rate of an accumulated output, or None (not accumulated, or not known)."""
+    if output.statistic != "accum" or output.template is None:
+        return None
+    return _rates.of(output.template.param_id)
 
 
 def _combine(
@@ -387,7 +399,17 @@ def _combine(
     if check:
         _check_aligned(output, tables)
     values = _combined_values(output, tables, template.num_rows, rate=rate, clip=clip)
-    return _identity(output, template, values)
+    table = _identity(output, template, values)
+    known = rate_of(output) if rate else None
+    if known is not None:
+        for name, value in (("shortName", known.short_name), ("parameterId", known.param_id)):
+            if name in table.column_names:
+                column_type = table.schema.field(name).type
+                if pa.types.is_dictionary(column_type):
+                    column_type = column_type.value_type
+                index = table.column_names.index(name)
+                table = table.set_column(index, name, pa.repeat(pa.scalar(value, column_type), table.num_rows))
+    return table
 
 
 def _identity(output: _Output, template: pa.Table, values: pa.Array) -> pa.Table:
@@ -458,7 +480,9 @@ def _wanted(variable: str | Iterable[str] | None) -> set[str] | None:
     return None if variable is None else ({variable} if isinstance(variable, str) else set(variable))
 
 
-_TABLE_KEYS = ("message_id", "shortName", "step", "startStep", "level", "typeOfLevel", "datetime", "member")
+_TABLE_KEYS = (
+    "message_id", "shortName", "parameterId", "step", "startStep", "level", "typeOfLevel", "datetime", "member",
+)  # fmt: skip
 
 
 def _scan_table(table: pa.Table, statistic: str, variable: Any) -> list[_Field]:
@@ -503,7 +527,10 @@ def _table_field(
     level_type = identity.get("typeOfLevel")
     member = identity.get("member")
     series = (name, level, level_type, member, count, reference, "h", statistic)
-    return _Field(series, name, statistic, start_step, step, 1.0, reference, 0, locator, identity.get("message_id"))
+    return _Field(
+        series, name, statistic, start_step, step, 1.0, reference, 0, locator, identity.get("message_id"),
+        identity.get("parameterId"),
+    )  # fmt: skip
 
 
 def _check_table_columns(names: Iterable[str]) -> None:
@@ -838,7 +865,8 @@ def deaccumulate(
     -------
     pyarrow.Table
         The columns of ``to_table()``, one field per window: ``startStep`` / ``step`` are the window and ``Values``
-        the amount, in the units of the source. ``message_id`` is null.
+        the amount, in the units of the source (with ``rate=True``, the rate: see `deaccumulated`). ``message_id``
+        is null.
 
     Examples
     --------

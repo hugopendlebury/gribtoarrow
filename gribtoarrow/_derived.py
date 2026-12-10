@@ -138,7 +138,9 @@ def deaccumulated(
     cumulative : bool, default False
         Totals from the start (of the first window) instead: run totals from GFS buckets.
     rate : bool, default False
-        Divide by the window length in hours (``kg m**-2`` per hour, i.e. mm/h).
+        Divide by the window length: the time-mean rate. For the common accumulations this is ecCodes' parameter for
+        it, in its units (``tp`` -> ``avg_tprate``, 235055, in kg m**-2 s**-1; ``ssrd`` -> ``avg_sdswrf`` in
+        W m**-2; see ``gribtoarrow/_rates.py``); for others, the source's units per hour, under its own name.
     step_type : str, optional
         Select the fields by this step type instead of ``accum``. ``"instant"`` handles files storing run totals as
         instantaneous fields: they are taken as accumulated from the start of the run.
@@ -150,8 +152,8 @@ def deaccumulated(
         ``sf``, ``ssrd`` ...; not fluxes such as ``slhf``), or always / never.
     short_name, param_id, units : optional
         The ``shortName``, ``parameterId`` and ``units`` of the derived fields. By default those of the source: a
-        de-accumulated ``tp`` is still ``tp``, over its window (``startStep`` .. ``step``); with ``rate=True`` the
-        units get `` h**-1``.
+        de-accumulated ``tp`` is still ``tp``, over its window (``startStep`` .. ``step``). With ``rate=True``, the
+        rate's (see ``rate``). They rename the fields; the values are not converted.
     window : "since_start", "per_step" or "buckets:N", optional
         Zarr only, when the store does not record where a window starts (``GRIB_startStep``): accumulated from the
         start of the run, over the previous step, or in buckets of N hours.
@@ -265,6 +267,7 @@ class _Header:
     step_units: str
     units: str | None
     centre: Any
+    param_id: Any = None
 
 
 def _header(message: Any, message_id: int) -> tuple[_Header, int]:
@@ -286,6 +289,7 @@ def _header(message: Any, message_id: int) -> tuple[_Header, int]:
         message.get_step_units(),
         message.units,
         message.try_get_key("centre"),
+        message.try_get_key("paramId"),
     )
     return header, offset + (int(length) if isinstance(length, (int, float)) and length > 0 else 1)
 
@@ -508,6 +512,13 @@ def _window(derivation: Derivation, start: int | None, end: int | None, step_typ
     return start, end
 
 
+def _zarr_param_id(field: Any) -> Any:
+    """The paramId a Zarr field records (cfgrib's ``GRIB_paramId``), or None."""
+    var = getattr(field, "_var", None)
+    attrs = getattr(getattr(var, "array", None), "attrs", None)
+    return attrs.get("GRIB_paramId") if hasattr(attrs, "get") else None
+
+
 def _field(derivation: Derivation, header: _Header, source: int, label: str) -> _Field | None:
     window = _window(derivation, header.start_step, header.step, header.step_type, label)
     if window is None:
@@ -521,7 +532,7 @@ def _field(derivation: Derivation, header: _Header, source: int, label: str) -> 
     )  # fmt: skip
     return _Field(
         series, header.variable, statistic, window[0], window[1], _UNIT_HOURS[header.step_units],
-        header.reference_time, source, (header.offset, header.message_id), header.message_id,
+        header.reference_time, source, (header.offset, header.message_id), header.message_id, header.param_id,
     )  # fmt: skip
 
 
@@ -705,7 +716,7 @@ class DerivedState:
         )  # fmt: skip
         return _Field(
             series, field.variable, statistic, window[0], window[1], 1.0, field.reference_time, source, field,
-            field.field_id,
+            field.field_id, _zarr_param_id(field),
         )  # fmt: skip
 
     # -- both --
@@ -798,8 +809,14 @@ class DerivedField:
         return self._state.source_field(self._trigger)
 
     @property
+    def _rate(self) -> Any:
+        """The ecCodes parameter of this rate (``rate=True`` of a known accumulation), or None."""
+        return _windows.rate_of(self._output) if self._derivation.rate else None
+
+    @property
     def variable(self) -> str:
-        return self._derivation.short_name or self._trigger.variable
+        known = self._rate
+        return self._derivation.short_name or (known.short_name if known else self._trigger.variable)
 
     @property
     def level(self) -> float | None:
@@ -838,13 +855,16 @@ class DerivedField:
 
     @property
     def step_type(self) -> str | None:
-        return self._output.statistic
+        known = self._rate
+        return known.step_type if known is not None else self._output.statistic
 
     @property
     def units(self) -> str | None:
         if self._derivation.units is not None:
             return self._derivation.units
         source = self._state.headers.get(self._trigger.message_id) if self._trigger.source == 0 else None  # type: ignore[arg-type]
+        if self._rate is not None:
+            return self._rate.units
         units = source.units if source is not None else self._source().units
         return f"{units} h**-1" if self._derivation.rate and units else units
 
@@ -863,12 +883,13 @@ class DerivedField:
             "endStep": output.end,
             "startStep": output.start,
             "stepRange": f"{output.start}-{output.end}",
-            "stepType": output.statistic,
+            "stepType": self.step_type,
         }
-        if derivation.short_name is not None:
-            overrides["shortName"] = derivation.short_name
-        if derivation.param_id is not None:
-            overrides["paramId"] = derivation.param_id
+        known = self._rate
+        if derivation.short_name is not None or known is not None:
+            overrides["shortName"] = self.variable
+        if derivation.param_id is not None or known is not None:
+            overrides["paramId"] = derivation.param_id if derivation.param_id is not None else known.param_id
         if derivation.units is not None or derivation.rate:
             overrides["units"] = self.units
         if name in overrides:
@@ -1045,10 +1066,12 @@ def _identity(table: pa.Table, field: DerivedField) -> pa.Table:
     put("startStep", field.start_step, pa.int64())
     if field.reference_time is not None:
         put("datetime", field.valid_time, pa.timestamp("us"))
-    if field._derivation.short_name is not None:
-        put("shortName", field._derivation.short_name, pa.string())
-    if field._derivation.param_id is not None:
-        put("parameterId", field._derivation.param_id, pa.int32())
+    known = field._rate
+    if field._derivation.short_name is not None or known is not None:
+        put("shortName", field.variable, pa.string())
+    if field._derivation.param_id is not None or known is not None:
+        put("parameterId", field._derivation.param_id if field._derivation.param_id is not None else known.param_id,
+            pa.int32())  # fmt: skip
     return table
 
 
