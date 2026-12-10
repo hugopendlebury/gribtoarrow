@@ -20,6 +20,8 @@ Outputs (written to tests/):
                                 which the search for missing windows must ignore
   windows_instant_totals.grib2  tp run totals at steps 1, 2, 3 stored as instantaneous fields (product definition
                                 template 4.0), as some producers do
+  windows_masked.grib2          ECMWF style tp 0-1 .. 0-6 with a bitmap: points 0 and 7 are missing at every step
+                                (a land / sea mask), point 3 only at step 4
 
 Requires the ecCodes CLI tools (codes_info, grib_filter) on PATH. Run from the repository root:
   python scripts/make_window_fixtures.py
@@ -75,8 +77,19 @@ def maximum(a: int, b: int) -> list[float]:
     return [max(temperature(t, p) for t in range(a + 1, b + 1)) for p in range(POINTS)]
 
 
-def statistical(param: tuple[int, str], a: int, b: int, values: list[float], run: str = "") -> str:
+MISSING = 9999.0
+
+
+def statistical(
+    param: tuple[int, str], a: int, b: int, values: list[float], run: str = "", masked: frozenset[int] = frozenset()
+) -> str:
+    """A statistical field; the points in ``masked`` are missing (a bitmap, with missingValue 9999)."""
     statistic, settings = param
+    if masked:
+        values = [MISSING if p in masked else v for p, v in enumerate(values)]
+        bitmap = f"set bitmapPresent = 1; set missingValue = {MISSING};"
+    else:
+        bitmap = "set bitmapPresent = 0;"
     return (
         GRID
         + run
@@ -85,7 +98,7 @@ def statistical(param: tuple[int, str], a: int, b: int, values: list[float], run
         + "\n"
         + f"set typeOfStatisticalProcessing = {statistic};\n"
         + f'set stepUnits = 1; set stepRange = "{a}-{b}";\n'
-        + 'set packingType = "grid_simple"; set bitsPerValue = 24; set bitmapPresent = 0;\n'
+        + f'set packingType = "grid_simple"; set bitsPerValue = 24; {bitmap}\n'
         + "set values = {"
         + ", ".join(repr(v) for v in values)
         + "};\nwrite;\n"
@@ -149,6 +162,14 @@ def main() -> None:
     write("windows_hrrr.grib2", hrrr)
 
     write("windows_instant_totals.grib2", [instant(b, TP_NCEP[1], accum(0, b)) for b in (1, 2, 3)])
+
+    write(
+        "windows_masked.grib2",
+        [
+            statistical(TP_ECMWF, 0, b, accum(0, b, 1e-3), masked=frozenset({0, 7} | ({3} if b == 4 else set())))
+            for b in range(1, 7)
+        ],
+    )
 
 
 if __name__ == "__main__":

@@ -281,6 +281,67 @@ def _located_columns(
     )
 
 
+def _numpy_grid(message: Any, table: pa.Table, *, placeholders: bool) -> _grid.Grid:
+    """`to_numpy_grid` of ``table`` (legacy names, longitudes as stored), laid out by the grid of ``message``. With
+    ``placeholders``, values equal to the message's missingValue are missing when it has a bitmap (as `get_data` leaves
+    them); nulls are missing in any case."""
+    np = _grid.numpy()
+    grid_type = message.get_string_parameter_or_default("gridType", "")
+    layout = _layout(message, table.num_rows)
+    if grid_type not in _grid.GRID_TYPES or layout is None:
+        raise _grid.unsupported(grid_type, f"with {table.num_rows} points")
+
+    def column(name: str) -> Any:
+        return np.asarray(pc.fill_null(table.column(name), math.nan).to_numpy()).astype(np.float64, copy=False)
+
+    values, lat, lon = column("Values"), column("Latitudes"), column("Longitudes")
+    # get_data() leaves the missing points of a bitmap at missingValue (a value equal to it without a bitmap is data)
+    if placeholders and message.get_numeric_parameter_or_default("bitmapPresent", 0) == 1:
+        missing = message.get_double_parameter_or_default("missingValue", 9999.0)
+        values = np.where(values == missing, np.nan, values)
+    if grid_type in _grid.AXIS_GRIDS:
+        values, lat, lon = _grid.from_points(values, lat, lon, layout, grid_type)
+    else:
+        shape = layout
+        values, lat, lon = (a.reshape(shape) for a in (values, lat, lon))
+        if grid_type == "rotated_ll":
+            values, lat, lon = _grid.oriented(values, lat, lon, flip_rows=None, flip_columns=None)
+        else:  # the iterator gives +i, +j (y up): the rows are flipped to start at the top
+            values, lat, lon = _grid.oriented(values, lat, lon, flip_rows=True, flip_columns=False)
+    crs = message.get_string_parameter_or_default("projString", "") or None
+    return _grid.Grid(values, lat, lon, grid_type, crs)
+
+
+def _field_meta(field: Any) -> _gridio.FieldMeta:
+    """What `to_xarray` / `to_geotiff` write about a GRIB field (a message or a derived field): its identity, and the
+    window of a statistical field (``startStep``, ``stepType``)."""
+
+    def text(key: str) -> str | None:
+        value = field.try_get_key(key)
+        return value if isinstance(value, str) else None
+
+    grib: dict[str, Any] = {
+        "paramId": field.try_get_key("paramId"),
+        "shortName": field.variable,
+        "dataDate": field.try_get_key("dataDate"),
+        "dataTime": field.try_get_key("dataTime"),
+    }
+    if field.step_type not in (None, "instant"):
+        grib["startStep"] = field.start_step
+        grib["stepType"] = field.step_type
+    return _gridio.FieldMeta(
+        name=field.variable,
+        units=field.units,
+        long_name=text("name"),
+        standard_name=text("cfName"),
+        grib=grib,
+        level_type=field.level_type,
+        level=field.level,
+        reference_time=field.reference_time,
+        valid_time=field.valid_time,
+    )
+
+
 def _layout(message: GribMessage, n: int) -> tuple[int, int] | None:
     """(Nj, Ni) of the 2-D layout of a message's ``n`` points, None for reduced / unstructured grids."""
     grid_type = message.get_string_parameter_or_default("gridType", "")
@@ -539,55 +600,10 @@ class GribMessage:
         ValueError
             For reduced Gaussian, reduced lat / lon, unstructured and spectral grids, which have no 2-D layout.
         """
-        np = _grid.numpy()
-        grid_type = self.get_string_parameter_or_default("gridType", "")
-        table = self.get_data(names="legacy", longitudes="file")  # independent of set_longitudes
-        layout = _layout(self, table.num_rows)
-        if grid_type not in _grid.GRID_TYPES or layout is None:
-            raise _grid.unsupported(grid_type, f"with {table.num_rows} points")
-
-        def column(name: str) -> Any:
-            return table.column(name).to_numpy().astype(np.float64, copy=False)
-
-        values, lat, lon = column("Values"), column("Latitudes"), column("Longitudes")
-        # get_data() leaves the missing points of a bitmap at missingValue (a value equal to it without a bitmap is data)
-        if self.get_numeric_parameter_or_default("bitmapPresent", 0) == 1:
-            missing = self.get_double_parameter_or_default("missingValue", 9999.0)
-            values = np.where(values == missing, np.nan, values)
-        if grid_type in _grid.AXIS_GRIDS:
-            values, lat, lon = _grid.from_points(values, lat, lon, layout, grid_type)
-        else:
-            shape = layout
-            values, lat, lon = (a.reshape(shape) for a in (values, lat, lon))
-            if grid_type == "rotated_ll":
-                values, lat, lon = _grid.oriented(values, lat, lon, flip_rows=None, flip_columns=None)
-            else:  # the iterator gives +i, +j (y up): the rows are flipped to start at the top
-                values, lat, lon = _grid.oriented(values, lat, lon, flip_rows=True, flip_columns=False)
-        crs = self.get_string_parameter_or_default("projString", "") or None
-        return _grid.Grid(values, lat, lon, grid_type, crs)
+        return _numpy_grid(self, self.get_data(names="legacy", longitudes="file"), placeholders=True)
 
     def _field_meta(self) -> _gridio.FieldMeta:
-        def text(key: str) -> str | None:
-            value = self.try_get_key(key)
-            return value if isinstance(value, str) else None
-
-        grib: dict[str, Any] = {
-            "paramId": self.try_get_key("paramId"),
-            "shortName": self.variable,
-            "dataDate": self.try_get_key("dataDate"),
-            "dataTime": self.try_get_key("dataTime"),
-        }
-        return _gridio.FieldMeta(
-            name=self.variable,
-            units=self.units,
-            long_name=text("name"),
-            standard_name=text("cfName"),
-            grib=grib,
-            level_type=self.level_type,
-            level=self.level,
-            reference_time=self.reference_time,
-            valid_time=self.valid_time,
-        )
+        return _field_meta(self)
 
     def to_xarray(self) -> Any:
         """
