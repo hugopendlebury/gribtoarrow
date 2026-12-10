@@ -1753,7 +1753,14 @@ class _BaseReader(Generic[_F]):
             if state is not None and state.queue:
                 field = state.queue.popleft()
             else:
-                field = self._next_field()
+                try:
+                    field = self._next_field()
+                except StopIteration:
+                    # The derived state refers to this reader (and to the readers of other files): keeping it after
+                    # the iteration would make a cycle, freed only when the garbage collector runs, which holds the
+                    # grids of every finished reader meanwhile. Derived fields already yielded keep it alive.
+                    self._derived_state = None
+                    raise
                 if state is not None and not state.after(field):
                     continue  # original="drop": the derived fields (queued) take its place
             if all(predicate(field) for predicate in self._predicates):

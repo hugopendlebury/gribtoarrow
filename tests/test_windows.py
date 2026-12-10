@@ -226,23 +226,47 @@ def test_where_selects_derived_fields_too():
 @pytest.mark.parametrize("interval", [2, 3, 6])
 def test_intervals_telescope(interval):
     reader = GribReader(ECMWF).with_derived(deaccumulated("tp", interval=interval), original="drop")
-    found = windows(reader.to_table(), "tp")
+    fields = list(reader)
+    found = windows(pa.concat_tables([reader._field_table(f, False) for f in fields]), "tp")
     assert sorted(found) == [(t, t + interval) for t in range(0, 12, interval)]
     for (a, b), values in found.items():
         assert_close(values, accum(a, b, 1e-3), tol=1e-6)
     # A(0-b) - A(0-a): the end field and one more per window, however many steps it spans
     windows_count = 12 // interval
-    assert reader._derived_state.decoded == 2 * windows_count - 1
+    assert fields[-1]._state.decoded == 2 * windows_count - 1
 
 
 def test_nothing_is_held_between_fields():
     reader = GribReader(ECMWF).with_derived(deaccumulated("tp"), original="drop")
+    field = None
     for field in reader:
         if isinstance(field, DerivedField):
             assert not any(isinstance(getattr(field, name), pa.Table) for name in field.__slots__)
             field.get_data()
     # each hourly window decodes its end field and the one before (the first is the field itself)
-    assert reader._derived_state.decoded == 12 + 11
+    assert isinstance(field, DerivedField) and field._state.decoded == 12 + 11
+
+
+def test_a_finished_reader_is_freed_without_the_garbage_collector(gfs_dir):
+    # the derived state refers to the reader and to the readers of other files: no cycle may keep them alive
+    # (with one file per step, a few cycles waiting for the collector held gigabytes of 0.1 degree grids)
+    import gc
+    import weakref
+
+    gc.disable()
+    try:
+        reader = GribReader(gfs_dir / GFS[12].name).with_derived(deaccumulated("tp"), original="drop")
+        fields = list(reader)
+        assert fields and all(isinstance(f, DerivedField) for f in fields if f.variable == "tp")
+        siblings = [weakref.ref(r) for r in fields[0]._state._readers.values()]
+        ref = weakref.ref(reader)
+        fields[0].get_data()  # a field yielded keeps what it decodes from alive
+        del reader
+        assert ref() is not None
+        del fields
+        assert ref() is None and all(s() is None for s in siblings)
+    finally:
+        gc.enable()
 
 
 def test_map_decodes_derived_fields_in_parallel():
