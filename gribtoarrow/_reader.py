@@ -401,12 +401,17 @@ def _find_index(location: str, timeout: float) -> pa.Table:
     """The index of a GRIB file: ``location + ".idx"`` (wgrib2 style) or else ``.index`` in place of the extension
     (ECMWF open data)."""
     errors: list[str] = []
+    missing = True
     for candidate in (location + ".idx", location.rsplit(".", 1)[0] + ".index"):
         try:
             return read_index(candidate, timeout=timeout)
         except (OSError, ImportError, ValueError) as e:
             errors.append(f"{candidate}: {e}")
-    raise OSError("Unable to find an index for " + location + ", tried " + "; ".join(errors))
+            missing = missing and isinstance(e, FileNotFoundError)
+    message = "Unable to find an index for " + location + ", tried " + "; ".join(errors)
+    # FileNotFoundError only when neither index exists: a failure that may be transient (a reset connection, a 5xx
+    # after the retries) must not pass for a file that was never published
+    raise FileNotFoundError(message) if missing else OSError(message)
 
 
 class GribMessage:
@@ -1753,7 +1758,14 @@ class _BaseReader(Generic[_F]):
             if state is not None and state.queue:
                 field = state.queue.popleft()
             else:
-                field = self._next_field()
+                try:
+                    field = self._next_field()
+                except StopIteration:
+                    # The derived state refers to this reader (and to the readers of other files): keeping it after
+                    # the iteration would make a cycle, freed only when the garbage collector runs, which holds the
+                    # grids of every finished reader meanwhile. Derived fields already yielded keep it alive.
+                    self._derived_state = None
+                    raise
                 if state is not None and not state.after(field):
                     continue  # original="drop": the derived fields (queued) take its place
             if all(predicate(field) for predicate in self._predicates):

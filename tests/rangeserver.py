@@ -41,6 +41,12 @@ def make_idx(path: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+class _Server(http.server.ThreadingHTTPServer):
+    # the default listen backlog (5) overflows when the readers fetch 8 indexes at once, and macOS then resets the
+    # connections
+    request_queue_size = 64
+
+
 class RangeServer:
     """Serves ``files`` (url path -> bytes) on 127.0.0.1 and records every request as ``(path, range header)``."""
 
@@ -109,7 +115,7 @@ class RangeServer:
 
         self.honour_ranges = honour_ranges
         self.lock = threading.Lock()
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = _Server(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
 
     @property

@@ -468,7 +468,7 @@ def _remote_sources(remote: RemoteSource, headers: list[_Header], config: _Confi
     def matching(location: str) -> tuple[str, Any] | None:
         try:
             index = _find_index(location, remote.timeout)
-        except OSError:
+        except FileNotFoundError:
             return None  # no such file (a step that was not published): its windows are gaps
         key = _index_identity(index)
         rows = [i for i in _windowed_rows(index, variables) if key(i) in wanted]
@@ -593,7 +593,10 @@ class DerivedState:
         self.reader = reader
         self.config = config
         self.queue: collections.deque[Any] = collections.deque()
-        self.triggers: dict[int | None, list[DerivedField]] = {}
+        # message id -> the windows ending on it. The plan, not the DerivedFields: a field refers to this state, so
+        # the state holding its fields would make a cycle (freed only by the garbage collector, with the grids of
+        # the readers it holds)
+        self.triggers: dict[int | None, list[_Planned]] = {}
         self.dropped: set[int] = set()
         self.headers: dict[int, _Header] = {}  # message_id -> header, of this reader
         self._paths: list[str] = [""]  # source index -> path (0 is the reader itself)
@@ -717,15 +720,14 @@ class DerivedState:
         )
         if identical and self.config.original == "retain":
             return  # the message itself is this window: it is yielded already
-        field = DerivedField(self, planned)
-        self.triggers.setdefault(planned.trigger.message_id, []).append(field)
+        self.triggers.setdefault(planned.trigger.message_id, []).append(planned)
 
     def after(self, field: Any) -> bool:
         """Queues the derived fields ending on ``field``; True if ``field`` itself is to be yielded."""
         key = field.get_grib_message_id() if hasattr(field, "get_grib_message_id") else field.field_id
-        derived = self.triggers.get(key)
-        if derived:
-            self.queue.extend(derived)
+        planned = self.triggers.get(key)
+        if planned:
+            self.queue.extend(DerivedField(self, p) for p in planned)
         return key not in self.dropped
 
     def source_field(self, field: _Field) -> Any:
