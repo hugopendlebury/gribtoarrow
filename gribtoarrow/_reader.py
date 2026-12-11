@@ -46,6 +46,7 @@ from ._core import (
 from ._longitudes import Longitudes
 from ._names import ColumnNames
 from ._remote import ByteRange, RangeSource, fetch_ranges
+from ._summary import Summary, TooManyMessages, summarize_reader
 from .index import Where, read_index, select_rows
 
 if TYPE_CHECKING:
@@ -1354,6 +1355,87 @@ class _BaseReader(Generic[_F]):
         # the configuring calls, replayed on the readers of other files that derived fields read from
         self._replay: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
 
+    # ---- summary -----------------------------------------------------------------------------------------------
+
+    #: sections of the summary which do not apply to the format
+    _summary_hide: tuple[str, ...] = ()
+    _summary_noun: str = "message"
+    #: `repr` scans at most this many messages; a bigger file shows a note until `summary` is called
+    _SUMMARY_REPR_LIMIT = 100_000
+
+    def _source_name(self) -> str:
+        return type(self).__name__
+
+    def _summary_title(self) -> str:
+        return self._source_name()
+
+    def _summary_fields(self) -> Iterator[_F]:
+        """The fields the summary reads, those kept by ``where``."""
+        predicates = list(self._predicates)
+        return (f for f in self._enumerate_for_summary() if all(p(f) for p in predicates))
+
+    def _enumerate_for_summary(self) -> Iterator[_F]:
+        """Every field of the format, in a way that leaves an iteration in progress alone."""
+        raise NotImplementedError
+
+    def _cheap_to_scan(self) -> bool:
+        """Whether `repr` may scan the headers (it must have no side effect on the reader)."""
+        return True
+
+    def summary(self) -> Summary:
+        """
+        A header-only summary of the messages kept by ``where``: parameters, levels, times, grids and diagnostics
+        about oddities (mixed editions or grids, duplicates, accumulations next to rates ...). No values are decoded.
+
+        Cached until ``where`` is called again. ``print(reader.summary())`` shows the text report; ``.diagnostics``
+        lists every diagnostic, ``.to_tables()`` gives Arrow tables.
+
+        For a file, its headers are read through a second reader, so an iteration in progress is not touched. A
+        reader over memory (``from_bytes``, ``from_url``) has no second handle: the scan rewinds it, so this raises
+        RuntimeError while it is being iterated.
+        """
+        return self._summary_cached(None)
+
+    def _summary_cached(self, limit: int | None) -> Summary:
+        key = tuple(id(p) for p in self._predicates)
+        cached = getattr(self, "_summary_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        result = summarize_reader(self, limit=limit)
+        self._summary_cache = (key, result)
+        return result
+
+    def _summary_or_none(self) -> Summary | None:
+        """The summary for `repr`: None where scanning is not cheap or not safe (a big file, a reader in memory)."""
+        if not self._cheap_to_scan():
+            return None
+        # a file found too big is remembered (per where state and limit): only the first repr reads the headers
+        key = (tuple(id(p) for p in self._predicates), self._SUMMARY_REPR_LIMIT)
+        if getattr(self, "_summary_too_big", None) == key:
+            return None
+        try:
+            return self._summary_cached(self._SUMMARY_REPR_LIMIT)
+        except TooManyMessages:
+            self._summary_too_big = key
+            return None
+
+    def __repr__(self) -> str:
+        try:
+            summary = self._summary_or_none()
+        except Exception:
+            summary = None
+        return self._plain_repr() if summary is None else str(summary)
+
+    def _plain_repr(self) -> str:
+        return f"<{self._source_name()}; call .summary() to list its contents>"
+
+    def _repr_html_(self) -> str | None:
+        try:
+            summary = self._summary_or_none()
+            return None if summary is None else summary._repr_html_()
+        except Exception:
+            return None
+
     # hooks of the formats
 
     def _start_iteration(self) -> None:
@@ -2220,12 +2302,47 @@ class GribReader(_BaseReader[GribMessage]):
 
     def _start_iteration(self) -> None:
         self._core.startIteration()
+        self._iterating = True
 
     def _next_field(self) -> GribMessage:
         message = self._core.next()
         if message is None:
+            self._iterating = False
             raise StopIteration
         return GribMessage(message, self)
+
+    # the summary
+
+    _iterating = False
+
+    def _source_name(self) -> str:
+        path = self._core.getFilePath()
+        return f"GribReader({path!r})" if path and path != "<memory>" else "GribReader(<memory>)"
+
+    def _file_path(self) -> str | None:
+        path = self._core.getFilePath()
+        return path if path and path != "<memory>" and os.path.isfile(path) else None
+
+    def _cheap_to_scan(self) -> bool:
+        return self._file_path() is not None
+
+    def _enumerate_for_summary(self) -> Iterator[GribMessage]:
+        path = self._file_path()
+        if path is not None:
+            # a second reader of the file: this one's iteration (a partial one, or a consumed one) is not touched
+            yield from GribReader(path)
+            return
+        if self._iterating:
+            raise RuntimeError("summary() of a reader over memory cannot run while it is being iterated")
+        # a reader over memory has no second handle: the scan is a pass of this one, which rewinds it (a pass
+        # started before it is abandoned)
+        self._pass_generation += 1
+        self._start_iteration()
+        while True:
+            try:
+                yield self._next_field()
+            except StopIteration:
+                return
 
     def _format_field_table(self, field: GribMessage, with_locations: bool) -> pa.Table:
         return _message_table(field, with_locations)
