@@ -335,6 +335,7 @@ def to_parquet(
     geometry: _geometry.Encoding | None = None,
     geometry_point: _geometry.Point = "location",
     h3_resolution: _h3.H3Resolution | None = None,
+    h3_method: _h3.H3Method = "point",
     names: _names.ColumnNames = "legacy",
     longitudes: _longitudes.Longitudes = "normalised",
 ) -> ParquetResult:
@@ -360,6 +361,14 @@ def to_parquet(
         )
     _geometry._check_point(geometry_point)
     h3_resolution = _h3._check_reader_resolution(h3_resolution)
+    conservative = _h3._check_method(h3_method) == "conservative"
+    if conservative:
+        reader._check_conservative(h3_resolution, with_locations, geometry)
+        if layout == "normalized":
+            raise ValueError(
+                "h3_method='conservative' gives one row per hexagon, not per grid point: it can not be combined "
+                "with layout='normalized'"
+            )
     use_locations = reader._selects_points() if with_locations is None else with_locations
     if layout == "normalized" and use_locations:
         raise ValueError("layout='normalized' needs the whole grid, so it cannot be combined with locations")
@@ -381,11 +390,15 @@ def to_parquet(
     subdir = "values" if layout == "normalized" else ""
 
     def work(message: Any) -> pa.Table | None:
-        table = reader._field_table(message, use_locations)
-        if row_geometry is not None:
-            table = reader._geometry_table(table, row_geometry, geometry_point, message)
-        if grids is None:
-            table = reader._h3_table(table, h3_resolution, field=message)
+        if conservative:
+            assert h3_resolution is not None
+            table = reader._conservative_table(message, h3_resolution)
+        else:
+            table = reader._field_table(message, use_locations)
+            if row_geometry is not None:
+                table = reader._geometry_table(table, row_geometry, geometry_point, message)
+            if grids is None:
+                table = reader._h3_table(table, h3_resolution, field=message)
         partition = _partition_dir(reader, message, keys) if keys else None
         if single_file:
             return _names.apply(table, names, longitudes)  # written by the consumer in file order
@@ -411,10 +424,13 @@ def to_parquet(
         if single_file and writer.messages == 0:
             # an empty file with the to_table schema, so that readers still get the columns
 
-            empty = reader._empty_table(use_locations)
-            if row_geometry is not None:
-                empty = _geometry._for_reader(empty, row_geometry, geometry_point)
-            empty = reader._h3_table(empty, h3_resolution if grids is None else None)
+            if conservative:
+                empty = reader._empty_conservative_table()
+            else:
+                empty = reader._empty_table(use_locations)
+                if row_geometry is not None:
+                    empty = _geometry._for_reader(empty, row_geometry, geometry_point)
+                empty = reader._h3_table(empty, h3_resolution if grids is None else None)
             writer.write_single(_names.apply(empty, names, longitudes))
             writer.close()
         if not single_file and not os.path.isdir(staging):

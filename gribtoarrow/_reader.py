@@ -1341,6 +1341,9 @@ class _BaseReader(Generic[_F]):
         # h3_resolution="auto": the resolution of each grid (by grid_id), found once; map() asks from several threads
         self._h3_auto: dict[str, int] = {}
         self._h3_lock = threading.Lock()
+        # h3_method="conservative": the overlap weights of the last grids (at most 2), built once under this lock
+        self._h3_weights_cache: dict[tuple[str, int], Any] = {}
+        self._h3_weights_lock = threading.Lock()
         self._locations = None
         self._shapes = None
         self._location_options = _location_options("cell", None, 1, None)
@@ -2033,6 +2036,67 @@ class _BaseReader(Generic[_F]):
             return table
         return _h3.for_reader(self, table, h3_resolution, field, point)
 
+    #: the columns of a whole grid `_field_table` that the conservative table replaces
+    _GRID_COLUMNS = ("Latitudes", "Longitudes", "FileLongitudes", "Values")
+
+    def _check_conservative(
+        self,
+        h3_resolution: _h3.H3Resolution | None,
+        with_locations: bool | None,
+        geometry: _geometry.Encoding | None,
+    ) -> None:
+        """The restrictions of ``h3_method="conservative"``."""
+        if h3_resolution is None:
+            raise ValueError("h3_method='conservative' needs h3_resolution (an integer from 0 to 15, or 'auto')")
+        if self._selects_points() or with_locations:
+            raise ValueError(
+                "h3_method='conservative' remaps whole grids: it can not be combined with with_locations, "
+                "with_shapes or with_h3 (their rows are points, not cells)"
+            )
+        if geometry is not None:
+            raise ValueError(
+                "h3_method='conservative' gives one row per hexagon, not per grid point: it can not be combined "
+                "with geometry="
+            )
+
+    def _h3_weights(self, field: Any, resolution: int) -> Any:
+        """The overlap weights of the grid of ``field`` at ``resolution`` (`gribtoarrow.h3.conservative_weights`),
+        built once per grid: the last two are kept (a global 0.25 degree grid at resolution 5 is about 100 MB)."""
+        grid = field.grid_id
+        key = (grid, resolution)
+        with self._h3_weights_lock:
+            known = self._h3_weights_cache.pop(key, None) if grid else None
+            if known is None:
+                known = _h3._build_weights(field, resolution)
+            if grid:
+                self._h3_weights_cache[key] = known  # most recent last
+                while len(self._h3_weights_cache) > 2:
+                    del self._h3_weights_cache[next(iter(self._h3_weights_cache))]
+        return known
+
+    def _conservative_table(self, field: Any, h3_resolution: _h3.H3Resolution) -> pa.Table:
+        """The rows of ``to_table(h3_method="conservative")`` for a field (legacy names, longitudes as stored): the
+        identifying columns of the field repeated for every hexagon, then Latitudes, Longitudes, Values, coverage, h3."""
+        resolution = self._auto_h3_resolution(field) if h3_resolution == "auto" else cast(int, h3_resolution)
+        weights = _h3._weights_of(field, resolution)
+        table = self._field_table(field, False)
+        values = pc.cast(_combine(table.column("Values")), pa.float64())
+        hexagons = pa.table(weights.apply(values))
+        identity = [c for c in table.column_names if c not in self._GRID_COLUMNS]
+        repeated = table.select(identity).take(pa.repeat(pa.scalar(0, pa.int64()), hexagons.num_rows))
+        names = {"latitude": "Latitudes", "longitude": "Longitudes", "value": "Values"}
+        columns = [(names[c], hexagons.column(c)) for c in ("latitude", "longitude", "value")]
+        columns += [("coverage", hexagons.column("coverage")), ("h3", hexagons.column("h3"))]
+        for name, column in columns:
+            repeated = repeated.append_column(name, column)
+        return repeated
+
+    def _empty_conservative_table(self) -> pa.Table:
+        """`_conservative_table` with no rows, for a reader which matched no field."""
+        table = self._empty_grid_table()
+        table = table.append_column("coverage", pa.chunked_array([], type=pa.float64()))
+        return table.append_column("h3", pa.chunked_array([], type=pa.uint64()))
+
     def to_table(
         self,
         max_workers: int | None = None,
@@ -2041,6 +2105,7 @@ class _BaseReader(Generic[_F]):
         geometry: _geometry.Encoding | None = None,
         geometry_point: _geometry.Point = "location",
         h3_resolution: _h3.H3Resolution | None = None,
+        h3_method: _h3.H3Method = "point",
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
     ) -> pa.Table:
@@ -2076,6 +2141,18 @@ class _BaseReader(Generic[_F]):
             a file with several grids can hold cells of different resolutions in one column: compare or join
             data of different resolutions only after ``h3_cell_to_parent`` to the coarser one. In the table the
             ``h3`` column comes after the ``geometry`` column, if any.
+        h3_method : {"point", "conservative"}, default "point"
+            ``"point"`` is the ``h3_resolution`` above: a row per grid point. ``"conservative"`` remaps every message
+            to the hexagons by area: one row per hexagon that overlaps the grid, with the identifying columns of the
+            message, then ``Latitudes`` / ``Longitudes`` (the centre of the hexagon), ``Values`` (the mean of the cells
+            overlapping it, weighted by the area of the overlap, over the cells with a value; null where there is
+            none), ``coverage`` (the area of those cells inside the hexagon divided by its area: 1 inside the grid,
+            less at the edge of a regional grid and where values are missing) and ``h3``, sorted by ``h3`` within a
+            message. ``Values * coverage * area`` summed over the hexagons is the sum of ``value * area`` over the
+            cells: use it for quantities that are summed (precipitation, fluxes). It needs ``h3_resolution`` and a
+            structured grid (a 2-D layout, as for ``geometry="polygon"``), and can not be combined with
+            ``with_locations``, ``with_shapes``, ``with_h3`` or ``geometry``: ValueError. See
+            `gribtoarrow.h3.remap_conservative`.
         names : {"legacy", "v1"}, optional
             The column names, see `gribtoarrow.set_column_names`; defaults to that setting. ``"v1"`` names the
             coordinates and the value ``latitude`` / ``longitude`` / ``value`` on every path (the grid point the
@@ -2103,9 +2180,20 @@ class _BaseReader(Generic[_F]):
             _geometry._check_encoding(geometry, polygons=self._cell_polygons)
         _geometry._check_point(geometry_point)
         h3_resolution = _h3._check_reader_resolution(h3_resolution)
+        conservative = _h3._check_method(h3_method) == "conservative"
+        if conservative:
+            self._check_conservative(h3_resolution, with_locations, geometry)
         names = _names.resolve(names)
         lons = _longitudes.resolve(longitudes)
         use_locations = self._selects_points() if with_locations is None else with_locations
+
+        if conservative:
+            assert h3_resolution is not None
+            resolution = h3_resolution
+            conserved = list(self.map(lambda m: self._conservative_table(m, resolution), max_workers=max_workers))
+            if not conserved:
+                return _names.apply(self._empty_conservative_table(), names, lons)
+            return _names.apply(pa.concat_tables(conserved), names, lons)
 
         def build(message: _F) -> pa.Table:
             table = self._geometry_table(self._field_table(message, use_locations), geometry, geometry_point, message)
@@ -2137,6 +2225,7 @@ class _BaseReader(Generic[_F]):
         geometry: _geometry.Encoding | None = None,
         geometry_point: _geometry.Point = "location",
         h3_resolution: _h3.H3Resolution | None = None,
+        h3_method: _h3.H3Method = "point",
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
     ) -> ParquetResult:
@@ -2200,6 +2289,10 @@ class _BaseReader(Generic[_F]):
         h3_resolution : int or "auto", optional
             As in `to_table`: a ``h3`` column (``uint64``) with the H3 hexagon of every row. With
             ``layout="normalized"`` it goes in the ``grid/`` table, next to the geometry.
+        h3_method : {"point", "conservative"}, default "point"
+            As in `to_table`: ``"conservative"`` writes one row per hexagon and message, the area-weighted remapping
+            of the grid cells (with a ``coverage`` column). Not with ``layout="normalized"``, locations, shapes or
+            ``geometry``.
         names : {"legacy", "v1"}, optional
             As in `to_table`. The ``grid/`` and ``values/`` tables of ``layout="normalized"`` use the same names.
         longitudes : {"normalised", "file", "both"}, optional
@@ -2254,6 +2347,7 @@ class _BaseReader(Generic[_F]):
             geometry=geometry,
             geometry_point=geometry_point,
             h3_resolution=h3_resolution,
+            h3_method=h3_method,
             names=_names.resolve(names),
             longitudes=_longitudes.resolve(longitudes),
         )

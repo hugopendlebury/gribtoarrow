@@ -467,10 +467,12 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     selection = parse_where(args.where)
     _check_match(_fields_kept(args.inputs, selection), args)
     h3_resolution = args.h3_resolution
+    # only passed when asked for: other readers of the CLI (not every one has the conservative remapping) keep working
+    options: dict[str, Any] = {"h3_method": args.h3_method} if args.h3_method != "point" else {}
     tables = [
         _read(
             path,
-            lambda: _open(path, selection).to_table(h3_resolution=h3_resolution),
+            lambda: _open(path, selection).to_table(h3_resolution=h3_resolution, **options),
             points=h3_resolution is not None,
         )
         for path in args.inputs
@@ -778,6 +780,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="add a column h3 (uint64) with the H3 hexagon of every row at resolution N (0 to 15), "
         "or 'auto' to pick one per grid",
+    )
+    convert.add_argument(
+        "--h3-method",
+        choices=("point", "conservative"),
+        default="point",
+        help="with --h3-resolution: 'point' (default) indexes every grid point; 'conservative' writes one row per "
+        "hexagon with the area-weighted mean of the grid cells overlapping it and a coverage column",
     )
     convert.set_defaults(handler=_cmd_convert)
 

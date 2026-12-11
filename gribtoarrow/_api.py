@@ -175,6 +175,7 @@ class FieldReader(Protocol[_F_co]):
         geometry: Literal["point", "wkb", "polygon", "polygon_wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
         h3_resolution: int | Literal["auto"] | None = None,
+        h3_method: Literal["point", "conservative"] = "point",
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
     ) -> pa.Table: ...
@@ -199,6 +200,7 @@ class FieldReader(Protocol[_F_co]):
         geometry: Literal["point", "wkb", "polygon", "polygon_wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
         h3_resolution: int | Literal["auto"] | None = None,
+        h3_method: Literal["point", "conservative"] = "point",
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
     ) -> ParquetResult: ...
