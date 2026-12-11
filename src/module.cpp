@@ -292,7 +292,6 @@ NB_MODULE(_core, m)
                 r.setLocations(std::move(inlats), std::move(inlons));
             }, "lat"_a, "lon"_a)
         .def("withEnabledStationFiltering", &GribReader::withEnabledStationFiltering, "enableFiltering"_a)
-        .def("withRepeatableIterator", &GribReader::withRepeatableIterator, "repeatable"_a)
         .def("setLocationOptions", [](GribReader& r, bool valid, std::optional<double> maxDistance, size_t neighbours,
                                       bool idw) {
                 GribReader::LocationOptions options;

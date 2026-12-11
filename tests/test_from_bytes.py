@@ -85,7 +85,7 @@ class TestFromBytes:
         assert expected.equals(got)
 
     def test_repeatable_iterator(self, resource):
-        reader = GribReader.from_bytes((resource / MIXED).read_bytes()).with_repeatable_iterator()
+        reader = GribReader.from_bytes((resource / MIXED).read_bytes())
         first = [describe(m) for m in reader]
         second = [describe(m) for m in reader]
         assert first == second

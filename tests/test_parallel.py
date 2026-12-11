@@ -139,7 +139,7 @@ class TestMap:
             reader.map(lambda m: m, prefetch=0)
 
     def test_repeatable_reader(self, resource):
-        reader = GribReader(str(resource / "gep01.t00z.pgrb2a.0p50.f003")).with_repeatable_iterator()
+        reader = GribReader(str(resource / "gep01.t00z.pgrb2a.0p50.f003"))
         first = list(reader.map(lambda m: m.get_grib_message_id(), max_workers=2))
         assert first == list(reader.map(lambda m: m.get_grib_message_id(), max_workers=2))
 

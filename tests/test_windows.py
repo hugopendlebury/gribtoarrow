@@ -498,7 +498,7 @@ def test_run_totals_labelled_instantaneous():
 
 
 def test_the_reader_is_left_as_it_was():
-    reader = GribReader(ECMWF).with_repeatable_iterator()
+    reader = GribReader(ECMWF)
     deaccumulate(reader, "tp")
     assert reader._derived is None
     assert len(list(reader)) == 13
