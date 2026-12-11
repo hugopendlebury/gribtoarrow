@@ -35,7 +35,7 @@ import pyarrow as pa
 import pyarrow.compute as _pc
 import pyarrow.dataset as _pads
 
-from . import _longitudes, _parquet, _zarr_locations
+from . import _longitudes, _missing, _parquet, _zarr_locations
 from . import _names as colnames
 from ._core import ArrowGenericException
 from ._located import (
@@ -48,6 +48,7 @@ from ._located import (
     repeat_string,
 )
 from ._longitudes import Longitudes
+from ._missing import Missing
 from ._names import ColumnNames
 from ._reader import _ID_FIELDS, _BaseReader, _prepend_identity, _to_table
 from ._table_requirements import (
@@ -501,7 +502,7 @@ class TableField:
             columns[name] = part if indexes is None else part.take(indexes)
         return pa.table(columns)
 
-    def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
+    def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None) -> pa.Table:
         """
         The data of the field.
 
@@ -528,7 +529,16 @@ class TableField:
         if values is not None:
             columns[colnames.GRID_VALUE] = values
         table = _located_carried(pa.table(columns), self._carried() if self._reader._carry else None)
-        return colnames.apply(table, colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader))
+        return colnames.apply(
+            table,
+            colnames.resolve(names, self._reader),
+            _longitudes.resolve(longitudes, self._reader),
+            self._missing_value(missing),
+        )
+
+    def _missing_value(self, missing: Missing | None) -> float | None:
+        """What the missing points are replaced with (None: they stay null); a table has no marker for ``"file"``."""
+        return _missing.replacement(_missing.resolve(missing, self._reader), lambda: None)
 
     def _gather(self, indexes: pa.Array) -> pa.Array | None:
         """The values at the grid positions ``indexes`` (int64), null where missing; None without a value column."""
@@ -548,7 +558,7 @@ class TableField:
         return (self.parameter_id, self.member, self.reference_time or valid, valid)
 
     def get_data_with_locations(
-        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
+        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None
     ) -> pa.Table:
         """
         The values at the locations given to `TableReader.with_locations` which are inside the grid.
@@ -558,7 +568,10 @@ class TableField:
         valid time. See `ZarrField.get_data_with_locations`.
         """
         return colnames.apply(
-            self._data_with_locations(), colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+            self._data_with_locations(),
+            colnames.resolve(names, self._reader),
+            _longitudes.resolve(longitudes, self._reader),
+            self._missing_value(missing),
         )
 
     def _data_with_locations(self) -> pa.Table:
@@ -567,11 +580,14 @@ class TableField:
         table = data_with_locations(located, self._gather, self._head(), reader._location_options, self._carry())
         return reader._with_local_time(table)
 
-    def get_data_in_shapes(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
+    def get_data_in_shapes(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None) -> pa.Table:
         """The values at the grid points inside the shapes given to `TableReader.with_shapes`; the columns of
         `GribMessage.get_data_in_shapes`."""
         return colnames.apply(
-            self._data_in_shapes(), colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+            self._data_in_shapes(),
+            colnames.resolve(names, self._reader),
+            _longitudes.resolve(longitudes, self._reader),
+            self._missing_value(missing),
         )
 
     def _data_in_shapes(self) -> pa.Table:
@@ -614,6 +630,10 @@ class TableReader(_BaseReader[TableField]):
         The longitudes of everything this reader and its fields produce, unless a call says otherwise.
     names : {"legacy", "v1"}, optional
         The column names, as ``longitudes``.
+    missing : {"null", "file"} or float, optional
+        What a point missing under a GRIB bitmap holds in the tables of this reader (see `gribtoarrow.get_defaults`
+        for the default): null or a number, as ``longitudes``. A table has no missing value marker: ``"file"`` is
+        the same as ``"null"``. The nulls of the value column are what is replaced.
     keep : sequence of str, optional
         Columns of the table to carry into the results: `get_data` / `to_table` (after the value) and, with
         `with_locations` / `with_shapes`, the columns of the grid point of each row (after ``value`` and ``rank``).
@@ -654,10 +674,11 @@ class TableReader(_BaseReader[TableField]):
         radius: float | None = None,
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
+        missing: Missing | None = None,
         keep: Sequence[str] | None = None,
         variables: Mapping[str, str | Mapping[str, Any]] | None = None,
     ) -> None:
-        self._init_state(longitudes, names)
+        self._init_state(longitudes, names, missing)
         if radius is not None and (isinstance(radius, bool) or not isinstance(radius, (int, float)) or not radius > 0):
             raise ValueError(f"radius must be a positive number of km, got {radius!r}")
         self.radius = _zarr_locations.DEFAULT_RADIUS_KM if radius is None else float(radius)
@@ -999,13 +1020,13 @@ class TableReader(_BaseReader[TableField]):
         schema["level"] = self._level_type()
         return schema
 
-    def _format_field_table(self, field: TableField, with_locations: bool) -> pa.Table:
+    def _format_field_table(self, field: TableField, with_locations: bool, missing: Missing = "null") -> pa.Table:
         if not with_locations:
-            data = field.get_data(names="legacy", longitudes="file")
+            data = field.get_data(names="legacy", longitudes="file", missing=missing)
         elif self._shapes is not None:
-            data = field.get_data_in_shapes(names="legacy", longitudes="file")
+            data = field.get_data_in_shapes(names="legacy", longitudes="file", missing=missing)
         else:
-            data = field.get_data_with_locations(names="legacy", longitudes="file")
+            data = field.get_data_with_locations(names="legacy", longitudes="file", missing=missing)
         n = data.num_rows
         for name in self._carry:
             if name in _ID_FIELDS:

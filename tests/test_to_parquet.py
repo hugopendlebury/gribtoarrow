@@ -276,11 +276,11 @@ class TestExistingAndAtomicity:
         real = reader_module._message_table
         calls = []
 
-        def failing(message, with_locations):
+        def failing(message, with_locations, *rest):
             calls.append(1)
             if len(calls) == 6:
                 raise RuntimeError("injected failure")
-            return real(message, with_locations)
+            return real(message, with_locations, *rest)
 
         monkeypatch.setattr(reader_module, "_message_table", failing)
         path = str(resource / "multi_version_multi_grids.grib")
@@ -296,10 +296,10 @@ class TestExistingAndAtomicity:
         (out / "old.txt").write_text("old")
         real = reader_module._message_table
 
-        def failing(message, with_locations):
+        def failing(message, with_locations, *rest):
             if message.get_grib_message_id() == 5:
                 raise RuntimeError("injected failure")
-            return real(message, with_locations)
+            return real(message, with_locations, *rest)
 
         monkeypatch.setattr(reader_module, "_message_table", failing)
         with pytest.raises(RuntimeError):
