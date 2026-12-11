@@ -256,3 +256,78 @@ def test_with_repeatable_iterator_true_is_deprecated_but_harmless():
     assert any(issubclass(w.category, DeprecationWarning) for w in caught)
     assert len(list(reader)) == 12
     assert len(list(reader)) == 12
+
+
+# 11. a pass is its own iterator: iter(pass) carries on, iter(reader) starts again
+
+
+def _ids(fields):
+    return [(f.get_short_name(), f.get_step(), f.level, f.valid_time) for f in fields]
+
+
+@pytest.mark.parametrize("source", ["file", "bytes"])
+def test_a_pass_carries_on_after_the_fields_taken_from_it(source):
+    reader = GribReader(MULTI) if source == "file" else GribReader.from_bytes(MULTI.read_bytes())
+    everything = _ids(reader)
+
+    it = iter(reader)
+    first = next(it)
+    rest = list(it)  # iter(it) is it: no rewind
+
+    assert iter(it) is it
+    assert len(rest) == 11
+    assert _ids([first, *rest]) == everything
+
+
+def test_skipping_the_first_field_in_a_for_loop():
+    reader = GribReader(MULTI)
+    it = iter(reader)
+    next(it)
+    assert sum(1 for _ in it) == 11
+
+
+def test_each_iter_of_the_reader_is_a_new_pass():
+    reader = GribReader(MULTI)
+    first, second = iter(reader), iter(reader)
+    assert first is not second
+    assert len(list(second)) == 12
+
+
+def test_an_abandoned_pass_raises_instead_of_reading_another_pass():
+    reader = GribReader(MULTI)
+    old = iter(reader)
+    next(old)
+    assert len(list(reader)) == 12  # a new pass rewinds the reader
+    with pytest.raises(RuntimeError, match="abandoned"):
+        next(old)
+
+
+def test_a_finished_pass_stays_finished():
+    reader = GribReader(MULTI)
+    it = iter(reader)
+    assert len(list(it)) == 12
+    assert list(it) == []
+    assert len(list(reader)) == 12
+
+
+def test_next_of_the_reader_is_deprecated_and_continues_its_pass():
+    reader = GribReader(MULTI)
+    everything = _ids(reader)
+    with pytest.warns(DeprecationWarning):
+        taken = [next(reader) for _ in range(12)]
+    assert _ids(taken) == everything
+    with pytest.warns(DeprecationWarning), pytest.raises(StopIteration):
+        next(reader)
+
+
+def test_a_pass_with_derived_fields_carries_on():
+    reader = GribReader(ECMWF).with_derived(gta.deaccumulated("tp"))
+
+    def ids(fields):
+        return [(type(f).__name__, f.variable, f.step, f.valid_time) for f in fields]
+
+    everything = ids(reader)
+    assert any(name == "DerivedField" for name, *_ in everything)
+    it = iter(reader)
+    first = next(it)
+    assert ids([first, *it]) == everything

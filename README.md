@@ -1825,7 +1825,7 @@ eccodes handle alive for as long as you hold it. Fluent methods configure the re
     longitude of the grid point in [-180, 180) (`longitudes="file"`: as the file stores it, see "Output longitudes").
   - A value equal to the message's `missingValue` is returned as null only when the message has a bitmap.
 - **`with_conversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
-- Every reader can be iterated any number of times (each pass restarts at the first message); a source which cannot seek (e.g. a pipe) can be read once, a second pass raises `GribException`. `with_repeatable_iterator()` is deprecated and does nothing (it emits a `DeprecationWarning`; `repeatable=False` raises `ValueError`).
+- Every reader can be iterated any number of times: each `iter(reader)` (a `for` loop, `list()`, `to_table()` ...) starts a new pass from the first message. A pass is its own iterator, so `it = iter(reader); header = next(it); for m in it: ...` carries on after the first message; a pass abandoned for a later one raises `RuntimeError` if advanced, and `next(reader)` is deprecated (use `next(iter(reader))`). Each pass restarts at the first message; a source which cannot seek (e.g. a pipe) can be read once, a second pass raises `GribException`. `with_repeatable_iterator()` is deprecated and does nothing (it emits a `DeprecationWarning`; `repeatable=False` raises `ValueError`).
 
 Release wheels and `pip install` builds release the GIL while decoding, so threads scale, and the bundled eccodes is built with
 its thread support (`ENABLE_ECCODES_THREADS`). Thread safety:
