@@ -199,6 +199,7 @@ def test_a_partitioned_directory_written_by_to_parquet_reads_back(tmp_path):
 
 
 def test_check_of_a_complete_pipeline_is_ok():
+    pytest.importorskip("tzfpy")  # local_time=True looks the zones up
     reader = TableReader(long_table(site=lambda n: pa.array(sites(n))), keep=["point"])
     reader = reader.where(variable="t").with_locations(STATIONS, local_time=True)
     check = reader.check()
@@ -337,6 +338,7 @@ def test_nearest_only_reads_the_grid_the_value_and_the_identity(pruned_path, sca
 
 
 def test_nearest_and_local_time_read_the_same_columns(pruned_path, scans):
+    pytest.importorskip("tzfpy")  # local_time=True looks the zones up
     reader = TableReader(pruned_path).with_locations(STATIONS, local_time=True)
     out = reader.to_table()
     assert set(scans[0]) == IDENTITY_AND_GRID
