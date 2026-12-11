@@ -530,6 +530,7 @@ gta.open("ecmwf.grib2").with_derived(
     gta.deaccumulated("tp", interval=6),                       # 0-6, 6-12 ...
     gta.deaccumulated("tp", rate=True),                        # avg_tprate, kg m**-2 s**-1
     gta.averaged("tcc"),                                       # time-weighted means of avg fields
+    gta.averaged("2t", interval=24, method="both"),            # daily avg_2t and midrange_2t (below)
     gta.combined_extremes("mx2t", interval=24),                # max of the max fields in each day
     original="drop",                                           # yield the derived fields in place of their inputs
 ).to_table()
@@ -603,6 +604,29 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
 - **Means and extremes.** `averaged` works on `mean x window length`, so the GFS mean over 9-12 h is
   `(6 * avg(6-12) - 3 * avg(6-9)) / 3`. A max / min window can only be combined from the windows inside it, so
   `combined_extremes` needs `interval=` or `cumulative=True`.
+- **Mean temperature (and other instantaneous variables).** `averaged` / `time_mean` give two kinds of mean;
+  `method=` picks one or both:
+
+  ```python
+  daily = gta.time_mean("ecmwf.grib2", "2t", interval=24)                      # avg_2t: the time mean
+  gfs = [f"gfs.t00z.pgrb2.0p25.f{step:03d}" for step in range(0, 25, 3)]
+  daily = gta.time_mean(gfs, "2t", interval=24, method="midrange")              # midrange_2t: (max + min) / 2
+  daily = gta.time_mean("ecmwf.grib2", "2t", interval=24, method="both")       # both, told apart by shortName
+  ```
+
+  - **`method="time"`** (the default) averages the instantaneous fields of a named variable (`2t` every hour) by
+    the trapezoidal rule: each time between two steps counts the mean of their values, so uneven steps (hourly,
+    then 3 hourly) weigh by the time they cover. The result is ecCodes' time-mean parameter where there is one
+    (`2t` gives `avg_2t`, 228004; 23 variables, listed in `gribtoarrow/_means.py` and checked against ecCodes), in the
+    same units, `stepType` `avg`. A window needs a field at its start and its end; a missing step inside it is
+    bridged linearly.
+  - **`method="midrange"`** gives `(max + min) / 2` of the variable's max and min fields over each window: for `2t`
+    ECMWF `mx2t`, `mx2t3`, `mx2t6`, `mx2t24` with their `mn2t*`, and NCEP `tmax` / `tmin`. `extremes=("max name",
+    "min name")` names them for another variable. Many climate records and degree-day calculations use this
+    convention, and it is the only mean a source holding only max / min fields gives. It is not the time mean,
+    though, and how far apart they are depends on the shape of the day's curve. It is named `midrange_<variable>`
+    with a null `parameterId` (no ecCodes parameter is a midrange), `stepType` `midrange`.
+  - **Days.** `interval=24` windows start at the run's start: UTC days for a 00 UTC run, not local days.
 - **Zarr.** The other fields of a window are the same array at other lead times. When the store does not record where
   a window starts, `window="since_start"`, `"per_step"` or `"buckets:N"` says how it accumulates.
 - **Tables.** `deaccumulate(table, "tp")` takes a `to_table()` result with the `startStep` column (several files
@@ -1637,7 +1661,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
   applied before decoding: to the coordinates of a Zarr store, and to the message metadata for GRIB (`GribReader.where`, new). `sel`
   selects Zarr dimensions by coordinate value.
 - **Time windows:** fields have `start_step` and `step_type` (`instant`, `accum`, `avg`, `max`, `min`: ecCodes `startStep` / `stepType`, or CF `cell_methods` / cfgrib's `GRIB_stepType` on Zarr), and `GribMessage.get_step_range()` gives the `stepRange` (`0-6`). `to_table` / `to_parquet` have a new `startStep` column after `step`, so a `0-6` and a `5-6` accumulation with the same end step can be told apart, and `where(step_type="accum")` / `where(start_step=...)` select on them before decoding. `step` is the end of the window.
-- **De-accumulation:** `reader.with_derived(gta.deaccumulated("tp"))` yields the amount in each window next to the messages, whether the file has run totals (ECMWF), 6 hour buckets (GFS, finding the previous step's file in the same directory) or both (HRRR). It streams, decoding each derived field's inputs by byte offset only when asked, and never differences across a missing step (`on_gap=`). `averaged` and `combined_extremes` do the same for means and max / min. `deaccumulate`, `time_mean` and `time_extremes` collect the derived fields into a table. See "Accumulations, time means and extremes".
+- **De-accumulation:** `reader.with_derived(gta.deaccumulated("tp"))` yields the amount in each window next to the messages, whether the file has run totals (ECMWF), 6 hour buckets (GFS, finding the previous step's file in the same directory) or both (HRRR). It streams, decoding each derived field's inputs by byte offset only when asked, and never differences across a missing step (`on_gap=`). `averaged` and `combined_extremes` do the same for means and max / min. `deaccumulate`, `time_mean` and `time_extremes` collect the derived fields into a table. `time_mean(source, "2t", interval=24, method="time" | "midrange" | "both")` gives daily mean temperature as the time mean of the instantaneous fields (`avg_2t`), as `(max + min) / 2` of the max / min fields (`midrange_2t`), or both. See "Accumulations, time means and extremes".
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".
