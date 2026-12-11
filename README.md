@@ -752,11 +752,11 @@ ratio = gta.snow_to_liquid_ratio(t2m_kelvin)                  # just the maths
 - **Not included.** Snowfall from total precipitation times the snow fraction of the type fields, where a source has
   no snowfall field, is not implemented: it needs the windows of `tp` and of the type to line up.
 
-### Humidity, dewpoint, wind chill and heat index
+### Humidity, temperature indices and potential temperature
 
-`relative_humidity`, `dewpoint`, `wind_chill` and `heat_index` pair the fields they need as `wind` pairs u and v (same
-grid point, level, time, step and member) and return one column, `relative_humidity` in %, or `dewpoint`, `wind_chill`
-or `heat_index` in K, with the columns of `to_table`:
+`relative_humidity`, `dewpoint`, `wind_chill`, `heat_index`, `apparent_temperature`, `potential_temperature` and
+`equivalent_potential_temperature` pair the fields they need as `wind` pairs u and v (same grid point, level, time, step
+and member) and return one column, `relative_humidity` in %, or the variable's name in K, with the columns of `to_table`:
 
 ```python
 import gribtoarrow as gta
@@ -777,6 +777,14 @@ hi = gta.heat_index(reader, dewpoint="2d")                                 # fro
 for part in gta.wind_chill_fields(reader): ...                             # one table per time / step / member
 feels = gta.wind_chill_temperature(t_kelvin, speed_m_s)                    # the maths on arrays (K, m/s; K, %)
 feels = gta.heat_index_temperature(t_kelvin, rh_percent)
+at = gta.apparent_temperature(reader)                                      # Steadman, from 2t, 2r, 10u and 10v
+at = gta.apparent_temperature(reader, method="nws", dewpoint="2d", wind_speed="10si")
+theta = gta.potential_temperature(reader)                                  # from t and the level's pressure
+theta = gta.potential_temperature(reader, "2t", pressure="sp")             # or a pressure field
+theta_e = gta.equivalent_potential_temperature(reader, phase="mixed")      # from t and r (ECMWF / NCEP levels)
+theta_e = gta.equivalent_potential_temperature(reader, specific_humidity="q")   # or dewpoint="d"
+w = gta.mixing_ratio_from_specific_humidity(q)                             # arrays: kg/kg, and the inverse
+q = gta.specific_humidity_from_mixing_ratio(w)
 ```
 
 - **Formula.** The saturation vapour pressure is the IFS's (Tetens' form with Buck's coefficients, ECMWF IFS
@@ -811,7 +819,42 @@ feels = gta.heat_index_temperature(t_kelvin, rh_percent)
   `RH > 85 %` and `80 <= T <= 87 degF`. Unlike the wind chill it is never null for lack of a domain (below 80 degF the NWS
   uses the simple formula, which is close to the temperature), but it is meant for warm conditions: do not read it for
   cool weather. `dewpoint="2d"` gives the relative humidity from the dewpoint, over water, instead of reading `2r`.
-- **Not yet.** Apparent temperature (the rest of #54) is to follow.
+- **Apparent temperature.** `method="steadman"` (the default) is Steadman's index (1994, *Aust. Meteor. Mag.* 43, 1-16) in
+  the form of the Australian Bureau of Meteorology (shade, no radiation): `AT = Ta + 0.33 e - 0.70 ws - 4.00`, with `Ta`
+  in degC, `ws` the 10 m wind in m/s and `e = RH / 100 * es(Ta)` the water vapour pressure in hPa. It is defined for every
+  input. The BoM computes `es` as `6.105 exp(17.27 Ta / (237.7 + Ta))`; here it is the IFS's, which differs by less than
+  0.5 % from -10 to +40 degC, at most 0.12 K in `AT`. `method="nws"` is the NWS / NDFD apparent temperature: the wind
+  chill where `T <= 50 degF` and the wind is more than 3 mph, the heat index where `T >= 80 degF`, otherwise the air
+  temperature (so the wind chill domain is that of `wind_chill`: 10 degC, 4.8 km/h; between 4.8 km/h and 3 mph the NWS
+  gives the temperature). The temperature and humidity (2 m) are paired with the wind (10 m) by time, step and member, not
+  level. `dewpoint="2d"` replaces the relative humidity (the humidity over water), `wind_speed="10si"` replaces u and v.
+  The column is `apparent_temperature`, in K, null where an input is null or NaN. `apparent_temperature_from` is the maths on
+  arrays. MetPy's `apparent_temperature` is the NWS one.
+- **Mixing ratio.** `mixing_ratio_from_specific_humidity` (`w = q / (1 - q)`) and `specific_humidity_from_mixing_ratio`
+  (`q = w / (1 + w)`) are array functions in kg/kg; null for null or NaN, and for `q >= 1` (or `w <= -1`), which is not
+  physical. There is no table form: the equivalent potential temperature takes `specific_humidity=` directly.
+- **Potential temperature.** `potential_temperature` is `T (100000 / p)^kappa` with `kappa = R_dry / cp_dry = 2/7`
+  (the IFS's `cp_dry = 3.5 R_dry`) and a reference pressure of 1000 hPa. `pressure="level"` (the default) is the level of
+  `isobaricInhPa` / `isobaricInPa` fields, or name a pressure field, e.g. `"sp"` with `"2t"` (paired without the level,
+  as for the humidity). The column is `potential_temperature`, in K; null where the pressure is not positive.
+- **Equivalent potential temperature.** `equivalent_potential_temperature` is Bolton's (1980, *Mon. Wea. Rev.* 108,
+  1046-1053) equation 39, `T (1000 / p)^(0.2854 (1 - 0.28e-3 r)) exp((3.376 / T_L - 0.00254) r (1 + 0.81e-3 r))`, with `r`
+  the mixing ratio in g/kg, `p` in hPa and the temperature of the lifting condensation level `T_L = 1 / (1 / (Td - 56) + ln(T /
+  Td) / 800) + 56` (his equation 15). The humidity is one of the relative humidity (the default `"r"`, with `phase=`
+  as for `dewpoint`), `dewpoint=` or `specific_humidity=`, all turned into a vapour pressure `e` and a dewpoint
+  `Td` by the functions above, then `r = eps e / (p - e)`. Bolton's saturation vapour pressure is not used: the IFS's is,
+  which changes the result by less than 0.1 K for realistic soundings compared with MetPy, which uses Bolton's own
+  `es` and his equation 43 for the result; for hot saturated air at 500 hPa (300 K) it is 1 K. Bolton gives 0.3 K for
+  the accuracy of equation 39. The column is `equivalent_potential_temperature`, in K; null where an input is null or the
+  pressure is not above the vapour pressure. Dry air (a humidity of 0, or the slightly negative `q` of model output)
+  gives equation 39 with a mixing ratio of 0, `T (1000 / p)^0.2854`.
+- **Checked against MetPy** (dev only, not a dependency): the tests compare these functions with MetPy's when it is
+  installed and skip without it. The differences are those of the saturation vapour pressure formulas: the dewpoint
+  0.14 K, the relative humidity 0.2 % points, the equivalent potential temperature 0.07 K; the mixing ratio and the
+  potential temperature agree to rounding, and so do the wind chill, the heat index (away from the 80 degF switch,
+  where MetPy's differs by up to 0.7 K) and the NWS apparent temperature.
+- **Not included.** The `reader.with_derived(...)` form of these variables, and the ecCodes `shortName` / `paramId` on
+  the output, are to follow.
 
 ### Geometry for maps and GIS (GeoArrow, GeoParquet)
 
@@ -1802,7 +1845,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
   selects Zarr dimensions by coordinate value.
 - **Time windows:** fields have `start_step` and `step_type` (`instant`, `accum`, `avg`, `max`, `min`: ecCodes `startStep` / `stepType`, or CF `cell_methods` / cfgrib's `GRIB_stepType` on Zarr), and `GribMessage.get_step_range()` gives the `stepRange` (`0-6`). `to_table` / `to_parquet` have a new `startStep` column after `step`, so a `0-6` and a `5-6` accumulation with the same end step can be told apart, and `where(step_type="accum")` / `where(start_step=...)` select on them before decoding. `step` is the end of the window.
 - **De-accumulation:** `reader.with_derived(gta.deaccumulated("tp"))` yields the amount in each window next to the messages, whether the file has run totals (ECMWF), 6 hour buckets (GFS, finding the previous step's file in the same directory) or both (HRRR). It streams, decoding each derived field's inputs by byte offset only when asked, and never differences across a missing step (`on_gap=`). `averaged` and `combined_extremes` do the same for means and max / min. `deaccumulate`, `time_mean` and `time_extremes` collect the derived fields into a table. `time_mean(source, "2t", interval=24, method="time" | "midrange" | "both")` gives daily mean temperature as the time mean of the instantaneous fields (`avg_2t`), as `(max + min) / 2` of the max / min fields (`midrange_2t`), or both. See "Accumulations, time means and extremes". `degree_days` / `time_degree_days` turn the daily mean temperature into heating or cooling degree days (`hdd_2t`, `cdd_2t`) for any base in degC, degF or K.
-- **Relative humidity, dewpoint, wind chill and heat index:** `relative_humidity` / `dewpoint` (and their `*_fields` streaming forms) pair temperature with dewpoint, relative humidity or specific humidity (with the level's pressure or a pressure field), using the IFS's saturation vapour pressure over water, ice or the mixed phase. `wind_chill` (JAG/TI index of the NWS and Environment Canada, from 2t and 10u / 10v or a wind speed; null above 10 degC or at 4.8 km/h and less) and `heat_index` (NWS algorithm, from 2t with 2r or 2d) follow the same pattern. See "Humidity, dewpoint, wind chill and heat index".
+- **Derived thermodynamic variables:** `relative_humidity` / `dewpoint` (and their `*_fields` streaming forms) pair temperature with dewpoint, relative humidity or specific humidity (with the level's pressure or a pressure field), using the IFS's saturation vapour pressure over water, ice or the mixed phase. `wind_chill` (JAG/TI index of the NWS and Environment Canada, from 2t and 10u / 10v or a wind speed; null above 10 degC or at 4.8 km/h and less) and `heat_index` (NWS algorithm, from 2t with 2r or 2d) follow the same pattern, as do `apparent_temperature` (Steadman as the BoM, or the NWS: wind chill, heat index, else the temperature), `potential_temperature` and `equivalent_potential_temperature` (Bolton 1980), with the array functions `mixing_ratio_from_specific_humidity` and `specific_humidity_from_mixing_ratio`. See "Humidity, temperature indices and potential temperature".
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".

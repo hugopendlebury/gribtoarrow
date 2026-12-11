@@ -19,6 +19,16 @@ Wind chill and heat index
 and Environment Canada in 2001); ``heat_index_temperature`` is the NWS heat index (Rothfusz 1990, with the NWS
 adjustments: https://www.wpc.ncep.noaa.gov/html/heatindex_equation.shtml). Both are temperatures ("feels like") in K.
 
+Apparent temperature, mixing ratio, potential and equivalent potential temperature
+------------------------------------------------------------------------------------
+``apparent_temperature_from`` is either Steadman's (1994) index in the form of the Australian Bureau of Meteorology
+(``Ta + 0.33 e - 0.70 ws - 4.00``, shade, no radiation) or the NWS / NDFD one (wind chill in the cold, heat index in the
+heat, the temperature between). ``potential_temperature_from`` is ``T (100000 / p)**kappa`` with ``kappa = R_dry /
+cp_dry = 2/7`` (the IFS's ``cp_dry = 3.5 R_dry``), and ``equivalent_potential_temperature_from`` is Bolton's (1980,
+Mon. Wea. Rev. 108, 1046-1053) equation 39 with the temperature of the lifting condensation level of equation 15.
+Bolton's own fits of the saturation vapour pressure are not used: the vapour pressure and the dewpoint are those of the
+formula above.
+
 The vapour pressure of a specific humidity ``q`` at pressure ``p`` is ``e = q p / (eps + (1 - eps) q)`` with ``eps =
 R_dry / R_vap = 287.0597 / 461.5250`` (the IFS constants).
 """
@@ -40,16 +50,27 @@ from ._wind import _as_float_array, _plain
 pc: Any = _pc
 
 __all__ = [
+    "apparent_temperature",
+    "apparent_temperature_fields",
+    "apparent_temperature_from",
     "dewpoint",
     "dewpoint_fields",
     "dewpoint_from_relative_humidity",
     "heat_index",
     "heat_index_fields",
     "heat_index_temperature",
+    "equivalent_potential_temperature",
+    "equivalent_potential_temperature_fields",
+    "equivalent_potential_temperature_from",
+    "mixing_ratio_from_specific_humidity",
+    "potential_temperature",
+    "potential_temperature_fields",
+    "potential_temperature_from",
     "relative_humidity",
     "relative_humidity_fields",
     "relative_humidity_from_dewpoint",
     "saturation_vapour_pressure",
+    "specific_humidity_from_mixing_ratio",
     "vapour_pressure_from_specific_humidity",
     "wind_chill",
     "wind_chill_fields",
@@ -57,6 +78,7 @@ __all__ = [
 ]
 
 Phase = Literal["water", "ice", "mixed"]
+Method = Literal["steadman", "nws"]
 
 _A1 = 611.21  # Pa
 _T0 = 273.16  # K
@@ -77,6 +99,13 @@ _PRESSURE_FACTORS = {"Pa": 1.0, "hPa": 100.0, "mb": 100.0, "millibar": 100.0}
 _LEVEL_PRESSURE = {"isobaricInhPa": "hPa", "isobaricInPa": "Pa"}
 _NULL = pa.scalar(None, pa.float64())
 _ZERO_C = 273.15  # K
+_KAPPA = 1.0 / 3.5  # R_dry / cp_dry, with the IFS's cp_dry = 3.5 R_dry
+_F50 = (
+    _ZERO_C + (50.0 - 32.0) / 1.8
+)  # K: NWS apparent temperature, wind chill up to 50 degF
+_F80 = _ZERO_C + (80.0 - 32.0) / 1.8  # K: heat index from 80 degF
+_MPH = 0.44704  # m s**-1
+_METHODS = ("steadman", "nws")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -297,6 +326,159 @@ def heat_index_temperature(temperature: Any, relative_humidity: Any) -> pa.Array
     return _no_nan(pc.add(pc.divide(pc.subtract(result, 32.0), 1.8), _ZERO_C))
 
 
+def _check_method(method: str) -> None:
+    if method not in _METHODS:
+        raise ValueError(f"method must be 'steadman' or 'nws', not {method!r}")
+
+
+def apparent_temperature_from(
+    temperature: Any,
+    relative_humidity: Any,
+    wind_speed: Any,
+    *,
+    method: Method = "steadman",
+) -> pa.Array:
+    """
+    The apparent temperature in K of an air temperature in K, a relative humidity in % and a 10 m wind speed in m s**-1.
+
+    ``method="steadman"`` (the default) is Steadman's (1994, *Aust. Meteor. Mag.* 43, 1-16) index in the form used
+    by the Australian Bureau of Meteorology (shade, no radiation), with ``Ta`` in degC, ``ws`` the wind speed at 10 m in
+    m s**-1 and ``e`` the water vapour pressure in hPa::
+
+        AT = Ta + 0.33 e - 0.70 ws - 4.00        e = RH / 100 * es_water(Ta)
+
+    BoM computes ``es`` as ``6.105 exp(17.27 Ta / (237.7 + Ta))``; here it is the module's (`saturation_vapour_pressure`
+    over water), which differs from it by less than 0.5 % from -10 to +40 degC (0.12 K in AT at most, for saturated
+    air at 40 degC), well within the accuracy of the index. It is defined everywhere.
+
+    ``method="nws"`` is the NWS / NDFD apparent temperature: the wind chill (`wind_chill_temperature`) where ``T <= 50``
+    degF and the wind is more than 3 mph (1.34 m s**-1), the heat index (`heat_index_temperature`) where ``T >= 80`` degF,
+    else the air temperature. The relative humidity is only used by the heat index.
+
+    Null where an input is null or NaN.
+    """
+    _check_method(method)
+    t, rh, v = (
+        _as_float_array(temperature),
+        _as_float_array(relative_humidity),
+        _as_float_array(wind_speed),
+    )
+    _same_length(t, rh, ("temperature", "relative_humidity"))
+    _same_length(t, v, ("temperature", "wind_speed"))
+    t, rh, v = _no_nan(t), _no_nan(rh), _no_nan(v)
+    valid = pc.and_(pc.and_(pc.is_valid(t), pc.is_valid(rh)), pc.is_valid(v))
+    if method == "steadman":
+        e = pc.multiply(
+            pc.multiply(saturation_vapour_pressure(t), pc.divide(rh, 100.0)), 0.01
+        )  # hPa
+        shift = pc.add(pc.multiply(e, 0.33), pc.multiply(v, -0.70))
+        return _no_nan(pc.add(pc.add(t, shift), -4.0))
+    cold = pc.fill_null(pc.and_(pc.less_equal(t, _F50), pc.greater(v, 3 * _MPH)), False)
+    hot = pc.fill_null(pc.greater_equal(t, _F80), False)
+    chill = wind_chill_temperature(
+        t, pc.if_else(cold, v, 0.0)
+    )  # null outside its domain
+    out = pc.if_else(hot, heat_index_temperature(t, rh), pc.if_else(cold, chill, t))
+    return _no_nan(pc.if_else(valid, out, _NULL))
+
+
+def mixing_ratio_from_specific_humidity(specific_humidity: Any) -> pa.Array:
+    """
+    The mixing ratio in kg kg**-1 of a specific humidity in kg kg**-1, ``w = q / (1 - q)``.
+
+    Null where the input is null or NaN, and where ``q >= 1`` (unphysical: no dry air).
+    """
+    q = _no_nan(_as_float_array(specific_humidity))
+    ok = pc.less(q, 1.0)
+    return pc.if_else(ok, pc.divide(q, pc.if_else(ok, pc.subtract(1.0, q), 1.0)), _NULL)
+
+
+def specific_humidity_from_mixing_ratio(mixing_ratio: Any) -> pa.Array:
+    """
+    The specific humidity in kg kg**-1 of a mixing ratio in kg kg**-1, ``q = w / (1 + w)``: the inverse of
+    `mixing_ratio_from_specific_humidity`.
+
+    Null where the input is null or NaN, and where ``w <= -1`` (the inverse of ``q >= 1``, unphysical).
+    """
+    w = _no_nan(_as_float_array(mixing_ratio))
+    ok = pc.greater(w, -1.0)
+    return pc.if_else(ok, pc.divide(w, pc.if_else(ok, pc.add(w, 1.0), 1.0)), _NULL)
+
+
+def potential_temperature_from(temperature: Any, pressure: Any) -> pa.Array:
+    """
+    The potential temperature in K of a temperature in K and a pressure in Pa, ``T (100000 / p)**kappa`` with ``kappa =
+    R_dry / cp_dry = 2/7`` (the IFS's ``cp_dry = 3.5 R_dry``; the reference pressure is 1000 hPa).
+
+    Null where an input is null or NaN, or the pressure is not positive.
+    """
+    t, p = _as_float_array(temperature), _as_float_array(pressure)
+    _same_length(t, p, ("temperature", "pressure"))
+    p = _no_nan(p)
+    ok = pc.greater(p, 0.0)
+    ratio = pc.divide(100000.0, pc.if_else(ok, p, 1.0))
+    return _no_nan(
+        pc.if_else(ok, pc.multiply(_no_nan(t), pc.power(ratio, _KAPPA)), _NULL)
+    )
+
+
+def equivalent_potential_temperature_from(
+    temperature: Any, dewpoint: Any, pressure: Any
+) -> pa.Array:
+    """
+    The equivalent potential temperature in K of a temperature and a dewpoint in K and a pressure in Pa: Bolton's
+    (1980, *Mon. Wea. Rev.* 108, 1046-1053) equation 39, with ``T`` in K, ``p`` in hPa and the mixing ratio ``r`` in
+    g kg**-1::
+
+        theta_e = T (1000 / p)**(0.2854 (1 - 0.28e-3 r)) exp((3.376 / T_L - 0.00254) r (1 + 0.81e-3 r))
+
+    and the temperature of the lifting condensation level from his equation 15, ``T_L = 1 / (1 / (Td - 56) + ln(T / Td) /
+    800) + 56``. The mixing ratio is ``r = eps e / (p - e)`` with ``e = es_water(Td)`` (`saturation_vapour_pressure`).
+
+    Bolton fitted his own saturation vapour pressure (``6.112 exp(17.67 T / (T + 243.5))`` hPa) to the equations, which
+    this function does not use: ``e`` and the dewpoint are those of the IFS formula, so a relative humidity or specific
+    humidity gives the same dewpoint here as elsewhere in the module. MetPy's, which uses Bolton's equation 43 and his
+    saturation vapour pressure, differs by 0.1 K or less for realistic soundings (see the tests; it is 1 K for saturated
+    air at 300 K and 500 hPa, which does not occur), against Bolton's stated accuracy of 0.3 K.
+
+    Null where an input is null or NaN, the pressure is not above the vapour pressure or the dewpoint is 56 K or less.
+    """
+    t, td, p = (
+        _no_nan(_as_float_array(temperature)),
+        _no_nan(_as_float_array(dewpoint)),
+        _no_nan(_as_float_array(pressure)),
+    )
+    _same_length(t, td, ("temperature", "dewpoint"))
+    _same_length(t, p, ("temperature", "pressure"))
+    e = saturation_vapour_pressure(td)
+    ok = pc.and_(pc.greater(pc.subtract(p, e), 0.0), pc.greater(td, 56.0))
+    ok = pc.fill_null(ok, False)
+    td_ok = pc.if_else(ok, td, 300.0)
+    p_ok = pc.if_else(ok, p, 100000.0)
+    e_ok = pc.if_else(ok, e, 1000.0)
+    r = pc.multiply(
+        pc.divide(pc.multiply(e_ok, _EPSILON), pc.subtract(p_ok, e_ok)), 1000.0
+    )  # g kg**-1
+    t_l = pc.add(
+        pc.divide(
+            1.0,
+            pc.add(
+                pc.divide(1.0, pc.subtract(td_ok, 56.0)),
+                pc.divide(pc.ln(pc.divide(t, td_ok)), 800.0),
+            ),
+        ),
+        56.0,
+    )
+    exponent = pc.multiply(
+        pc.subtract(pc.divide(3.376, t_l), 0.00254),
+        pc.multiply(r, pc.add(pc.multiply(r, 0.81e-3), 1.0)),
+    )
+    power = pc.multiply(pc.subtract(1.0, pc.multiply(r, 0.28e-3)), 0.2854)
+    dry = pc.multiply(t, pc.power(pc.divide(p_ok, 100.0), pc.negate(power)))
+    dry = pc.multiply(dry, pc.power(1000.0, power))
+    return _no_nan(pc.if_else(ok, pc.multiply(dry, pc.exp(exponent)), _NULL))
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Units
 
@@ -396,7 +578,7 @@ def _q_roles(specific_humidity: str, pressure: str) -> tuple[dict[str, str], boo
     )  # a surface pressure goes with fields at another level (2 m)
 
 
-def _vapour_pressure(
+def _pressure_pa(
     parts: Parts,
     base: pa.Table,
     values: dict[str, pa.Array],
@@ -404,11 +586,20 @@ def _vapour_pressure(
     pressure_units: str | None,
 ) -> pa.Array:
     if pressure == "level":
-        p = _level_pressure(base, pressure_units)
-    else:
-        p = _pascals(
-            values["pressure"], pressure_units or parts["pressure"][1], pressure
-        )
+        return _level_pressure(base, pressure_units)
+    return _pascals(
+        values["pressure"], pressure_units or parts["pressure"][1], pressure
+    )
+
+
+def _vapour_pressure(
+    parts: Parts,
+    base: pa.Table,
+    values: dict[str, pa.Array],
+    pressure: str,
+    pressure_units: str | None,
+) -> pa.Array:
+    p = _pressure_pa(parts, base, values, pressure, pressure_units)
     return vapour_pressure_from_specific_humidity(values["specific_humidity"], p)
 
 
@@ -492,6 +683,18 @@ def _dewpoint_plan(
     return _Plan(variables, levels, compute)
 
 
+def _speed(values: dict[str, pa.Array], wind_speed: str | None) -> pa.Array:
+    """The wind speed: the field, or ``sqrt(u**2 + v**2)``."""
+    if wind_speed is not None:
+        return values["wind_speed"]
+    return pc.sqrt(
+        pc.add(
+            pc.multiply(values["u"], values["u"]),
+            pc.multiply(values["v"], values["v"]),
+        )
+    )
+
+
 def _wind_chill_plan(
     temperature: str,
     u: str,
@@ -514,15 +717,7 @@ def _wind_chill_plan(
             parts["temperature"][1],
             temperature,
         )
-        if wind_speed is None:
-            speed = pc.sqrt(
-                pc.add(
-                    pc.multiply(values["u"], values["u"]),
-                    pc.multiply(values["v"], values["v"]),
-                )
-            )
-        else:
-            speed = values["wind_speed"]
+        speed = _speed(values, wind_speed)
         return base.append_column("wind_chill", wind_chill_temperature(t, speed))
 
     # 2 m temperature goes with 10 m wind
@@ -561,6 +756,153 @@ def _heat_index_plan(
         return base.append_column("heat_index", heat_index_temperature(t, rh))
 
     return _Plan(variables, True, compute)
+
+
+def _apparent_plan(
+    temperature: str,
+    relative_humidity: str,
+    u: str,
+    v: str,
+    dewpoint: str | None,
+    wind_speed: str | None,
+    method: Method,
+    temperature_units: str | None,
+) -> _Plan:
+    _check_method(method)
+    _check_units(temperature_units, None)
+    variables = {"temperature": temperature}
+    if dewpoint is not None:
+        variables["dewpoint"] = dewpoint
+    else:
+        variables["relative_humidity"] = relative_humidity
+    if wind_speed is None:
+        variables.update(u=u, v=v)
+    else:
+        variables["wind_speed"] = wind_speed
+
+    def compute(parts: Parts) -> pa.Table:
+        # 2 m temperature and humidity go with 10 m wind
+        base, values = _join(parts, "temperature", False, levels=False)
+        t = _kelvin(
+            values["temperature"],
+            temperature_units,
+            parts["temperature"][1],
+            temperature,
+        )
+        if dewpoint is None:
+            rh = values["relative_humidity"]
+        else:
+            td = _kelvin(
+                values["dewpoint"], temperature_units, parts["dewpoint"][1], dewpoint
+            )
+            rh = relative_humidity_from_dewpoint(t, td)
+        out = apparent_temperature_from(
+            t,
+            rh,
+            _speed(values, wind_speed),
+            method=method,
+        )
+        return base.append_column("apparent_temperature", out)
+
+    return _Plan(variables, False, compute)
+
+
+def _theta_roles(temperature: str, pressure: str) -> tuple[dict[str, str], bool]:
+    variables = {"temperature": temperature}
+    if pressure == "level":
+        return variables, True
+    variables["pressure"] = pressure
+    return variables, False
+
+
+def _potential_plan(
+    temperature: str,
+    pressure: str,
+    temperature_units: str | None,
+    pressure_units: str | None,
+) -> _Plan:
+    _check_units(temperature_units, pressure_units)
+    variables, levels = _theta_roles(temperature, pressure)
+
+    def compute(parts: Parts) -> pa.Table:
+        base, values = _join(parts, "temperature", False, levels=levels)
+        t = _kelvin(
+            values["temperature"],
+            temperature_units,
+            parts["temperature"][1],
+            temperature,
+        )
+        p = _pressure_pa(parts, base, values, pressure, pressure_units)
+        return base.append_column(
+            "potential_temperature", potential_temperature_from(t, p)
+        )
+
+    return _Plan(variables, levels, compute)
+
+
+def _equivalent_plan(
+    temperature: str,
+    relative_humidity: str,
+    dewpoint: str | None,
+    specific_humidity: str | None,
+    pressure: str,
+    phase: Phase,
+    temperature_units: str | None,
+    pressure_units: str | None,
+) -> _Plan:
+    _check_phase(phase)
+    _check_units(temperature_units, pressure_units)
+    if dewpoint is not None and specific_humidity is not None:
+        raise ValueError(
+            "give only one of dewpoint and specific_humidity (or neither, for the relative humidity)"
+        )
+    variables, levels = _theta_roles(temperature, pressure)
+    if dewpoint is not None:
+        variables["dewpoint"] = dewpoint
+    elif specific_humidity is not None:
+        variables["specific_humidity"] = specific_humidity
+    else:
+        variables["relative_humidity"] = relative_humidity
+
+    def compute(parts: Parts) -> pa.Table:
+        base, values = _join(parts, "temperature", False, levels=levels)
+        t = _kelvin(
+            values["temperature"],
+            temperature_units,
+            parts["temperature"][1],
+            temperature,
+        )
+        p = _pressure_pa(parts, base, values, pressure, pressure_units)
+        if dewpoint is not None:
+            td = _kelvin(
+                values["dewpoint"], temperature_units, parts["dewpoint"][1], dewpoint
+            )
+        elif specific_humidity is not None:
+            td = _dewpoint_of(
+                vapour_pressure_from_specific_humidity(values["specific_humidity"], p)
+            )
+        else:
+            td = dewpoint_from_relative_humidity(
+                t, values["relative_humidity"], phase=phase
+            )
+        out = equivalent_potential_temperature_from(t, td, p)
+        # dry air (a humidity of 0, or the slightly negative q of model output) has no dewpoint, but its theta_e is
+        # equation 39 with r = 0: T (1000 / p)**0.2854
+        humidity = next(
+            values[r]
+            for r in ("dewpoint", "specific_humidity", "relative_humidity")
+            if r in values
+        )
+        if dewpoint is None:
+            dry = pc.fill_null(pc.less_equal(humidity, 0.0), False)
+            ok = pc.fill_null(pc.greater(p, 0.0), False)
+            theta = pc.multiply(
+                t, pc.power(pc.divide(100000.0, pc.if_else(ok, p, 1.0)), 0.2854)
+            )
+            out = pc.if_else(pc.and_(dry, ok), theta, out)
+        return base.append_column("equivalent_potential_temperature", out)
+
+    return _Plan(variables, levels, compute)
 
 
 def _run(
@@ -977,6 +1319,324 @@ def heat_index_fields(
         reader,
         plan,
         "heat_index_fields",
+        max_workers,
+        with_locations,
+        names,
+        longitudes,
+    )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Apparent temperature
+
+
+def apparent_temperature(
+    source: Any,
+    temperature: str = "2t",
+    relative_humidity: str = "2r",
+    u: str = "10u",
+    v: str = "10v",
+    *,
+    dewpoint: str | None = None,
+    wind_speed: str | None = None,
+    method: Method = "steadman",
+    temperature_units: Literal["K", "degC"] | None = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> pa.Table:
+    """
+    The apparent temperature in K from the 2 m temperature, the 2 m relative humidity and the 10 m wind (see
+    `apparent_temperature_from` for the formulas).
+
+    Parameters
+    ----------
+    source : reader or pyarrow.Table
+        As for `relative_humidity`.
+    temperature, relative_humidity, u, v : str, default "2t", "2r", "10u" and "10v"
+        The variables of the temperature, the relative humidity (%) and the wind components (speed ``sqrt(u**2 +
+        v**2)``). The fields are paired by time, step and member, not level (2 m and 10 m, or ``surface`` in some
+        files).
+    dewpoint : str, optional
+        The variable of the dewpoint, e.g. ``"2d"``, instead of the relative humidity (not read then): the relative
+        humidity is that over water (`relative_humidity_from_dewpoint`).
+    wind_speed : str, optional
+        The variable of the wind speed (m s**-1), e.g. ``"10si"``, instead of ``u`` and ``v`` (not read then).
+    method : "steadman" or "nws", default "steadman"
+        Steadman's index (as the Australian Bureau of Meteorology), defined everywhere, or the NWS / NDFD one: wind
+        chill below 50 degF, heat index from 80 degF, the temperature between.
+    temperature_units : "K" or "degC", optional
+        Of the temperature and dewpoint fields. By default those of a reader's fields; a table has no units: K.
+    max_workers, with_locations, names, longitudes
+        As for `wind`.
+
+    Returns
+    -------
+    pyarrow.Table
+        The columns of ``to_table`` other than ``message_id``, ``shortName``, ``parameterId`` and the value (those of
+        the temperature field), then ``apparent_temperature`` (float64, K), null where an input is null or NaN.
+
+    Raises
+    ------
+    ValueError
+        As for `relative_humidity`, or if the method is not known.
+    """
+    plan = _apparent_plan(
+        temperature,
+        relative_humidity,
+        u,
+        v,
+        dewpoint,
+        wind_speed,
+        method,
+        temperature_units,
+    )
+    kwargs = dict(
+        temperature=temperature, relative_humidity=relative_humidity, u=u, v=v, dewpoint=dewpoint,
+        wind_speed=wind_speed, method=method, temperature_units=temperature_units, max_workers=max_workers,
+        with_locations=with_locations, names=names, longitudes=longitudes,
+    )  # fmt: skip
+    return _run(
+        source, plan, "apparent_temperature", kwargs, apparent_temperature_fields
+    )
+
+
+def apparent_temperature_fields(
+    reader: Any,
+    temperature: str = "2t",
+    relative_humidity: str = "2r",
+    u: str = "10u",
+    v: str = "10v",
+    *,
+    dewpoint: str | None = None,
+    wind_speed: str | None = None,
+    method: Method = "steadman",
+    temperature_units: Literal["K", "degC"] | None = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> Iterator[pa.Table]:
+    """Streams `apparent_temperature` of a reader: one table per group of fields (time, step, member), as soon as its
+    last field arrives, released after. The arguments are those of `apparent_temperature`."""
+    plan = _apparent_plan(
+        temperature,
+        relative_humidity,
+        u,
+        v,
+        dewpoint,
+        wind_speed,
+        method,
+        temperature_units,
+    )
+    yield from _stream(
+        reader,
+        plan,
+        "apparent_temperature_fields",
+        max_workers,
+        with_locations,
+        names,
+        longitudes,
+    )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Potential temperature
+
+
+def potential_temperature(
+    source: Any,
+    temperature: str = "t",
+    *,
+    pressure: str = "level",
+    temperature_units: Literal["K", "degC"] | None = None,
+    pressure_units: Literal["Pa", "hPa"] | None = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> pa.Table:
+    """
+    The potential temperature in K from the temperature and the pressure (see `potential_temperature_from`).
+
+    Parameters
+    ----------
+    source : reader or pyarrow.Table
+        As for `relative_humidity`.
+    temperature : str, default "t"
+        The variable of the temperature.
+    pressure : str, default "level"
+        As for `relative_humidity`: ``"level"`` for the pressure of the level (fields on ``isobaricInhPa`` /
+        ``isobaricInPa`` levels), or the variable of a pressure field, e.g. ``"sp"`` with ``temperature="2t"`` (paired
+        by time, step and member, not level).
+    temperature_units, pressure_units, max_workers, with_locations, names, longitudes
+        As for `relative_humidity`.
+
+    Returns
+    -------
+    pyarrow.Table
+        The columns of ``to_table`` other than ``message_id``, ``shortName``, ``parameterId`` and the value (those of
+        the temperature field), then ``potential_temperature`` (float64, K), null where an input is null or NaN or
+        the pressure is not positive.
+
+    Raises
+    ------
+    ValueError
+        As for `relative_humidity`.
+    """
+    plan = _potential_plan(temperature, pressure, temperature_units, pressure_units)
+    kwargs = dict(
+        temperature=temperature, pressure=pressure, temperature_units=temperature_units,
+        pressure_units=pressure_units, max_workers=max_workers, with_locations=with_locations, names=names,
+        longitudes=longitudes,
+    )  # fmt: skip
+    return _run(
+        source, plan, "potential_temperature", kwargs, potential_temperature_fields
+    )
+
+
+def potential_temperature_fields(
+    reader: Any,
+    temperature: str = "t",
+    *,
+    pressure: str = "level",
+    temperature_units: Literal["K", "degC"] | None = None,
+    pressure_units: Literal["Pa", "hPa"] | None = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> Iterator[pa.Table]:
+    """Streams `potential_temperature` of a reader: one table per group of fields (level, time, step, member), as
+    soon as its last field arrives, released after. The arguments are those of `potential_temperature`."""
+    plan = _potential_plan(temperature, pressure, temperature_units, pressure_units)
+    yield from _stream(
+        reader,
+        plan,
+        "potential_temperature_fields",
+        max_workers,
+        with_locations,
+        names,
+        longitudes,
+    )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Equivalent potential temperature
+
+
+def equivalent_potential_temperature(
+    source: Any,
+    temperature: str = "t",
+    relative_humidity: str = "r",
+    *,
+    dewpoint: str | None = None,
+    specific_humidity: str | None = None,
+    pressure: str = "level",
+    phase: Phase = "water",
+    temperature_units: Literal["K", "degC"] | None = None,
+    pressure_units: Literal["Pa", "hPa"] | None = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> pa.Table:
+    """
+    The equivalent potential temperature in K (Bolton 1980, see `equivalent_potential_temperature_from`) from the
+    temperature, the pressure and one humidity: the relative humidity (the default), the dewpoint or the specific
+    humidity.
+
+    Parameters
+    ----------
+    source : reader or pyarrow.Table
+        As for `relative_humidity`.
+    temperature, relative_humidity : str, default "t" and "r"
+        The variables of the temperature and the relative humidity (%).
+    dewpoint : str, optional
+        The variable of the dewpoint, e.g. ``"2d"``, instead of the relative humidity (not read then).
+    specific_humidity : str, optional
+        The variable of the specific humidity (kg kg**-1), e.g. ``"q"``, instead of the relative humidity (not read
+        then). Not with ``dewpoint``.
+    pressure : str, default "level"
+        As for `potential_temperature`, e.g. ``"sp"`` with ``temperature="2t"`` and ``dewpoint="2d"``.
+    phase : "water", "ice" or "mixed", default "water"
+        What the relative humidity is relative to, as for `dewpoint` (ECMWF and NCEP pressure level ``r`` are of the
+        mixed phase). Not used with ``dewpoint`` or ``specific_humidity``.
+    temperature_units, pressure_units, max_workers, with_locations, names, longitudes
+        As for `relative_humidity`.
+
+    Returns
+    -------
+    pyarrow.Table
+        The columns of ``to_table`` other than ``message_id``, ``shortName``, ``parameterId`` and the value (those of
+        the temperature field), then ``equivalent_potential_temperature`` (float64, K), null where an input is null or
+        NaN. Dry air (a relative or specific humidity of 0, or the slightly negative specific humidity of model
+        output) gives Bolton's equation 39 with a mixing ratio of 0, ``T (1000 / p)**0.2854``.
+
+    Raises
+    ------
+    ValueError
+        As for `relative_humidity`, or if both ``dewpoint`` and ``specific_humidity`` are given.
+    """
+    plan = _equivalent_plan(
+        temperature,
+        relative_humidity,
+        dewpoint,
+        specific_humidity,
+        pressure,
+        phase,
+        temperature_units,
+        pressure_units,
+    )
+    kwargs = dict(
+        temperature=temperature, relative_humidity=relative_humidity, dewpoint=dewpoint,
+        specific_humidity=specific_humidity, pressure=pressure, phase=phase, temperature_units=temperature_units,
+        pressure_units=pressure_units, max_workers=max_workers, with_locations=with_locations, names=names,
+        longitudes=longitudes,
+    )  # fmt: skip
+    return _run(
+        source,
+        plan,
+        "equivalent_potential_temperature",
+        kwargs,
+        equivalent_potential_temperature_fields,
+    )
+
+
+def equivalent_potential_temperature_fields(
+    reader: Any,
+    temperature: str = "t",
+    relative_humidity: str = "r",
+    *,
+    dewpoint: str | None = None,
+    specific_humidity: str | None = None,
+    pressure: str = "level",
+    phase: Phase = "water",
+    temperature_units: Literal["K", "degC"] | None = None,
+    pressure_units: Literal["Pa", "hPa"] | None = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> Iterator[pa.Table]:
+    """Streams `equivalent_potential_temperature` of a reader: one table per group of fields (level, time, step,
+    member), as soon as its last field arrives, released after. The arguments are those of
+    `equivalent_potential_temperature`."""
+    plan = _equivalent_plan(
+        temperature,
+        relative_humidity,
+        dewpoint,
+        specific_humidity,
+        pressure,
+        phase,
+        temperature_units,
+        pressure_units,
+    )
+    yield from _stream(
+        reader,
+        plan,
+        "equivalent_potential_temperature_fields",
         max_workers,
         with_locations,
         names,
