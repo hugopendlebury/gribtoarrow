@@ -106,7 +106,9 @@ def test_directory_with_locations_equals_the_memory_table(exported, multi):
     result = TableReader(exported).with_locations(locs, neighbours=2).to_table()
     assert result.num_rows == expected.num_rows > 0
     assert result.schema.equals(expected.schema)
-    assert canonical(result).equals(canonical(expected))
+    # (the export has the run and member of GRIB in forecast_date / modelNo: the valid time and null in the memory table)
+    drop = ["forecast_date", "modelNo"]
+    assert canonical(result.drop_columns(drop)).equals(canonical(expected.drop_columns(drop)))
 
 
 def test_directory_with_shapes_equals_grib_reader(exported):

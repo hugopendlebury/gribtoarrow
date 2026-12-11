@@ -74,10 +74,19 @@ def exports(request, tmp_path_factory):
     return {"normalized": root / "normalized", "long": root / "long", "table": long_table}
 
 
+def no_run(table: pa.Table) -> pa.Table:
+    """``table`` without ``forecast_date`` / ``modelNo``: an export has them from its metadata (the run and member of
+    GRIB), the in-memory table has the valid time and null (see tests/test_table_metadata.py)."""
+    return table.drop_columns([n for n in ("forecast_date", "modelNo") if n in table.column_names])
+
+
 def readers(exports):
+    # radius=: an export records the earth radius of each message (GRIB's), the table of ``to_table()`` has none and uses
+    # 6371.229; multi_version_multi_grids has the same coordinates on two earth shapes, which the layouts record
+    # differently (see tests/test_table_metadata.py), and these tests are about the paths, not the radius
     return (
-        open_table(exports["normalized"]),
-        open_table(exports["long"]),
+        open_table(exports["normalized"], radius=6371.229),
+        open_table(exports["long"], radius=6371.229),
         TableReader(exports["table"]),
     )
 
@@ -110,7 +119,9 @@ def test_same_fields_and_to_table(exports):
 @pytest.mark.parametrize("options", OPTIONS)
 def test_locations_parity(exports, options):
     points = stations(exports["table"])
-    a, b, c = (canon(r.with_locations(points, **options).to_table()) for r in readers(exports))
+    raw = [r.with_locations(points, **options).to_table() for r in readers(exports)]
+    assert canon(raw[0]).equals(canon(raw[1]))  # the layouts agree, run and member included
+    a, b, c = (canon(no_run(t)) for t in raw)
     assert a.equals(b)
     if "interpolate" in options:  # the weighted sum follows the order of equal distances: an ulp
         assert a.schema.equals(c.schema)
@@ -125,7 +136,10 @@ def test_locations_parity(exports, options):
 def test_local_time_parity(exports):
     pytest.importorskip("tzfpy")
     points = stations(exports["table"], n=20)
-    a, c = (canon(r.with_locations(points, local_time=True).to_table()) for r in (readers(exports)[0], readers(exports)[2]))
+    a, c = (
+        canon(no_run(r.with_locations(points, local_time=True).to_table()))
+        for r in (readers(exports)[0], readers(exports)[2])
+    )
     assert a.equals(c)
 
 
@@ -134,14 +148,14 @@ def test_shapes_parity(exports, cells):
     spec = shapes_for(exports["table"])
     n, lg, t = readers(exports)
     try:
-        expected = canon(t.with_shapes(spec, cells=cells).to_table())
+        expected = canon(no_run(t.with_shapes(spec, cells=cells).to_table()))
     except ValueError:
         # not a regular grid: touched / fraction are not available, and not on the normalized one either
         with pytest.raises(ValueError):
             n.with_shapes(spec, cells=cells).to_table()
         return
-    a = canon(n.with_shapes(spec, cells=cells).to_table())
-    b = canon(lg.with_shapes(spec, cells=cells).to_table())
+    a = canon(no_run(n.with_shapes(spec, cells=cells).to_table()))
+    b = canon(no_run(lg.with_shapes(spec, cells=cells).to_table()))
     assert a.equals(b)
     assert a.equals(expected)
 
