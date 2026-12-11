@@ -40,6 +40,18 @@ def _read(path, **kwargs):
     return pq.read_table(path, partitioning=None, **kwargs)
 
 
+def _read_hive(path, like):
+    """A partitioned directory with its key columns (read from the directory names) in the types and order of ``like``."""
+    table = pq.read_table(path)
+    columns = {}
+    for field in like.schema:
+        column = table[field.name].combine_chunks()
+        if pa.types.is_dictionary(column.type) and not pa.types.is_dictionary(field.type):
+            column = column.dictionary_decode()
+        columns[field.name] = column.cast(field.type)
+    return pa.table(columns)
+
+
 def _leftovers(directory):
     return [name for name in os.listdir(directory) if ".tmp-" in name]
 
@@ -149,7 +161,7 @@ class TestPartitioned:
         names = {name for name in os.listdir(out)}
         assert names == {f"shortName={s}" for s in set(expected["shortName"].to_pylist())}
         assert all("typeOfLevel=" in f for f in result.files)
-        _same(_sorted(_read(out)), expected)
+        _same(_sorted(_read_hive(out, expected)), expected)
 
     def test_hive_reading_gives_the_partition_columns_too(self, resource, out):
         path = str(resource / "multi_version_multi_grids.grib")
@@ -162,7 +174,8 @@ class TestPartitioned:
         path = str(resource / "multi_version_multi_grids.grib")
         GribReader(path).to_parquet(tmp_path / "a", partition_by=["shortName", "step"], max_workers=4)
         GribReader(path).to_parquet(tmp_path / "b", single_file=True, max_workers=4)
-        _same(_sorted(_read(tmp_path / "a")), pq.read_table(tmp_path / "b"))
+        single = pq.read_table(tmp_path / "b")
+        _same(_sorted(_read_hive(tmp_path / "a", single)), single)
 
     def test_bad_key(self, resource, out):
         path = str(resource / "lambert_small.grib2")
@@ -198,7 +211,7 @@ class TestNormalized:
         expected = GribReader(path).to_table(1)
         result = GribReader(path).to_parquet(out, max_workers=4, layout="normalized", partition_by=partition_by)
         assert result.rows == expected.num_rows
-        values = pl.from_arrow(_read(out / "values"))
+        values = pl.from_arrow(pq.read_table(out / "values"))  # the partition key comes from the directory names
         grid = pl.from_arrow(_read(out / "grid"))
         assert values.schema["point"] == pl.UInt32 and grid.schema["point"] == pl.UInt32
         assert "Latitudes" not in values.columns

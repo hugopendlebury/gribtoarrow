@@ -27,6 +27,7 @@ import hashlib
 import inspect
 import os
 import threading
+import urllib.parse
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
@@ -200,23 +201,38 @@ def _plain(column: pa.ChunkedArray) -> pa.ChunkedArray:
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+def _hive_type(values: list[str]) -> pa.DataType:
+    """The type hive discovery infers for the values of a directory name key: int32 / int64, double or string."""
+    try:
+        ints = [int(v) for v in values]
+    except ValueError:
+        pass
+    else:
+        return pa.int32() if all(-(2**31) <= i < 2**31 for i in ints) else pa.int64()
+    try:
+        [float(v) for v in values]
+    except ValueError:
+        return pa.string()
+    return pa.float64()
+
+
 def _open_path(path: str) -> _pads.Dataset:
     """A Parquet file or directory as a dataset. A directory may be hive partitioned; the partition columns may also be
-    in the files (``to_parquet(partition_by=...)`` writes them, as dictionaries), in which case the files' own columns
-    are used and the directory names only add the columns the files lack."""
+    in the files (older ``to_parquet(partition_by=...)`` exports kept them as dictionaries; now only the directory names
+    hold them), in which case the files' own columns are used and the directory names add the columns the files lack."""
     plain = _pads.dataset(path, format="parquet")
     if not os.path.isdir(path):
         return plain
     # the partition keys of the directory names (``key=value``); those the files lack are read from the names
-    keys: dict[str, None] = {}
+    keys: dict[str, list[str]] = {}
     for file in plain.files:
         for part in os.path.relpath(os.path.dirname(file), path).split(os.sep):
-            key, equal, _ = part.partition("=")
+            key, equal, value = part.partition("=")
             if equal and key not in plain.schema.names:
-                keys[key] = None
+                keys.setdefault(key, []).append(urllib.parse.unquote(value))
     if not keys:
         return plain
-    extra = pa.schema([pa.field(k, pa.string()) for k in keys])
+    extra = pa.schema([pa.field(k, _hive_type(values)) for k, values in keys.items()])
     schema = pa.unify_schemas([plain.schema, extra])
     return _pads.dataset(path, format="parquet", schema=schema, partitioning=_pads.partitioning(extra, flavor="hive"))
 

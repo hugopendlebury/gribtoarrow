@@ -141,6 +141,11 @@ class _DatasetWriter:
     def write(self, table: pa.Table, subdir: str, partition_dir: str | None, message_id: int) -> None:
         """Write one message's table (called from worker threads)."""
         table = self._cast(table)
+        if partition_dir is not None:
+            # the key columns live in the directory names only (as in pyarrow.dataset.write_dataset): a column in
+            # the files could not agree with both of the types that readers infer from the names (pq.read_table
+            # infers a dictionary, pyarrow.dataset / polars / duckdb a string or an integer)
+            table = table.drop_columns([k for k in self.partition_by if k in table.column_names])
         kwargs = self.options.writer_kwargs(table.schema)
         if partition_dir is not None:
             directory = os.path.join(self.staging, subdir, partition_dir)

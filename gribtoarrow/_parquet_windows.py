@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import collections
 import os
+import urllib.parse
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -22,6 +23,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from . import _windows
+from ._reader import _ID_FIELDS
 from ._windows import _TABLE_KEYS, ClipNegative, _Field
 
 
@@ -67,11 +69,27 @@ class _Segment:
     identity: dict[str, Any]
 
 
+def _path_keys(path: str, names: list[str]) -> dict[str, Any]:
+    """The identity keys a file lacks that its directory names (``key=value``, as ``to_parquet(partition_by=...)``
+    writes them) give: the same value in every row of the file."""
+    found: dict[str, Any] = {}
+    for part in os.path.dirname(path).split(os.sep):
+        key, equal, value = part.partition("=")
+        if equal and key in _TABLE_KEYS and key not in names:
+            value = urllib.parse.unquote(value)
+            try:
+                found[key] = int(value)
+            except ValueError:
+                found[key] = value
+    return found
+
+
 def _segments(path: str, parquet: pq.ParquetFile) -> list[_Segment]:
     """The runs of rows with the same identity in each row group of a file, from the statistics when they settle it."""
     metadata = parquet.metadata
     names = metadata.schema.to_arrow_schema().names
-    _windows._check_table_columns(names)
+    from_path = _path_keys(path, names)
+    _windows._check_table_columns([*names, *from_path])
     keys = [k for k in _TABLE_KEYS if k in names]
     column = {metadata.row_group(0).column(j).path_in_schema: j for j in range(metadata.num_columns)} if metadata.num_row_groups else {}
     segments: list[_Segment] = []
@@ -82,11 +100,11 @@ def _segments(path: str, parquet: pq.ParquetFile) -> list[_Segment]:
             continue
         identity = _identity_from_statistics(group, column, keys, n)
         if identity is not None:
-            segments.append(_Segment(path, i, n, 0, n, identity))
+            segments.append(_Segment(path, i, n, 0, n, {**identity, **from_path}))
             continue
         table = parquet.read_row_group(i, columns=keys)
         for start, count, first in _runs(table, keys):
-            segments.append(_Segment(path, i, n, start, count, first))
+            segments.append(_Segment(path, i, n, start, count, {**first, **from_path}))
     return segments
 
 
@@ -199,6 +217,10 @@ class _Reader:
             parquet = self.files[locator.path] = pq.ParquetFile(locator.path)
         columns = None if whole else _term_columns(parquet.schema_arrow.names)
         table = parquet.read_row_groups(list(locator.row_groups), columns=columns).slice(locator.offset, locator.count)
+        if columns is None:  # the keys of the directory names, in the types of to_table
+            for name, value in _path_keys(locator.path, table.column_names).items():
+                column = pa.array([value] * table.num_rows)
+                table = table.append_column(name, column.cast(_ID_FIELDS[name]) if name in _ID_FIELDS else column)
         self.reads += 1
         self.cache[locator] = (table, whole)
         self.peak = max(self.peak, len(self.cache))

@@ -1705,8 +1705,18 @@ table = pq.read_table("hrrr_parquet/", partitioning=None).sort_by("message_id")
 
 - The columns and types are those of `to_table()`, so `pq.read_table(dir)`, `pl.scan_parquet(dir + "/**/*.parquet")` and duckdb
   read the same rows. With more than one worker the row order is not deterministic: sort by `message_id`.
-  With `partition_by` the key columns are also kept inside the files, so read with `partitioning=None` /
-  `hive_partitioning=False` (or let hive partitioning add them again under another type).
+  With `partition_by` the key columns are only in the directory names (as with `pyarrow.dataset.write_dataset`), not in
+  the files: a column inside the files could not agree with both the dictionary that `pq.read_table(dir)` infers and the
+  string / integer that `pyarrow.dataset.dataset(dir, partitioning="hive")`, polars and duckdb infer. Every file has the
+  same schema, and all of these read the directory and add the keys back:
+  `pq.read_table(dir)`, `ds.dataset(dir, partitioning="hive")`, `pl.scan_parquet(dir + "/**/*.parquet",
+  hive_partitioning=True)` and duckdb `read_parquet(dir + '/**/*.parquet', hive_partitioning=true)`. Hive discovery infers
+  `string` for `shortName`, `int32` for integers such as `level` and `step` (`int64` if a value does not fit), `double` for
+  decimals; `pq.read_table` gives dictionaries. Cast to the `to_table()` types if you need them (`TableReader` does).
+  A text key whose values all look like numbers is inferred as a number: pass
+  `partitioning=pyarrow.dataset.partitioning(flavor="hive", schema=...)` for such keys. Reading a single file of the
+  directory does not have the keys. Exports written by older versions kept them in the files as dictionaries: read those
+  with `partitioning=None`.
 - `with_locations`, conversions, `from_bytes` and `from_url` readers all work, as in `to_table`.
 - `layout="normalized"` writes the coordinates once per grid (`grid/`: `grid_id`, `point`, `Latitudes`, `Longitudes`) and
   a `values/` table with `grid_id`, `point` (uint32) and `Values`; join on `grid_id` and `point` to get the long table.
