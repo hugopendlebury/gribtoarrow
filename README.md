@@ -752,6 +752,46 @@ ratio = gta.snow_to_liquid_ratio(t2m_kelvin)                  # just the maths
 - **Not included.** Snowfall from total precipitation times the snow fraction of the type fields, where a source has
   no snowfall field, is not implemented: it needs the windows of `tp` and of the type to line up.
 
+### Relative humidity and dewpoint
+
+`relative_humidity` and `dewpoint` pair the fields they need as `wind` pairs u and v (same grid point, level, time, step
+and member) and return one column, `relative_humidity` in % or `dewpoint` in K, with the columns of `to_table`:
+
+```python
+import gribtoarrow as gta
+
+rh = gta.relative_humidity(gta.open("ecmwf.grib2"))                        # from 2t and 2d
+rh = gta.relative_humidity(reader, "t", specific_humidity="q")             # t and q on pressure levels
+rh = gta.relative_humidity(reader, specific_humidity="2sh", pressure="sp") # 2 m q with the surface pressure
+td = gta.dewpoint(gta.open("gep01.t00z.pgrb2a.0p50.f003"))                 # from 2t and 2r
+td = gta.dewpoint(reader, "t", "r", phase="mixed")                         # pressure level r of ECMWF / NCEP
+td = gta.dewpoint(reader, specific_humidity="q")                           # from q and the level's pressure
+for part in gta.dewpoint_fields(reader, "t", "r", phase="mixed"):          # one table per level / time
+    ...
+es = gta.saturation_vapour_pressure(t_kelvin, phase="water")               # just the maths, in Pa
+```
+
+- **Formula.** The saturation vapour pressure is the IFS's (Tetens' form with Buck's coefficients, ECMWF IFS
+  documentation Cy47r3 Part IV, 12.6.2): `611.21 * exp(a3 (T - 273.16) / (T - a4))` Pa, with `a3 = 17.502, a4 =
+  32.19 K` over water and `22.587, -0.7 K` over ice. Against Murphy and Koop (2005) it is within 0.2 % over water
+  from -20 to +40 degC (0.9 % for supercooled water at -40) and within 0.25 % over ice from -40 to 0 degC. `relative_humidity_from_dewpoint`, `dewpoint_from_relative_humidity` and
+  `vapour_pressure_from_specific_humidity` are the maths on arrays.
+- **Phase.** Relative humidity is relative to the saturation over water (`phase="water"`, the WMO definition and the
+  default), over ice (`"ice"`) or of the IFS's mixed phase (`"mixed"`: water above 0 degC, ice below -23 degC, a
+  quadratic blend between). ECMWF and NCEP compute their pressure level `r` with the mixed phase, so give
+  `phase="mixed"` to turn it into a dewpoint. The dewpoint itself is always over water.
+- **Specific humidity.** `specific_humidity="q"` uses `e = q p / (0.622 + 0.378 q)` (the IFS's `R_dry / R_vap`).
+  `pressure="level"` (the default) takes the pressure from the level of `isobaricInhPa` / `isobaricInPa` fields
+  (`pressure_units="hPa"` for a Zarr level coordinate with another name, e.g. ERA5's `level`). `pressure="sp"`
+  takes it from a field, paired by time, step and member but not level, since `sp` is at the surface and `2sh` at 2 m.
+- **Units.** Temperatures are in the units of a reader's fields (K for GRIB), or K for a table; `temperature_units=
+  "degC"` changes it. Relative humidity is in %, specific humidity in kg kg**-1 and a pressure field in Pa (or
+  `pressure_units="hPa"`).
+- **Values.** Relative humidity is not clipped to 100: a dewpoint a little above the temperature (interpolated data)
+  or saturation over ice gives more. A null or NaN input gives null, and so does a dewpoint of humidity 0 or less
+  (slightly negative `q` occurs in model output).
+- **Not yet.** Wind chill, heat index and apparent temperature (the rest of #54) are to follow.
+
 ### Geometry for maps and GIS (GeoArrow, GeoParquet)
 
 `geometry=` on `to_table`, `to_parquet`, `ZarrReader.extract_points` and `extract_shapes` appends a `geometry` column of
@@ -1741,6 +1781,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
   selects Zarr dimensions by coordinate value.
 - **Time windows:** fields have `start_step` and `step_type` (`instant`, `accum`, `avg`, `max`, `min`: ecCodes `startStep` / `stepType`, or CF `cell_methods` / cfgrib's `GRIB_stepType` on Zarr), and `GribMessage.get_step_range()` gives the `stepRange` (`0-6`). `to_table` / `to_parquet` have a new `startStep` column after `step`, so a `0-6` and a `5-6` accumulation with the same end step can be told apart, and `where(step_type="accum")` / `where(start_step=...)` select on them before decoding. `step` is the end of the window.
 - **De-accumulation:** `reader.with_derived(gta.deaccumulated("tp"))` yields the amount in each window next to the messages, whether the file has run totals (ECMWF), 6 hour buckets (GFS, finding the previous step's file in the same directory) or both (HRRR). It streams, decoding each derived field's inputs by byte offset only when asked, and never differences across a missing step (`on_gap=`). `averaged` and `combined_extremes` do the same for means and max / min. `deaccumulate`, `time_mean` and `time_extremes` collect the derived fields into a table. `time_mean(source, "2t", interval=24, method="time" | "midrange" | "both")` gives daily mean temperature as the time mean of the instantaneous fields (`avg_2t`), as `(max + min) / 2` of the max / min fields (`midrange_2t`), or both. See "Accumulations, time means and extremes". `degree_days` / `time_degree_days` turn the daily mean temperature into heating or cooling degree days (`hdd_2t`, `cdd_2t`) for any base in degC, degF or K.
+- **Relative humidity and dewpoint:** `relative_humidity` / `dewpoint` (and their `*_fields` streaming forms) pair temperature with dewpoint, relative humidity or specific humidity (with the level's pressure or a pressure field), using the IFS's saturation vapour pressure over water, ice or the mixed phase. See "Relative humidity and dewpoint".
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".

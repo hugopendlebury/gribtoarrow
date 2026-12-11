@@ -49,6 +49,16 @@ from ._precip import (
 )
 from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
+from ._thermo import (
+    dewpoint,
+    dewpoint_fields,
+    dewpoint_from_relative_humidity,
+    relative_humidity,
+    relative_humidity_fields,
+    relative_humidity_from_dewpoint,
+    saturation_vapour_pressure,
+    vapour_pressure_from_specific_humidity,
+)
 from ._wind import rotate_wind, wind, wind_fields, wind_from_components
 from ._windows import (
     deaccumulate,
@@ -108,6 +118,14 @@ __all__ = [
     "snow_depth",
     "snow_depth_fields",
     "snow_to_liquid_ratio",
+    "relative_humidity",
+    "relative_humidity_fields",
+    "relative_humidity_from_dewpoint",
+    "dewpoint",
+    "dewpoint_fields",
+    "dewpoint_from_relative_humidity",
+    "saturation_vapour_pressure",
+    "vapour_pressure_from_specific_humidity",
     "Derivation",
     "DerivedField",
     "averaged",
