@@ -449,6 +449,9 @@ class Summary:
     def __str__(self) -> str:
         return self.format()
 
+    def __repr__(self) -> str:
+        return self.format()
+
     def _repr_html_(self) -> str:
         esc = html.escape
         parts = [f"<div><b>{esc(self._header())}</b>"]

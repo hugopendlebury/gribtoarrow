@@ -514,6 +514,35 @@ def test_repr_gives_up_past_the_limit_and_summary_still_works(monkeypatch):
     assert reader.summary().n_messages == 12
 
 
+def test_over_limit_reader_scans_only_on_the_first_repr(monkeypatch):
+    monkeypatch.setattr(_BaseReader, "_SUMMARY_REPR_LIMIT", 5)
+    calls = []
+    real = summary_module.inventory
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(summary_module, "inventory", counting)
+    reader = gribtoarrow.open(MULTI)
+
+    repr(reader)
+    repr(reader)
+    reader._repr_html_()
+
+    assert len(calls) == 1
+    # a different where state is scanned afresh
+    reader.where(variable="10u")
+    repr(reader)
+    assert len(calls) == 2
+
+
+def test_repr_of_a_summary_is_the_text_report():
+    summary = gribtoarrow.summarize(MULTI)
+
+    assert repr(summary) == summary.format() == str(summary)
+
+
 def test_repr_within_the_limit_shows_the_summary(monkeypatch):
     monkeypatch.setattr(_BaseReader, "_SUMMARY_REPR_LIMIT", 12)
 
@@ -587,8 +616,9 @@ def test_summarize_needs_no_optional_packages():
     )
 
     assert result.returncode == 0, result.stderr
-    # repr of a Summary is its dataclass form (the text report is str(summary))
-    assert "n_messages=510" in result.stdout
+    # repr of a Summary is the text report
+    assert "510 messages" in result.stdout
+    assert "n_messages=" not in result.stdout
 
 
 # ---------------------------------------------------------------------------------------------------------------------

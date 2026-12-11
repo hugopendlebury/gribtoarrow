@@ -1365,9 +1365,14 @@ class _BaseReader(Generic[_F]):
         """The summary for `repr`: None where scanning is not cheap or not safe (a big file, a reader in memory)."""
         if not self._cheap_to_scan():
             return None
+        # a file found too big is remembered (per where state and limit): only the first repr reads the headers
+        key = (tuple(id(p) for p in self._predicates), self._SUMMARY_REPR_LIMIT)
+        if getattr(self, "_summary_too_big", None) == key:
+            return None
         try:
             return self._summary_cached(self._SUMMARY_REPR_LIMIT)
         except TooManyMessages:
+            self._summary_too_big = key
             return None
 
     def __repr__(self) -> str:
