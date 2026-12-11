@@ -146,6 +146,10 @@ def _keep(arguments: Mapping[str, Any]) -> list[Need]:
     return [Need(f"keep=[{key!r}]", None, key) for key in arguments.get("keep") or ()]
 
 
+def _variables(arguments: Mapping[str, Any]) -> list[Need]:
+    return [Need(f"variables=[{key!r}]", None, key) for key in arguments.get("variables") or ()]
+
+
 #: operation -> the function giving its needs from the arguments of the call
 REQUIREMENTS: dict[str, Callable[[Mapping[str, Any]], list[Need]]] = {
     "reading": _reading,
@@ -155,6 +159,7 @@ REQUIREMENTS: dict[str, Callable[[Mapping[str, Any]], list[Need]]] = {
     "to_parquet": _to_parquet,
     "field_by": _field_by,
     "keep": _keep,
+    "variables": _variables,
 }
 
 

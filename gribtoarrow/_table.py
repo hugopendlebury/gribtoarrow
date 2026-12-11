@@ -27,7 +27,7 @@ import hashlib
 import inspect
 import os
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 import pyarrow as pa
@@ -92,6 +92,64 @@ def _located_carried(table: pa.Table, extra: pa.Table | None) -> pa.Table:
             raise ValueError(f"keep= column {name!r} is already a column of the result: rename it in the source table")
         table = table.append_column(name, extra.column(name))
     return table
+
+
+#: the roles of a field which the mapping of a wide table can give (the mapping is the user's: nothing is guessed)
+_MAPPABLE = (
+    "variable",
+    "parameter_id",
+    "level",
+    "level_type",
+    "step",
+    "start_step",
+    "valid_time",
+    "reference_time",
+    "member",
+    "units",
+)
+
+
+def _parse_variables(variables: Any) -> dict[str, dict[str, Any]]:
+    """``variables=`` as column -> {role: value}: a string is the variable name; a mapping gives any of the roles
+    (by role or column name: ``variable`` / ``shortName``, ``level_type`` / ``typeOfLevel`` ...); the variable
+    defaults to the name of the column."""
+    if variables is None:
+        return {}
+    if not isinstance(variables, Mapping):
+        raise TypeError(f"variables must be a mapping of column -> variable name or metadata, got {variables!r}")
+    if not variables:
+        raise ValueError("variables needs at least one column to map")
+    parsed: dict[str, dict[str, Any]] = {}
+    for column, given in variables.items():
+        if isinstance(given, str):
+            spec = {"variable": given}
+        elif isinstance(given, Mapping):
+            spec = {}
+            for key, value in given.items():
+                role = "units" if key == "units" else role_of(str(key))
+                if role not in _MAPPABLE:
+                    raise ValueError(
+                        f"variables= {column!r}: unknown key {key!r} (the keys are: {', '.join(_MAPPABLE)}, or the "
+                        "column names of those roles, such as shortName and typeOfLevel)"
+                    )
+                assert role is not None
+                if isinstance(value, datetime.datetime) and value.tzinfo is not None:
+                    value = value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                spec[role] = value
+            spec.setdefault("variable", str(column))
+        else:
+            raise TypeError(f"variables= {column!r} must be a variable name or a mapping of metadata, got {given!r}")
+        parsed[str(column)] = spec
+    seen: dict[str, str] = {}
+    for column, spec in parsed.items():
+        key = repr(sorted(spec.items()))
+        if key in seen:
+            raise ValueError(
+                f"variables= maps both {seen[key]!r} and {column!r} to the same field ({spec}): "
+                "give them different variables or levels"
+            )
+        seen[key] = column
+    return parsed
 
 
 def _combined(column: pa.ChunkedArray) -> pa.Array:
@@ -328,7 +386,7 @@ class TableField:
     @property
     def field_id(self) -> int:
         """The ``message_id`` of the field if the table has one, else its position (by first appearance)."""
-        value = self._meta("message_id")
+        value = None if self._reader._variables else self._meta("message_id")  # a wide table's fields share rows
         return self._pos if value is None else int(value)
 
     @property
@@ -529,6 +587,18 @@ class TableReader(_BaseReader[TableField]):
         `with_locations` / `with_shapes`, the columns of the grid point of each row (after ``value`` and ``rank``).
         With ``neighbours`` each row carries its own point's columns; ``interpolate="idw"`` raises ``ValueError``
         (ambiguous). Unknown columns, and names which are columns of the results, raise ``ValueError``. Default: none.
+    variables : mapping, optional
+        For a *wide* table, one column per variable: maps each such column to the field(s) it gives, either
+        ``{"t2m": "2t"}`` (column -> variable short name) or ``{"t2m": {"variable": "2t", "level": 2,
+        "level_type": "heightAboveGround", "units": "K", "step": 6}}`` (any of ``variable``, ``parameter_id``,
+        ``level``, ``level_type``, ``step``, ``start_step``, ``valid_time``, ``reference_time``, ``member``,
+        ``units``; the variable defaults to the column's name). The mapping is explicit: nothing is guessed. The table
+        is read as if it were the long table with one field per (group of rows, mapped column), the groups being formed
+        by the identifying columns the table has (``step``, ``datetime`` ...), and the results are those of that long
+        table; the mapping gives roles the table lacks (to `where` and ``local_time``). The mapped columns must be
+        numeric and the table must have no value column. The columns not mapped are not variables (they may identify
+        fields, be ``keep=`` columns, or be ignored). The data is not copied into a long table: a field is a slice of
+        its column.
 
     Notes
     -----
@@ -553,6 +623,7 @@ class TableReader(_BaseReader[TableField]):
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
         keep: Sequence[str] | None = None,
+        variables: Mapping[str, str | Mapping[str, Any]] | None = None,
     ) -> None:
         self._init_state(longitudes, names)
         if radius is not None and (isinstance(radius, bool) or not isinstance(radius, (int, float)) or not radius > 0):
@@ -575,18 +646,29 @@ class TableReader(_BaseReader[TableField]):
         self._file_names = [n for n in self._source.names if n in _FILE_LONGITUDE]
         self._field_by_arg = None if field_by is None else list(dict.fromkeys(field_by))
         self._keep = tuple(dict.fromkeys(keep or ()))
+        #: a wide table: column -> metadata of the field(s) it gives (empty: a long table)
+        self._variables = _parse_variables(variables)
+        #: the roles every mapped column gives, which then need no column of the table
+        self._mapped_roles = frozenset(
+            role for role in _MAPPABLE if self._variables and all(role in spec for spec in self._variables.values())
+        )
         #: the needs of the ``where`` calls and of the terminal call being made (`to_parquet(partition_by=...)`)
         self._where_needs: list[Need] = []
         self._terminal_needs: list[Need] = []
         # what the construction arguments need, from the schema alone: one error for everything missing
         self._check(self._needs()).raise_if_missing()
         self._check_keep_names()
+        self._check_variables()
+        mapped = set(self._variables)
         self._by_role: dict[str, str | None] = {
-            role: next((n for n in aliases if n in self._columns), None) for role, aliases in _IDENTITY.items()
+            role: next((n for n in aliases if n in self._columns and n not in mapped), None)
+            for role, aliases in _IDENTITY.items()
         }
         self._lat_name = self._first(ROLES["latitude"])
         self._lon_name = self._first(ROLES["longitude"])
-        self._value_names: list[str] = [n for n in colnames.VALUE_COLUMNS if n in self._columns][:1]
+        self._value_names: list[str] = (
+            list(self._variables) if self._variables else [n for n in colnames.VALUE_COLUMNS if n in self._columns][:1]
+        )
         if self._field_by_arg is not None:
             self._group = self._field_by_arg
         else:
@@ -630,6 +712,7 @@ class TableReader(_BaseReader[TableField]):
         needs = needs_for("reading", {})
         needs += needs_for("field_by", {"field_by": self._field_by_arg})
         needs += needs_for("keep", {"keep": self._keep})
+        needs += needs_for("variables", {"variables": list(self._variables)})
         for name, args, kwargs in self._replay:
             if name in REQUIREMENTS:
                 needs += needs_for(name, self._bind(type(self), name, args, kwargs))
@@ -638,6 +721,8 @@ class TableReader(_BaseReader[TableField]):
     def _find(self, need: Need) -> str | None:
         """The column of the table which satisfies ``need``, or None."""
         if need.role is not None:
+            if self._variables and (need.role == "value" or need.role in self._mapped_roles):
+                return "variables="
             return next((n for n in need.accepted if n in self._columns), None)
         return need.column if need.column in self._columns else None
 
@@ -688,6 +773,22 @@ class TableReader(_BaseReader[TableField]):
         needs = needs_for(name, arguments)
         self._check([*self._needs(), *needs]).raise_if_missing()
         self._terminal_needs = needs
+
+    def _check_variables(self) -> None:
+        """A mapped column must be numeric, and a table has either a value column or a mapping, not both."""
+        if not self._variables:
+            return
+        for name in self._variables:
+            kind = self._source.schema.field(name).type
+            if not (pa.types.is_integer(kind) or pa.types.is_floating(kind) or pa.types.is_decimal(kind)):
+                raise ValueError(f"variables= maps the column {name!r}, which is not numeric (it is {kind})")
+        value = next((n for n in colnames.VALUE_COLUMNS if n in self._columns and n not in self._variables), None)
+        if value is not None:
+            raise ValueError(
+                f"variables= is ambiguous: the table has a value column {value!r} as well as the columns to map "
+                f"{list(self._variables)}. A table is either long (one value column) or wide (variables=): drop "
+                "the one you do not mean"
+            )
 
     def _check_keep_names(self) -> None:
         reserved = _RESERVED
@@ -783,10 +884,34 @@ class TableReader(_BaseReader[TableField]):
         level_column = self._by_role["level"]
         if level_column is not None and pa.types.is_floating(table.schema.field(level_column).type):
             self._level_type_ = pa.float64()
+        if self._variables:
+            self._unpivot()
         self._grids = {}
         self._field_grid = [None] * len(self._bounds)
         self._located_cache.clear()
         self._loaded = frozenset(table.column_names)
+
+    def _unpivot(self) -> None:
+        """The fields of a wide table: each group of rows once for every mapped column, which is that field's value
+        column; the rows are not copied (a field is a slice of its column). The metadata of the mapping overrides the
+        table's, per field."""
+        columns = list(self._variables)
+        k = len(columns)
+        groups = len(self._bounds)
+        self._bounds = [bound for bound in self._bounds for _ in columns]
+        self._field_value = [column for _ in range(groups) for column in columns]
+        self._raw = {name: [v for v in values for _ in columns] for name, values in self._raw.items()}
+        self._meta = {role: [v for v in values for _ in columns] for role, values in self._meta.items()}
+        for role in _MAPPABLE:
+            if not any(role in spec for spec in self._variables.values()):
+                continue
+            values = self._meta.setdefault(role, [None] * (groups * k))
+            for pos in range(groups * k):
+                spec = self._variables[columns[pos % k]]
+                if role in spec:
+                    values[pos] = spec[role]
+        if any(isinstance(spec.get("level"), float) for spec in self._variables.values()):
+            self._level_type_ = pa.float64()
 
     # ---- structure -------------------------------------------------------------------------------------------------
 

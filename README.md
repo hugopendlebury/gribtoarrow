@@ -1479,6 +1479,7 @@ have no `value` column). Each operation adds its own:
 | `with_locations(nearest="valid")`, `interpolate="idw"` | a value column |
 | `where(level=2)` etc. | the column of that key (`shortName` / `variable`, `level`, `typeOfLevel` / `level_type`, `step`, `startStep`, `datetime` / `valid_time`, `forecast_date` / `reference_time`, `modelNo` / `member`, `parameterId`; any other name is a column of that name) |
 | `to_parquet(partition_by=[...])`, `field_by=[...]`, `keep=[...]` | those columns |
+| `variables={...}` (wide table) | the mapped columns, numeric, and no value column |
 
 The schema (never the data) is checked when you configure the reader and again at the first read, and one `ValueError` lists everything
 that is missing, which operation needs it, the accepted names and the columns the table has. `reader.check()` returns the same report
@@ -1489,6 +1490,28 @@ with columns you do not use costs nothing (`reader.columns_read` shows what was 
 `with_locations` / `with_shapes`, the columns of the grid point each row came from (after `value`, and `rank`; before the local time
 columns). With `neighbours=` each row carries its own point's columns; `interpolate="idw"` rejects `keep=` (a row is a mean of several
 points). A name which is already a column of the result is a `ValueError`.
+
+**Wide tables (one column per variable).** A table with a column for each variable (`t2m`, `u10`, ...) is read with an explicit mapping
+of those columns to the fields they give; nothing is guessed. A string is the variable name; a dict gives any of `variable`,
+`parameter_id`, `level`, `level_type`, `step`, `start_step`, `valid_time`, `reference_time`, `member`, `units`, which also satisfies
+a `where(...)` or `local_time` that needs that role. Columns such as `step` or `datetime` that the table has still identify the fields.
+
+```python
+r = gribtoarrow.TableReader(
+    "wide.parquet",  # latitude, longitude, valid_time, t2m, u10, note
+    variables={
+        "t2m": {"variable": "2t", "level": 2, "level_type": "heightAboveGround", "units": "K"},
+        "u10": "10u",
+    },
+    keep=["note"],
+)
+r.where(variable="2t").with_locations(stations, local_time=True).to_table()
+```
+
+The results are those of the long table with one field per (group of rows, mapped column): `to_table()`, `with_locations(...)` and
+`with_shapes(...)` of the wide table equal those of the long table `GribReader(...).to_table()` it was pivoted from (apart from
+`message_id`, which is the position of the field). A mapped column must be numeric, and a table with a value column as well is
+ambiguous (a `ValueError`). The data is not unpivoted into a long table: each field is a slice of its column.
 
 Not there yet (later phases of issue #43): `gribtoarrow.open_table()`, the normalized layout, `to_parquet` of the result, grid
 metadata on export, filter pushdown and streaming.
