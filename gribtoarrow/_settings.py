@@ -181,7 +181,9 @@ def set_defaults(
 def reset_defaults(*names: str) -> None:
     """Removes the `set_defaults` of the given settings (all of them if none is given): the environment and the
     library defaults apply again."""
-    _check_names({n: None for n in names})
+    unknown = sorted(set(names) - set(_SPECS))
+    if unknown:
+        raise TypeError(f"unknown setting {unknown[0]!r}: the settings are {', '.join(_SPECS)}")
     with _lock:
         for name in names or tuple(_SPECS):
             _process.pop(name, None)

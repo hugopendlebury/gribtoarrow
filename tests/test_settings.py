@@ -489,12 +489,6 @@ def test_source_when_one_setting_is_set_at_several_layers():
     assert source_of("names") == "set_defaults"
 
 
-@pytest.mark.xfail(
-    reason="library bug: reset_defaults(name) passes None to the validator (_settings.py reset_defaults calls "
-    "_check_names with None values), which rejects None for names and longitudes, so it raises ValueError",
-    strict=True,
-    raises=ValueError,
-)
 def test_reset_defaults_of_one_setting():
     gribtoarrow.set_defaults(names="v1")
     _settings.reset_defaults("names")
