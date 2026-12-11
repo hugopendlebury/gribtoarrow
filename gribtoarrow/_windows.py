@@ -103,6 +103,24 @@ class _Field:
         return f"{self.start}-{self.end}"
 
 
+@dataclass(frozen=True)
+class Degree:
+    """The degree-day transform of a daily mean (`gribtoarrow.degree_days`): ``max(0, base - mean)`` (heating) or
+    ``max(0, mean - base)`` (cooling) in K, times ``scale`` (9/5 for degrees Fahrenheit) and the window's days."""
+
+    kind: str  # "heating", "cooling" (or "both" in a spec, which ``Derivation.expand`` splits)
+    base: float  # in K
+    scale: float = 1.0
+    units: str = "K day"
+
+    @property
+    def short_name(self) -> str:
+        return "hdd" if self.kind == "heating" else "cdd"
+
+
+DEGREE_STEP_TYPE = "degree_days"
+
+
 @dataclass(frozen=True, eq=False)
 class _Output:
     """One output window: a weighted sum (accum / avg) or the max / min of its input fields."""
@@ -115,6 +133,7 @@ class _Output:
     template: _Field | None  # the field whose coordinates and identity the output takes (None: a gap with no field)
     missing: bool = False  # a window the fields can't give (a gap): no terms
     split: int = 0  # midrange: the terms before this are the max fields, the others the min fields
+    degree: Degree | None = None  # the mean is turned into degree days (windows of 24 hours)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -371,8 +390,26 @@ def plans(field: _Field) -> bool:
     return field.end > field.start or field.statistic == "instant"
 
 
-def plan_group(fields: list[_Field], interval: int | None, cumulative: bool, midrange: bool) -> list[_Output]:
-    """The output windows of the fields of one `group_key`, gaps included (``missing``)."""
+def plan_group(
+    fields: list[_Field], interval: int | None, cumulative: bool, midrange: bool, degree: Degree | None = None
+) -> list[_Output]:
+    """The output windows of the fields of one `group_key`, gaps included (``missing``). With ``degree`` they must be
+    24 hours long, and are marked as degree days."""
+    outputs = _plan_group(fields, interval, cumulative, midrange)
+    if degree is None:
+        return outputs
+    hours = fields[0].hours
+    for output in outputs:
+        length = (output.end - output.start) * hours
+        if abs(length - 24.0) > 1e-9:
+            raise ValueError(
+                f"{_describe(fields[0].series)} {output.start}-{output.end}: degree days are of daily means, so the "
+                f"windows must be 24 hours long, not {length:g} h (interval=24 with hourly steps)"
+            )
+    return [dataclasses.replace(output, degree=degree) for output in outputs]
+
+
+def _plan_group(fields: list[_Field], interval: int | None, cumulative: bool, midrange: bool) -> list[_Output]:
     if midrange:
         highs = [f for f in fields if f.statistic == "max"]
         lows = [f for f in fields if f.statistic == "min"]
@@ -383,8 +420,9 @@ def plan_group(fields: list[_Field], interval: int | None, cumulative: bool, mid
 
 
 def _plan(
-    fields: list[_Field], interval: int | None, cumulative: bool, on_gap: OnGap, midrange: bool = False
-) -> list[_Output]:
+    fields: list[_Field], interval: int | None, cumulative: bool, on_gap: OnGap, midrange: bool = False,
+    degree: Degree | None = None,
+) -> list[_Output]:  # fmt: skip
     if interval is not None and (not isinstance(interval, int) or isinstance(interval, bool) or interval < 1):
         raise ValueError(f"interval must be a positive whole number of steps, not {interval!r}")
     _check_on_gap(on_gap)
@@ -394,7 +432,7 @@ def _plan(
             by_series.setdefault(group_key(field, midrange), []).append(field)
     outputs: list[_Output] = []
     for series_fields in by_series.values():
-        for output in plan_group(series_fields, interval, cumulative, midrange):
+        for output in plan_group(series_fields, interval, cumulative, midrange, degree):
             if output.missing and output.template is None:
                 # a gap needs a field of the series for its coordinates and identity: the nearest one
                 nearest = min(series_fields, key=lambda f: abs(f.end - output.end))
@@ -453,6 +491,20 @@ def _check_aligned(output: _Output, tables: list[pa.Table]) -> None:
 
 
 def _combined_values(output: _Output, tables: list[pa.Table], n: int, *, rate: bool, clip: bool) -> pa.Array:
+    """`_plain_values`, as degree days if the output is (nulls stay null)."""
+    values = _plain_values(output, tables, n, rate=rate, clip=clip)
+    degree = output.degree
+    if degree is None or output.missing:
+        return values
+    base = pa.scalar(degree.base, pa.float64())
+    excess = pc.subtract(base, values) if degree.kind == "heating" else pc.subtract(values, base)
+    days = (output.end - output.start) * (output.template.hours if output.template is not None else 1.0) / 24.0
+    factor = degree.scale * days
+    values = pc.max_element_wise(excess, pa.scalar(0.0, pa.float64()), skip_nulls=False)
+    return values if factor == 1.0 else pc.multiply(values, pa.scalar(factor, pa.float64()))
+
+
+def _plain_values(output: _Output, tables: list[pa.Table], n: int, *, rate: bool, clip: bool) -> pa.Array:
     """The values of an output window from the tables of its terms (in order): a weighted sum (accum, avg: divided by
     the window length), or the max / min; nulls for a gap."""
     if output.missing:
@@ -498,7 +550,10 @@ def rate_of(output: _Output) -> _rates.Rate | None:
 def renamed(output: _Output, rate: bool) -> tuple[str, int | None] | None:
     """The ``shortName`` and ``paramId`` an output takes instead of its source's, or None to keep them: ecCodes'
     parameter for a rate (`_rates`) or for the time mean of an instantaneous variable (`_means`); for a midrange
-    ``midrange_<variable>``, which no ecCodes parameter is (so no paramId)."""
+    ``midrange_<variable>``, which no ecCodes parameter is (so no paramId); for degree days ``hdd_<variable>`` /
+    ``cdd_<variable>``, likewise."""
+    if output.degree is not None:
+        return f"{output.degree.short_name}_{output.series[0]}", None
     if output.statistic == "midrange":
         return f"midrange_{output.series[0]}", None
     template = output.template
@@ -691,7 +746,7 @@ def _table_outputs(table: pa.Table, derivation: Any) -> list[_Output]:
     fields = _scan_table(table, roles)
     if not fields:
         raise ValueError(f"no field of {_listed(roles)} found in the table")
-    return _plan(fields, derivation.interval, derivation.cumulative, derivation.on_gap, derivation.midrange)
+    return _plan(fields, derivation.interval, derivation.cumulative, derivation.on_gap, derivation.midrange, derivation.degree)
 
 
 def source_roles(derivation: Any, what: str) -> Roles:
@@ -1219,6 +1274,94 @@ def time_mean_fields(
     )  # fmt: skip
 
 
+def _degree_days(
+    variable: str, kind: Any, base: float, base_units: Any, method: Any, interval: int, on_gap: OnGap,
+    extremes: tuple[str, str] | Iterable[tuple[str, str]] | None,
+) -> Any:  # fmt: skip
+    from ._derived import degree_days
+
+    return degree_days(
+        variable, kind=kind, base=base, base_units=base_units, method=method, interval=interval, on_gap=on_gap,
+        extremes=extremes,
+    )  # fmt: skip
+
+
+def time_degree_days(
+    source: Any,
+    variable: str = "2t",
+    *,
+    kind: Literal["heating", "cooling", "both"] = "heating",
+    base: float = 18.0,
+    base_units: Literal["degC", "degF", "K"] = "degC",
+    method: Literal["time", "midrange"] = "time",
+    interval: int = 24,
+    on_gap: OnGap = "raise",
+    extremes: tuple[str, str] | Iterable[tuple[str, str]] | None = None,
+    search: Any = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> pa.Table:
+    """
+    Heating / cooling degree days of the daily mean temperature, as one table:
+    ``with_derived(degree_days(...), original="drop")`` collected.
+
+    Each day (24 hours: ``interval=24`` of hourly steps) is ``max(0, base - T)`` (heating) or ``max(0, T - base)``
+    (cooling) of its mean ``T``, in K days (a K day is a degC day; ``base_units="degF"`` gives degF days). The fields
+    are named ``hdd_2t`` / ``cdd_2t`` (``kind="both"``: both, as two rows per point and day), ``parameterId`` null,
+    ``step_type`` ``degree_days``. See `gribtoarrow.degree_days`.
+
+    Parameters
+    ----------
+    {source}
+    variable : str, default "2t"
+        The temperature variable, in K. In a table or Parquet dataset it must be given as it is there.
+    kind, base, base_units, method, interval, extremes
+        As for `gribtoarrow.degree_days`.
+    on_gap, search, max_workers, with_locations, names, longitudes
+        As for `deaccumulate`.
+
+    Examples
+    --------
+    >>> hdd = gribtoarrow.time_degree_days("ecmwf.grib2", "2t", kind="heating")                      # hdd_2t, base 18 degC
+    >>> cdd = gribtoarrow.time_degree_days("gfs.grib2", kind="cooling", base=65, base_units="degF", method="midrange")
+    """
+    derivation = _degree_days(variable, kind, base, base_units, method, interval, on_gap, extremes)
+    return _dispatch(
+        source, variable, derivation, statistic="avg", search=search, max_workers=max_workers, with_locations=with_locations,
+        names=names, longitudes=longitudes,
+    )  # fmt: skip
+
+
+def time_degree_days_fields(
+    source: Any,
+    variable: str = "2t",
+    *,
+    kind: Literal["heating", "cooling", "both"] = "heating",
+    base: float = 18.0,
+    base_units: Literal["degC", "degF", "K"] = "degC",
+    method: Literal["time", "midrange"] = "time",
+    interval: int = 24,
+    on_gap: OnGap = "raise",
+    extremes: tuple[str, str] | Iterable[tuple[str, str]] | None = None,
+    search: Any = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> Iterator[pa.Table]:
+    """
+    `time_degree_days`, streamed: one table per window. The arguments are those of `time_degree_days`.
+    {fields}
+    """
+    derivation = _degree_days(variable, kind, base, base_units, method, interval, on_gap, extremes)
+    return _dispatch_fields(
+        source, variable, derivation, statistic="avg", search=search, max_workers=max_workers, with_locations=with_locations,
+        names=names, longitudes=longitudes,
+    )  # fmt: skip
+
+
 def time_extremes_fields(
     source: Any,
     variable: str | Iterable[str] | None = None,
@@ -1246,12 +1389,13 @@ def time_extremes_fields(
 
 for _function, _table in (
     (deaccumulate_fields, "deaccumulate"), (time_mean_fields, "time_mean"), (time_extremes_fields, "time_extremes"),
+    (time_degree_days_fields, "time_degree_days"),
 ):  # fmt: skip
     if _function.__doc__:
         _function.__doc__ = _function.__doc__.replace("{fields}", _FIELDS_DOC.replace("{name}", _table))
 del _table
 
-for _function in (deaccumulate, time_mean, time_extremes):
+for _function in (deaccumulate, time_mean, time_extremes, time_degree_days):
     if _function.__doc__:
         _function.__doc__ = _function.__doc__.replace("{source}", _SOURCE_DOC).replace("{search}", _SEARCH_DOC)
 del _function
