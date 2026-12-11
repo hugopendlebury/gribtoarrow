@@ -2334,7 +2334,9 @@ class GribReader(_BaseReader[GribMessage]):
             return
         if self._iterating:
             raise RuntimeError("summary() of a reader over memory cannot run while it is being iterated")
-        # a reader over memory has no second handle: the scan is a pass of this one (every pass rewinds)
+        # a reader over memory has no second handle: the scan is a pass of this one, which rewinds it (a pass
+        # started before it is abandoned)
+        self._pass_generation += 1
         self._start_iteration()
         while True:
             try:
