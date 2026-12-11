@@ -14,13 +14,17 @@ unique axes (and then uses the bounding box rule and index arithmetic, and suppo
 ``"fraction"``); any other grid is an unstructured set of points, which get the tolerance rule of the unstructured
 Zarr grids and ``cells="centre"`` only.
 
-The MVP reads the whole input into memory (one `pyarrow.Table`).
+Only the columns the pipeline needs are read (see `_table_requirements`): what the user asked of the reader (its
+configuring calls, ``where``, ``keep``, the terminal call) is checked against the schema of the table, before any data
+is read, and only the columns it uses are scanned from Parquet or selected from a table. The MVP then holds those
+columns in memory (one `pyarrow.Table`). A table needs no value column: without one the results have no ``value``.
 """
 
 from __future__ import annotations
 
 import datetime
 import hashlib
+import inspect
 import os
 import threading
 from collections.abc import Iterator, Sequence
@@ -45,25 +49,24 @@ from ._located import (
 from ._longitudes import Longitudes
 from ._names import ColumnNames
 from ._reader import _ID_FIELDS, _BaseReader, _prepend_identity, _to_table
+from ._table_requirements import (
+    IDENTITY,
+    REQUIREMENTS,
+    ROLES,
+    CheckRow,
+    Need,
+    TableCheck,
+    needs_for,
+    role_of,
+)
 
-__all__ = ["TableField", "TableReader"]
+__all__ = ["TableCheck", "TableField", "TableReader"]
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
 
-#: the identifying columns by role, each with the names it is looked for under (the names of `to_table`, then v1 style)
-_IDENTITY: dict[str, tuple[str, ...]] = {
-    "message_id": ("message_id",),
-    "variable": ("shortName", "variable"),
-    "parameter_id": ("parameterId", "parameter_id"),
-    "level_type": ("typeOfLevel", "level_type"),
-    "level": ("level",),
-    "step": ("step",),
-    "start_step": ("startStep", "start_step"),
-    "valid_time": ("datetime", "valid_time"),
-    "reference_time": ("forecast_date", "reference_time"),
-    "member": ("modelNo", "member"),
-}
+#: the identifying columns by role, each with the names it is looked for under (see `_table_requirements`)
+_IDENTITY = IDENTITY
 #: the longitude of the file column (written by ``longitudes="both"``), never a grouping column
 _FILE_LONGITUDE = {colnames.GRID_FILE_LONGITUDE, colnames.FILE_LONGITUDE}
 
@@ -80,6 +83,53 @@ def _as_float(column: pa.ChunkedArray | pa.Array) -> pa.Array:
     return column.cast(pa.float64())
 
 
+def _located_carried(table: pa.Table, extra: pa.Table | None) -> pa.Table:
+    """``table`` with the ``keep=`` columns ``extra`` appended (a name which is already a column is an error)."""
+    if extra is None:
+        return table
+    for name in extra.column_names:
+        if name in table.column_names:
+            raise ValueError(f"keep= column {name!r} is already a column of the result: rename it in the source table")
+        table = table.append_column(name, extra.column(name))
+    return table
+
+
+def _combined(column: pa.ChunkedArray) -> pa.Array:
+    if column.num_chunks == 1:
+        return column.chunk(0)
+    return column.combine_chunks() if column.num_chunks else pa.array([], column.type)
+
+
+#: the names of the columns of the results, which a ``keep=`` column can not take
+_RESERVED = {
+    *_ID_FIELDS,
+    colnames.GRID_LATITUDE,
+    colnames.GRID_LONGITUDE,
+    colnames.GRID_VALUE,
+    colnames.LATITUDE,
+    colnames.LONGITUDE,
+    colnames.VALUE,
+    colnames.NEAREST_LATITUDE,
+    colnames.NEAREST_LONGITUDE,
+    colnames.LOCATION_LATITUDE,
+    colnames.LOCATION_LONGITUDE,
+    "parameterId",
+    "modelNo",
+    "forecast_date",
+    "datetime",
+    "distance",
+    "rank",
+    "surrogate_key",
+    "shape_id",
+    "shape",
+    "fraction",
+    "timezone",
+    "local_datetime",
+    "geometry",
+    "h3",
+}
+
+
 def _plain(column: pa.ChunkedArray) -> pa.ChunkedArray:
     """A dictionary column as its values (a field's identity is compared by value, whatever the encoding)."""
     if pa.types.is_dictionary(column.type):
@@ -90,13 +140,6 @@ def _plain(column: pa.ChunkedArray) -> pa.ChunkedArray:
 # ---------------------------------------------------------------------------------------------------------------------
 # the input
 # ---------------------------------------------------------------------------------------------------------------------
-
-
-def _column_names(source: Any) -> list[str] | None:
-    """The column names of a source that knows them before it is read (a dataset), else None."""
-    if isinstance(source, _pads.Dataset):
-        return list(source.schema.names)
-    return None
 
 
 def _open_path(path: str) -> _pads.Dataset:
@@ -120,37 +163,50 @@ def _open_path(path: str) -> _pads.Dataset:
     return _pads.dataset(path, format="parquet", schema=schema, partitioning=_pads.partitioning(extra, flavor="hive"))
 
 
-def _read(source: Any, wanted: Sequence[str] | None = None) -> pa.Table:
-    """The input as one table (``wanted``: the columns to keep, dropped as early as the source allows)."""
-    if isinstance(source, (str, os.PathLike)):
-        source = _open_path(os.fspath(source))
-    if isinstance(source, _pads.Scanner):
-        table = source.to_table()
-    elif isinstance(source, _pads.Dataset):
-        names = set(source.schema.names)
-        table = source.to_table(columns=None if wanted is None else [n for n in wanted if n in names])
-    elif isinstance(source, pa.RecordBatchReader):
-        table = source.read_all()
-    else:
-        table = _to_table(source)
-    if wanted is not None:
-        table = table.select([n for n in table.column_names if n in wanted])
-    return table.combine_chunks()
+def _scan(dataset: _pads.Dataset, columns: list[str]) -> pa.Table:
+    """The ``columns`` of a dataset (a Parquet scan reads only those)."""
+    return dataset.to_table(columns=columns)
 
 
-def _grid_columns(names: Sequence[str]) -> tuple[str, str]:
-    for lat, lon in colnames.GRID_COORDINATES:
-        if lat in names and lon in names:
-            return lat, lon
-    expected = " / ".join(f"{lat}, {lon}" for lat, lon in colnames.GRID_COORDINATES)
-    raise ValueError(f"The table has no grid coordinate columns (expected one of: {expected}); its columns: {list(names)}")
+class _Source:
+    """The input before it is read: its schema (known without reading data) and the means to read some of its columns.
 
+    A path, a dataset and a table can be read again for other columns. A one-shot input (a record batch reader, a
+    scanner) can not: it is read whole the first time, and kept."""
 
-def _value_column(names: Sequence[str]) -> str:
-    for name in colnames.VALUE_COLUMNS:
-        if name in names:
-            return name
-    raise ValueError(f"The table has no value column (expected one of: {list(colnames.VALUE_COLUMNS)}); its columns: {list(names)}")
+    def __init__(self, source: Any) -> None:
+        self._dataset: _pads.Dataset | None = None
+        self._table: pa.Table | None = None
+        self._once: Any = None  # a one-shot input not read yet
+        if isinstance(source, (str, os.PathLike)):
+            source = _open_path(os.fspath(source))
+        if isinstance(source, _pads.Dataset):
+            self._dataset = source
+            self.schema = source.schema
+        elif isinstance(source, _pads.Scanner):
+            self._once, self.schema = source, source.projected_schema
+        elif isinstance(source, pa.RecordBatchReader):
+            self._once, self.schema = source, source.schema
+        else:
+            self._table = _to_table(source)
+            self.schema = self._table.schema
+
+    @property
+    def names(self) -> list[str]:
+        return list(self.schema.names)
+
+    def read(self, wanted: Sequence[str]) -> pa.Table:
+        """The columns ``wanted`` (those the input has), as one chunk each."""
+        keep = [n for n in self.schema.names if n in set(wanted)]
+        if self._once is not None:
+            once, self._once = self._once, None
+            self._table = once.to_table() if isinstance(once, _pads.Scanner) else once.read_all()
+        if self._table is not None:
+            table = self._table.select(keep)
+        else:
+            assert self._dataset is not None
+            table = _scan(self._dataset, keep)
+        return table.combine_chunks()
 
 
 def _group_ids(table: pa.Table, columns: Sequence[str]) -> pa.Array:
@@ -327,16 +383,33 @@ class TableField:
 
     @property
     def units(self) -> str | None:
-        return None
+        """The ``units`` of the mapping of a wide table (``variables=``), else None."""
+        value = self._meta("units")
+        return None if value is None else str(value)
 
     @property
     def grid_id(self) -> str:
         """An md5 of the latitude / longitude columns: fields with the same id have the same grid."""
         return self._reader._grid_of(self._pos).grid_id
 
-    def _values(self) -> pa.Array:
-        start, count = self._reader._bounds[self._pos]
-        return self._reader._values.slice(start, count)
+    def _values(self) -> pa.Array | None:
+        """The values of the field, None if the table has no value column."""
+        reader = self._reader
+        name = reader._field_value[self._pos]
+        if name is None:
+            return None
+        start, count = reader._bounds[self._pos]
+        return reader._values[name].slice(start, count)
+
+    def _carried(self, indexes: pa.Array | None = None) -> pa.Table:
+        """The ``keep=`` columns of the field (all its rows, or the rows at the grid positions ``indexes``)."""
+        reader = self._reader
+        start, count = reader._bounds[self._pos]
+        columns = {}
+        for name, column in reader._carry.items():
+            part = column.slice(start, count)
+            columns[name] = part if indexes is None else part.take(indexes)
+        return pa.table(columns)
 
     def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
         """
@@ -357,12 +430,24 @@ class TableField:
             per row of the field in the table.
         """
         grid = self._reader._grid_of(self._pos)
-        table = pa.table({colnames.GRID_LATITUDE: grid.lat, colnames.GRID_LONGITUDE: grid.file_lon if grid.file_lon is not None else grid.lon, colnames.GRID_VALUE: self._values()})
+        columns = {
+            colnames.GRID_LATITUDE: grid.lat,
+            colnames.GRID_LONGITUDE: grid.file_lon if grid.file_lon is not None else grid.lon,
+        }
+        values = self._values()
+        if values is not None:
+            columns[colnames.GRID_VALUE] = values
+        table = _located_carried(pa.table(columns), self._carried() if self._reader._carry else None)
         return colnames.apply(table, colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader))
 
-    def _gather(self, indexes: pa.Array) -> pa.Array:
-        """The values at the grid positions ``indexes`` (int64), null where missing."""
-        return self._values().take(indexes)
+    def _gather(self, indexes: pa.Array) -> pa.Array | None:
+        """The values at the grid positions ``indexes`` (int64), null where missing; None without a value column."""
+        values = self._values()
+        return None if values is None else values.take(indexes)
+
+    def _carry(self) -> Any:
+        """The ``carry`` function of the located results (None without ``keep=``)."""
+        return self._carried if self._reader._carry else None
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         """Arrow PyCapsule protocol: the same data as `get_data` with the settings' column names and longitudes."""
@@ -389,7 +474,7 @@ class TableField:
     def _data_with_locations(self) -> pa.Table:
         reader = self._reader
         located = reader._located(reader._grid_of(self._pos))
-        table = data_with_locations(located, self._gather, self._head(), reader._location_options)
+        table = data_with_locations(located, self._gather, self._head(), reader._location_options, self._carry())
         return reader._with_local_time(table)
 
     def get_data_in_shapes(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
@@ -403,7 +488,7 @@ class TableField:
         reader = self._reader
         if reader._shapes is None:
             raise ArrowGenericException("No shapes have been set on the reader: use with_shapes")
-        return data_in_shapes(reader._located(reader._grid_of(self._pos)), self._gather, self._head())
+        return data_in_shapes(reader._located(reader._grid_of(self._pos)), self._gather, self._head(), self._carry())
 
     def __repr__(self) -> str:
         return f"<TableField {self.variable!r} level={self._meta('level')} valid_time={self.valid_time}>"
@@ -424,8 +509,10 @@ class TableReader(_BaseReader[TableField]):
     ----------
     source : str, os.PathLike, pyarrow.dataset.Dataset, pyarrow.Table, pyarrow.RecordBatchReader or Arrow-like
         A Parquet file or directory, a dataset, a table, a record batch reader or anything with
-        ``__arrow_c_stream__`` (polars, DuckDB ...). It is read into memory at once. The grid columns are
-        ``Latitudes`` / ``Longitudes`` / ``Values`` or ``latitude`` / ``longitude`` / ``value``.
+        ``__arrow_c_stream__`` (polars, DuckDB ...). The columns the pipeline needs are read into memory at the first
+        read (a one-shot stream is read whole, once). The grid columns are ``Latitudes`` / ``Longitudes`` / ``Values``
+        or ``latitude`` / ``longitude`` / ``value``; the value column is optional (without it the results have no
+        ``value``).
     field_by : sequence of str, optional
         The columns whose values identify a field. Default: every identifying column the table has (``message_id``,
         ``shortName``, ``parameterId``, ``typeOfLevel``, ``level``, ``step``, ``startStep``, ``datetime``,
@@ -437,6 +524,11 @@ class TableReader(_BaseReader[TableField]):
         The longitudes of everything this reader and its fields produce, unless a call says otherwise.
     names : {"legacy", "v1"}, optional
         The column names, as ``longitudes``.
+    keep : sequence of str, optional
+        Columns of the table to carry into the results: `get_data` / `to_table` (after the value) and, with
+        `with_locations` / `with_shapes`, the columns of the grid point of each row (after ``value`` and ``rank``).
+        With ``neighbours`` each row carries its own point's columns; ``interpolate="idw"`` raises ``ValueError``
+        (ambiguous). Unknown columns, and names which are columns of the results, raise ``ValueError``. Default: none.
 
     Notes
     -----
@@ -460,6 +552,7 @@ class TableReader(_BaseReader[TableField]):
         radius: float | None = None,
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
+        keep: Sequence[str] | None = None,
     ) -> None:
         self._init_state(longitudes, names)
         if radius is not None and (isinstance(radius, bool) or not isinstance(radius, (int, float)) or not radius > 0):
@@ -467,6 +560,8 @@ class TableReader(_BaseReader[TableField]):
         self.radius = _zarr_locations.DEFAULT_RADIUS_KM if radius is None else float(radius)
         if isinstance(field_by, str):
             field_by = [field_by]
+        if isinstance(keep, str):
+            keep = [keep]
         self._lock = threading.RLock()
         self._iterator: Iterator[int] | None = None
         self._location_lat: pa.Array | None = None
@@ -474,24 +569,179 @@ class TableReader(_BaseReader[TableField]):
         self._located_cache: dict[str, Located] = {}
         self.location_builds = 0
 
-        known = _column_names(source)
-        wanted = None
-        if known is not None:
-            wanted = list(known)
-        table = _read(source, wanted)
-        columns = [n for n in table.column_names if n not in _FILE_LONGITUDE]
-        lat_name, lon_name = _grid_columns(columns)
-        value_name = _value_column(columns)
-        by_role = {role: next((n for n in aliases if n in columns), None) for role, aliases in _IDENTITY.items()}
-        if field_by is not None:
-            missing = [c for c in field_by if c not in columns]
-            if missing:
-                raise ValueError(f"field_by names columns the table does not have: {missing}; its columns: {columns}")
-            group = list(dict.fromkeys(field_by))
+        self._source = _Source(source)
+        #: the columns of the table (the file longitude column, which only holds the longitudes as the file has them, apart)
+        self._columns = [n for n in self._source.names if n not in _FILE_LONGITUDE]
+        self._file_names = [n for n in self._source.names if n in _FILE_LONGITUDE]
+        self._field_by_arg = None if field_by is None else list(dict.fromkeys(field_by))
+        self._keep = tuple(dict.fromkeys(keep or ()))
+        #: the needs of the ``where`` calls and of the terminal call being made (`to_parquet(partition_by=...)`)
+        self._where_needs: list[Need] = []
+        self._terminal_needs: list[Need] = []
+        # what the construction arguments need, from the schema alone: one error for everything missing
+        self._check(self._needs()).raise_if_missing()
+        self._check_keep_names()
+        self._by_role: dict[str, str | None] = {
+            role: next((n for n in aliases if n in self._columns), None) for role, aliases in _IDENTITY.items()
+        }
+        self._lat_name = self._first(ROLES["latitude"])
+        self._lon_name = self._first(ROLES["longitude"])
+        self._value_names: list[str] = [n for n in colnames.VALUE_COLUMNS if n in self._columns][:1]
+        if self._field_by_arg is not None:
+            self._group = self._field_by_arg
         else:
-            group = [n for n in dict.fromkeys(by_role.values()) if n is not None]
-        self.field_by = tuple(group)
+            self._group = [n for n in dict.fromkeys(self._by_role.values()) if n is not None]
+        self.field_by = tuple(self._group)
+        #: the columns held in memory (None until the first read); `columns_read` shows them
+        self._loaded: frozenset[str] | None = None
+        self._bounds: list[tuple[int, int]] = []
+        self._field_value: list[str | None] = []
+        self._values: dict[str, pa.Array] = {}
+        self._carry: dict[str, pa.Array] = {}
+        self._meta: dict[str, list[Any]] = {}
+        self._raw: dict[str, list[Any]] = {}
+        self._level_type_: pa.DataType = pa.int64()
+        self._lat = self._lon = pa.array([], pa.float64())
+        self._file_lon: pa.Array | None = None
+        self._grids: dict[str, _Grid] = {}
+        self._field_grid: list[_Grid | None] = []
 
+    def _first(self, names: Sequence[str]) -> str:
+        return next(n for n in names if n in self._columns)
+
+    # ---- the plan: what the pipeline needs from the columns ------------------------------------------------------------
+
+    @staticmethod
+    def _bind(reader_type: type, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The arguments of a configuring call by name (empty if they do not fit the signature: the call itself then
+        raises)."""
+        try:
+            bound = inspect.signature(getattr(reader_type, name)).bind(None, *args, **kwargs)
+        except TypeError:
+            return {}
+        bound.apply_defaults()
+        arguments = dict(bound.arguments)
+        arguments.pop(next(iter(arguments), ""), None)  # self
+        return arguments
+
+    def _needs(self) -> list[Need]:
+        """Everything the pipeline needs: the construction arguments, every recorded configuring call, the ``where``
+        conditions and the terminal call being made."""
+        needs = needs_for("reading", {})
+        needs += needs_for("field_by", {"field_by": self._field_by_arg})
+        needs += needs_for("keep", {"keep": self._keep})
+        for name, args, kwargs in self._replay:
+            if name in REQUIREMENTS:
+                needs += needs_for(name, self._bind(type(self), name, args, kwargs))
+        return needs + self._where_needs + self._terminal_needs
+
+    def _find(self, need: Need) -> str | None:
+        """The column of the table which satisfies ``need``, or None."""
+        if need.role is not None:
+            return next((n for n in need.accepted if n in self._columns), None)
+        return need.column if need.column in self._columns else None
+
+    def _check(self, needs: Sequence[Need]) -> TableCheck:
+        rows = [CheckRow(n.operation, n.role or n.column or "", n.accepted, self._find(n)) for n in needs]
+        return TableCheck(rows, self._columns)
+
+    def check(self) -> TableCheck:
+        """
+        What the pipeline of this reader needs from the columns of the table, and whether the table has it.
+
+        The needs are those of what has been asked of the reader so far (``field_by``, ``keep``, `with_locations`
+        and `with_shapes`, `where`, the terminal call of the last `to_parquet`), found at run time, not by reading
+        your code. Only the schema of the table is looked at: no data is read. The result shows, for each
+        operation, the role it needs and the column which provides it or MISSING; this method raises nothing, but the
+        first read raises one ``ValueError`` listing everything that is missing.
+
+        Returns
+        -------
+        TableCheck
+            ``ok``, ``missing``, ``rows`` and ``columns``.
+        """
+        return self._check(self._needs())
+
+    def _check_call(self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        if name not in REQUIREMENTS:
+            return
+        arguments = self._bind(type(self), name, args, kwargs)
+        check = self._check([*self._needs(), *needs_for(name, arguments)])
+        check.raise_if_missing()
+        if name == "with_locations" and self._keep and arguments.get("interpolate") == "idw":
+            raise ValueError(
+                "keep= can not be used with interpolate='idw': a row is the weighted mean of several grid points, so "
+                "the carried columns would be ambiguous. Use neighbours= (each row carries its own point's columns)"
+            )
+
+    def where(self, **selection: Any) -> TableReader:
+        needs = needs_for("where", {"selection": selection})
+        self._check([*self._needs(), *needs]).raise_if_missing()
+        super().where(**selection)
+        self._where_needs += needs
+        return self
+
+    where.__doc__ = _BaseReader.where.__doc__
+
+    def _plan_terminal(self, name: str, arguments: dict[str, Any]) -> None:
+        self._terminal_needs = []
+        needs = needs_for(name, arguments)
+        self._check([*self._needs(), *needs]).raise_if_missing()
+        self._terminal_needs = needs
+
+    def _check_keep_names(self) -> None:
+        reserved = _RESERVED
+        for name in self._keep:
+            if name in reserved or name in self._file_names or role_of(name) in ("latitude", "longitude", "value"):
+                raise ValueError(
+                    f"keep= column {name!r} is already a column of the results (a coordinate, the value or one of the "
+                    "columns which identify a field): it can not be carried as well"
+                )
+
+    def _check_carried_names(self) -> None:
+        """A ``keep=`` column must not have the name of a column of the locations or of the shapes."""
+        if not self._keep:
+            return
+        if self._shapes is not None:
+            names = self._shapes.passthrough.column_names + ["fraction"]
+        elif self._locations is not None:
+            names = self._locations.column_names
+        else:
+            return
+        for name in self._keep:
+            if name in names:
+                raise ValueError(
+                    f"keep= column {name!r} is also a column of the locations / shapes (which are passed through to the "
+                    "results): rename one of them"
+                )
+
+    def _wanted(self, check: TableCheck) -> set[str]:
+        """The columns to read: the grid, the value, what identifies the fields, ``keep=`` and what the checked
+        operations found."""
+        wanted = {self._lat_name, self._lon_name, *self._value_names, *self._file_names, *self._keep, *self._group}
+        wanted.update(c for c in self._by_role.values() if c is not None)
+        wanted.update(row.found for row in check.rows if row.found is not None)
+        return wanted & set(self._source.names)
+
+    @property
+    def columns_read(self) -> list[str] | None:
+        """The columns held in memory: only those the pipeline needs. None until the table was first read."""
+        return None if self._loaded is None else [n for n in self._source.names if n in self._loaded]
+
+    def _ensure_loaded(self) -> None:
+        """Validates the plan against the schema, then reads the columns it needs (again if it now needs more)."""
+        with self._lock:
+            check = self._check(self._needs())
+            check.raise_if_missing()
+            self._check_carried_names()
+            wanted = self._wanted(check)
+            if self._loaded is not None and wanted <= self._loaded:
+                return
+            self._load(wanted | (self._loaded or set()))
+
+    def _load(self, wanted: set[str]) -> None:
+        table = self._source.read(sorted(wanted))
+        group = self._group
         # the fields: the rows of each, contiguous and in order of first appearance of the field
         ids = _group_ids(table, group)
         n = table.num_rows
@@ -506,37 +756,43 @@ class TableReader(_BaseReader[TableField]):
             starts[i] = starts[i - 1] + counts[i - 1]
         self._bounds = list(zip(starts, counts))
 
-        self._lat = _as_float(table.column(lat_name))
-        self._lon = _as_float(table.column(lon_name))
-        self._values = _as_float(table.column(value_name))
+        self._lat = _as_float(table.column(self._lat_name))
+        self._lon = _as_float(table.column(self._lon_name))
+        self._values = {name: _as_float(table.column(name)) for name in self._value_names}
+        self._field_value = [self._value_names[0] if self._value_names else None] * len(self._bounds)
+        self._carry = {name: _combined(table.column(name)) for name in self._keep}
         # the longitudes as the file stores them, when the table kept them (longitudes="both"): the output of
         # longitudes="file" and of the file column of "both" (the lookups use the table's own longitude column)
         file_name = next((n for n in table.column_names if n in _FILE_LONGITUDE), None)
-        self._file_lon: pa.Array | None = None if file_name is None else _as_float(table.column(file_name))
+        self._file_lon = None if file_name is None else _as_float(table.column(file_name))
         firsts = pa.array(starts, pa.int64())
-        self._meta: dict[str, list[Any]] = {}
-        self._raw: dict[str, list[Any]] = {}
-        for column in dict.fromkeys([*[c for c in by_role.values() if c is not None], *group]):
-            found = _plain(table.column(column)).take(firsts)
-            if pa.types.is_timestamp(found.type):
-                found = found.cast(pa.timestamp("us"))
-            self._raw[column] = found.to_pylist()
-        for role, column in by_role.items():
+        self._meta = {}
+        self._raw = {}
+        raw_needs = [n.column for n in (*self._where_needs, *self._terminal_needs) if n.column is not None]
+        for column in dict.fromkeys([*[c for c in self._by_role.values() if c is not None], *group, *raw_needs]):
+            if column not in table.column_names:
+                continue
+            first = _plain(table.column(column)).take(firsts)
+            if pa.types.is_timestamp(first.type):
+                first = first.cast(pa.timestamp("us"))
+            self._raw[column] = first.to_pylist()
+        for role, column in self._by_role.items():
             if column is not None:
                 self._meta[role] = self._raw[column]
-        self._level_type_: pa.DataType = pa.int64()
-        level_column = by_role["level"]
-        if level_column is not None:
-            t = table.schema.field(level_column).type
-            if pa.types.is_floating(t):
-                self._level_type_ = pa.float64()
-        self._grids: dict[str, _Grid] = {}
-        self._field_grid: list[_Grid | None] = [None] * len(self._bounds)
+        self._level_type_ = pa.int64()
+        level_column = self._by_role["level"]
+        if level_column is not None and pa.types.is_floating(table.schema.field(level_column).type):
+            self._level_type_ = pa.float64()
+        self._grids = {}
+        self._field_grid = [None] * len(self._bounds)
+        self._located_cache.clear()
+        self._loaded = frozenset(table.column_names)
 
     # ---- structure -------------------------------------------------------------------------------------------------
 
     def __len__(self) -> int:
-        """The number of fields of the table."""
+        """The number of fields of the table (reads the table the first time)."""
+        self._ensure_loaded()
         return len(self._bounds)
 
     def _grid_of(self, pos: int) -> _Grid:
@@ -558,6 +814,7 @@ class TableReader(_BaseReader[TableField]):
             return grid
 
     def _all_grids(self) -> list[_Grid]:
+        self._ensure_loaded()
         for pos in range(len(self._bounds)):
             self._grid_of(pos)
         return list(self._grids.values())
@@ -565,6 +822,7 @@ class TableReader(_BaseReader[TableField]):
     # ---- hooks of _BaseReader --------------------------------------------------------------------------------------
 
     def _start_iteration(self) -> None:
+        self._ensure_loaded()
         self._iterator = iter(range(len(self._bounds)))
 
     def _next_field(self) -> TableField:
@@ -592,6 +850,9 @@ class TableReader(_BaseReader[TableField]):
         else:
             data = field.get_data_with_locations(names="legacy", longitudes="file")
         n = data.num_rows
+        for name in self._carry:
+            if name in _ID_FIELDS:
+                raise ValueError(f"keep= column {name!r} is already a column of the result: rename it in the source table")
         level = field.level
         level_type = self._level_type()
         identity: dict[str, pa.Array] = {
@@ -609,13 +870,32 @@ class TableReader(_BaseReader[TableField]):
     def _empty_grid_table(self) -> pa.Table:
         columns = {name: pa.array([], t) for name, t in self._identity_types().items()}
         for name in (colnames.GRID_LATITUDE, colnames.GRID_LONGITUDE, colnames.GRID_VALUE):
-            columns[name] = pa.array([], pa.float64())
+            if name != colnames.GRID_VALUE or self._value_names:
+                columns[name] = pa.array([], pa.float64())
+        for name, column in self._carry.items():
+            columns[name] = pa.array([], column.type)
         return pa.table(columns)
+
+    def _empty_selection(self) -> pa.Table:
+        table = super()._empty_selection()
+        if not self._value_names:
+            table = table.remove_column(table.column_names.index("value"))
+        if self._carry:
+            # after the value (and the rank), before the local time columns
+            names = table.column_names
+            at = names.index("timezone") if "timezone" in names else len(names)
+            for name, column in self._carry.items():
+                table = table.add_column(at, name, pa.array([], column.type))
+                at += 1
+        return table
 
     def _raw_key(self, field: TableField, name: str) -> Any:
         """The value of an identifying column (by its name in the table) of the field."""
         column = self._raw.get(name)
-        return None if column is None else column[field._pos]
+        if column is None:
+            role = role_of(name)  # shortName, variable ... of a table which has the other naming, or a mapping
+            return None if role is None else field._meta(role)
+        return column[field._pos]
 
     def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: LocationOptions) -> None:
         with self._lock:
@@ -695,4 +975,6 @@ class TableReader(_BaseReader[TableField]):
         return {"grids": len(self._located_cache), "builds": self.location_builds}
 
     def __repr__(self) -> str:
-        return f"<TableReader {len(self._bounds)} fields, {len(self._values)} rows>"
+        if self._loaded is None:
+            return f"<TableReader {len(self._columns)} columns, not read yet>"
+        return f"<TableReader {len(self._bounds)} fields, {len(self._lat)} rows>"

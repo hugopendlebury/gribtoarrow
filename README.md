@@ -1465,7 +1465,30 @@ recovered from the distinct coordinates, so `cells="touched"` and `"fraction"` w
 cropped) supports `cells="centre"` only. The earth radius of the distances is `radius=` (default 6371.229 km), as the table does
 not hold it. The table of `to_table()` holds the file's missing-value placeholder (for example 9999) in the whole grid, not null:
 turn it to null first if `nearest="valid"` should skip it. The `forecast_date` column of the location results is the valid time
-(the table has no reference time) and `modelNo` is null. The whole input is read into memory.
+(the table has no reference time) and `modelNo` is null. The input is read into memory, but only the columns the pipeline needs.
+
+**Which columns are needed.** A table needs only the columns your pipeline uses, which `TableReader` learns from what you ask of it at
+run time (not from your code). Every read needs a latitude and a longitude column; a value column is optional (without one the results
+have no `value` column). Each operation adds its own:
+
+| You call | The table needs |
+|---|---|
+| any read | latitude, longitude (`Latitudes` / `Longitudes` or `latitude` / `longitude`) |
+| `with_locations(...)`, `with_shapes(...)` | nothing more |
+| `with_locations(local_time=True)` | a valid time (`datetime` / `valid_time`) |
+| `with_locations(nearest="valid")`, `interpolate="idw"` | a value column |
+| `where(level=2)` etc. | the column of that key (`shortName` / `variable`, `level`, `typeOfLevel` / `level_type`, `step`, `startStep`, `datetime` / `valid_time`, `forecast_date` / `reference_time`, `modelNo` / `member`, `parameterId`; any other name is a column of that name) |
+| `to_parquet(partition_by=[...])`, `field_by=[...]`, `keep=[...]` | those columns |
+
+The schema (never the data) is checked when you configure the reader and again at the first read, and one `ValueError` lists everything
+that is missing, which operation needs it, the accepted names and the columns the table has. `reader.check()` returns the same report
+(`reader.check().missing`, `print(reader.check())`) without raising. Only the needed columns are scanned from Parquet, so a wide table
+with columns you do not use costs nothing (`reader.columns_read` shows what was read).
+
+`keep=["site", ...]` carries extra columns of the table into the results: `get_data` / `to_table` (after the value), and, for
+`with_locations` / `with_shapes`, the columns of the grid point each row came from (after `value`, and `rank`; before the local time
+columns). With `neighbours=` each row carries its own point's columns; `interpolate="idw"` rejects `keep=` (a row is a mean of several
+points). A name which is already a column of the result is a `ValueError`.
 
 Not there yet (later phases of issue #43): `gribtoarrow.open_table()`, the normalized layout, `to_parquet` of the result, grid
 metadata on export, filter pushdown and streaming.

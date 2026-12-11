@@ -343,15 +343,14 @@ def test_touched_cells_on_a_grid_without_structure_say_so():
         )
 
 
-def test_a_table_with_coordinates_but_no_values_is_rejected():
+def test_a_table_with_coordinates_but_no_values_is_read_without_values():
     table = GribReader(str(LAMBERT)).to_table().select(["Latitudes", "Longitudes"])
-    with pytest.raises(ValueError, match="value column"):
-        TableReader(table)
+    assert "Values" not in TableReader(table).to_table().column_names
 
 
 def test_a_table_with_values_but_no_coordinates_is_rejected():
     table = GribReader(str(LAMBERT)).to_table().select(["Values", "shortName"])
-    with pytest.raises(ValueError, match="grid coordinate columns"):
+    with pytest.raises(ValueError, match="grid coordinate"):
         TableReader(table)
 
 
