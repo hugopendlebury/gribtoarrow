@@ -13,7 +13,7 @@ MULTI = "multi_version_multi_grids.grib"  # GRIB1 and GRIB2, 2 grids, members 1 
 
 
 def open_reader(resource, name):
-    return GribReader(str(resource / name)).with_repeatable_iterator()
+    return GribReader(str(resource / name))
 
 
 class TestProtocols:

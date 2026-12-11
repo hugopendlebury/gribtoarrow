@@ -12,6 +12,7 @@ import functools
 import math
 import os
 import threading
+import warnings
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -2221,8 +2222,8 @@ class GribReader(_BaseReader[GribMessage]):
         Returns
         -------
         GribReader
-            Behaves exactly like a reader of a file: iteration, ``with_locations``, ``with_conversions``,
-            ``with_repeatable_iterator`` and the Arrow stream all work.
+            Behaves exactly like a reader of a file: iteration, ``with_locations``, ``with_conversions``
+            and the Arrow stream all work, and it can be iterated any number of times.
 
         Raises
         ------
@@ -2373,18 +2374,30 @@ class GribReader(_BaseReader[GribMessage]):
 
     def with_repeatable_iterator(self, repeatable: bool = True) -> GribReader:
         """
-        Enables the reader to be iterated multiple times.
+        Deprecated, does nothing: every reader can be iterated any number of times.
 
         Parameters
         ----------
         repeatable : bool, default True
+            Must be True; False is no longer supported.
 
         Returns
         -------
         GribReader
             This reader, so calls can be chained.
+
+        Raises
+        ------
+        ValueError
+            If ``repeatable`` is False.
         """
-        self._core.withRepeatableIterator(bool(repeatable))
+        warnings.warn(
+            "with_repeatable_iterator() is deprecated and does nothing: readers can always be iterated more than once",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        if not repeatable:
+            raise ValueError("a reader that can be iterated only once is no longer supported")
         return self
 
     # camelCase aliases (the pre-snake_case API); the same function objects as the snake_case methods

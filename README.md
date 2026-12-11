@@ -915,7 +915,7 @@ The first non-null operation in a row is applied to every message with that `par
 ### Read GRIB from memory
 
 `GribReader.from_bytes` takes `bytes`, a `bytearray`, a `memoryview` or anything else with the buffer protocol: one or
-several concatenated GRIB1 / GRIB2 messages. It behaves exactly like a reader of a file (locations, conversions, repeatable
+several concatenated GRIB1 / GRIB2 messages. It behaves exactly like a reader of a file (locations, conversions, repeated
 iteration, Arrow export). The bytes are copied, so the source can be changed or freed straight away. Empty or non-GRIB
 bytes raise `GribException`.
 
@@ -1589,7 +1589,7 @@ eccodes handle alive for as long as you hold it. Fluent methods configure the re
     longitude of the grid point in [-180, 180) (`longitudes="file"`: as the file stores it, see "Output longitudes").
   - A value equal to the message's `missingValue` is returned as null only when the message has a bitmap.
 - **`with_conversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
-- **`with_repeatable_iterator()`** allows the reader to be iterated more than once.
+- Every reader can be iterated any number of times (each pass restarts at the first message); a source which cannot seek (e.g. a pipe) can be read once, a second pass raises `GribException`. `with_repeatable_iterator()` is deprecated and does nothing (it emits a `DeprecationWarning`; `repeatable=False` raises `ValueError`).
 
 Release wheels and `pip install` builds release the GIL while decoding, so threads scale, and the bundled eccodes is built with
 its thread support (`ENABLE_ECCODES_THREADS`). Thread safety:
@@ -1598,7 +1598,7 @@ its thread support (`ENABLE_ECCODES_THREADS`). Thread safety:
   cache is shared and built once per grid. `GribReader.map` and `to_table` do this for you (see "Parallel decoding").
 - **Iterating a reader is sequential**: `next()` advances one file position. Concurrent calls are serialised, not parallel, and
   would split the messages between the threads.
-- **Configure first**: call `with_locations`, `with_conversions`, `with_enabled_station_filtering` and `with_repeatable_iterator` before
+- **Configure first**: call `with_locations`, `with_conversions` and `with_enabled_station_filtering` before
   any thread starts decoding. Changing them meanwhile is not supported.
 - A message is not meant to be shared between threads while it is being decoded (though its getters are safe).
 - If you build against your own eccodes, it must be configured with `-DENABLE_ECCODES_THREADS=ON` (the default is OFF) for

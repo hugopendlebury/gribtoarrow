@@ -129,14 +129,14 @@ def test_keep_components():
 
 
 def test_reader_is_not_modified():
-    reader = GribReader(GEFS).with_repeatable_iterator()
+    reader = GribReader(GEFS)
     wind(reader)
     wind(reader, "u", "v")
     assert len(list(reader)) == len(list(GribReader(GEFS)))
 
 
 def test_gefs_surface_and_isobaric():
-    reader = GribReader(GEFS).with_repeatable_iterator()
+    reader = GribReader(GEFS)
     surface = wind(reader)
     assert surface.num_rows == len(raw(GEFS, "10u")[0])
     assert set(surface["member"].to_pylist()) == {1}
@@ -197,7 +197,7 @@ def test_with_shapes():
             [[7.2, 58.0], [8.4, 58.0], [8.4, 58.5], [7.2, 58.5], [7.2, 58.0]]
         ],
     }
-    reader = GribReader(NORWAY).with_shapes({"a": box}).with_repeatable_iterator()
+    reader = GribReader(NORWAY).with_shapes({"a": box})
     out = wind(reader)
     assert out.num_rows > 0
     assert {"shape_id", "shape", "latitude", "longitude"} <= set(out.column_names)
