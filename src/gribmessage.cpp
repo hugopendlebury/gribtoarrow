@@ -345,7 +345,11 @@ namespace {
         auto data = std::make_shared<ArrowData>(numberOfPoints);
         data->addDoubles("Latitudes", std::move(lats));
         data->addDoubles("Longitudes", std::move(lons));
-        data->addDoubles("Values", std::move(values));
+        // Points missing under a bitmap come back from eccodes at the message's missingValue: make them null. Without
+        // a bitmap a value equal to missingValue is genuine data (NaN never equals a value, so nothing is null)
+        const bool hasBitmap = getNumericParameterOrDefault("bitmapPresent", 0) == 1;
+        const double missingValue = hasBitmap ? getDoubleParameterOrDefault("missingValue", 9999.0) : std::nan("");
+        data->addDoublesWithMissing("Values", std::move(values), missingValue);
         return data;
     }
 

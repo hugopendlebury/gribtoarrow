@@ -243,10 +243,9 @@ def _prepend_identity(data: pa.Table, identity: dict[str, pa.Array]) -> pa.Table
     return table
 
 
-def _numpy_grid(message: Any, table: pa.Table, *, placeholders: bool) -> _grid.Grid:
-    """`to_numpy_grid` of ``table`` (legacy names, longitudes as stored), laid out by the grid of ``message``. With
-    ``placeholders``, values equal to the message's missingValue are missing when it has a bitmap (as `get_data` leaves
-    them); nulls are missing in any case."""
+def _numpy_grid(message: Any, table: pa.Table) -> _grid.Grid:
+    """`to_numpy_grid` of ``table`` (legacy names, longitudes as stored), laid out by the grid of ``message``. Nulls
+    (points missing under a bitmap) are NaN."""
     np = _grid.numpy()
     grid_type = message.get_string_parameter_or_default("gridType", "")
     layout = _layout(message, table.num_rows)
@@ -257,10 +256,6 @@ def _numpy_grid(message: Any, table: pa.Table, *, placeholders: bool) -> _grid.G
         return np.asarray(pc.fill_null(table.column(name), math.nan).to_numpy()).astype(np.float64, copy=False)
 
     values, lat, lon = column("Values"), column("Latitudes"), column("Longitudes")
-    # get_data() leaves the missing points of a bitmap at missingValue (a value equal to it without a bitmap is data)
-    if placeholders and message.get_numeric_parameter_or_default("bitmapPresent", 0) == 1:
-        missing = message.get_double_parameter_or_default("missingValue", 9999.0)
-        values = np.where(values == missing, np.nan, values)
     if grid_type in _grid.AXIS_GRIDS:
         values, lat, lon = _grid.from_points(values, lat, lon, layout, grid_type)
     else:
@@ -566,7 +561,7 @@ class GribMessage:
         ValueError
             For reduced Gaussian, reduced lat / lon, unstructured and spectral grids, which have no 2-D layout.
         """
-        return _numpy_grid(self, self.get_data(names="legacy", longitudes="file"), placeholders=True)
+        return _numpy_grid(self, self.get_data(names="legacy", longitudes="file"))
 
     def _field_meta(self) -> _gridio.FieldMeta:
         return _field_meta(self)

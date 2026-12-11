@@ -777,7 +777,7 @@ def test_points_missing_under_a_bitmap_stay_missing():
         expected = accum(f.start_step, f.step, 1e-3)
         for p in range(POINTS):
             if p in missing:
-                assert values[p] == 9999.0  # as GribMessage.get_data leaves them (the end field's missingValue)
+                assert values[p] is None  # null, as GribMessage.get_data gives them
             else:
                 assert abs(values[p] - expected[p]) <= 1e-6
         grid = f.to_numpy_grid()
@@ -786,7 +786,7 @@ def test_points_missing_under_a_bitmap_stay_missing():
     table = deaccumulate(GribReader(MASKED), "tp", interval=3)
     by_window = windows(table)
     assert by_window[(3, 6)][3] == pytest.approx(accum(3, 6, 1e-3)[3], abs=1e-6)
-    assert by_window[(3, 6)][0] == 9999.0 and by_window[(0, 3)][7] == 9999.0
+    assert by_window[(3, 6)][0] is None and by_window[(0, 3)][7] is None
 
 
 def test_points_missing_under_a_bitmap_at_locations_are_null():
