@@ -228,9 +228,8 @@ def test_partitioned_parquet_reads_back_with_the_replacement(tmp_path):
     assert expected > 0
     out = tmp_path / "parts"
     GribReader(GRIB).to_parquet(out, partition_by=["shortName"], missing=-1.0)
-    # partitioning=None: pyarrow's own hive discovery rejects the dictionary partition column (int8 in each file, int32
-    # inferred), with or without a missing setting; the files are read as the tests of to_parquet read them
-    table = pq.read_table(out, partitioning=None)
+    # the partition keys are in the directory names (#81), which pq.read_table turns back into a column
+    table = pq.read_table(out)
     assert table["shortName"].null_count == 0
     assert table["Values"].null_count == 0
     assert table["Values"].to_pylist().count(-1.0) == expected
@@ -241,7 +240,7 @@ def test_partitioned_parquet_with_settings_block(tmp_path):
     out = tmp_path / "parts-settings"
     with gta.settings(missing="file"):
         GribReader(GRIB).to_parquet(out, partition_by=["shortName"])
-    table = pq.read_table(out, partitioning=None)
+    table = pq.read_table(out)
     assert table["Values"].to_pylist().count(PLACEHOLDER) == expected and table["Values"].null_count == 0
 
 
@@ -260,7 +259,7 @@ def test_normalized_parquet_partitioned_reads_back(tmp_path):
     expected = sum(m.get_data()["Values"].null_count for m in GribReader(GRIB))
     out = tmp_path / "normalized-partitioned"
     GribReader(GRIB).to_parquet(out, layout="normalized", partition_by=["shortName"], missing=-1.0)
-    table = pq.read_table(out / "values", partitioning=None)
+    table = pq.read_table(out / "values")
     assert "shortName" in table.column_names
     assert table["Values"].null_count == 0
     assert table["Values"].to_pylist().count(-1.0) == expected
