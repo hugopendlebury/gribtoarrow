@@ -27,6 +27,7 @@ void bind_zarr(nanobind::module_& m);
 
 void bind_polygons(nanobind::module_& m);
 void bind_h3(nanobind::module_& m);
+void bind_h3remap(nanobind::module_& m);
 class PolygonSet;
 // the PolygonSet behind a python _core.PolygonSet, which the returned pointer keeps alive (polygons.cpp)
 std::shared_ptr<const PolygonSet> polygonSetFromPython(nanobind::handle shapes);
@@ -263,6 +264,7 @@ NB_MODULE(_core, m)
 
     bind_polygons(m);
     bind_h3(m);
+    bind_h3remap(m);
 
     nb::class_<GribReader>(m, "GribReader")
         .def("__init__", [](GribReader* self, const std::string& path) {

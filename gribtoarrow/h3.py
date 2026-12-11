@@ -9,7 +9,7 @@ extension), Databricks, Snowflake, BigQuery, Athena, Trino, ClickHouse and Postg
 The H3 C library (v4, Apache-2.0) is vendored in ``third_party/h3`` and built into the extension: nothing to
 install, and every function here works on whole Arrow arrays, with no loop over the rows in Python.
 
-Three ways to get cells:
+Four ways to get cells:
 
 * **Point binning** (strategy A): `add_h3`, or ``h3_resolution=`` of ``to_table`` / ``to_parquet``, indexes the
   points of the table (the grid points, or with locations the locations) at one resolution. Several grid points fall
@@ -17,6 +17,11 @@ Three ways to get cells:
 * **Hexagon sampling** (strategy B): ``reader.with_h3(cells_or_shapes, resolution)`` reads the value at the *centre*
   of every given hexagon, so every dataset sampled this way has exactly the same cells and joins cell to cell.
   `cells_in_shapes` lists the hexagons of a region.
+* **Conservative remapping** (strategy C): ``h3_method="conservative"`` of ``to_table`` / ``to_parquet`` (or
+  `remap_conservative`) gives every hexagon the mean of the grid cells that overlap it, weighted by the area of the
+  overlap, so area-weighted totals are conserved. Use it for quantities that are summed (precipitation, fluxes,
+  emissions), or whenever the hexagons are much coarser than the grid. `conservative_weights` gives the overlap areas
+  themselves, to apply them in SQL.
 * `suggest_h3_resolution` picks the resolution that suits a grid.
 
 Mixing resolutions. An index carries its resolution, so one column may hold cells of different resolutions, but
@@ -49,10 +54,14 @@ __all__ = [
     "MAX_RESOLUTION",
     "add_h3",
     "cells",
+    "cell_area_km2",
     "cells_in_shapes",
+    "conservative_weights",
     "from_string",
     "grid_cell_area_km2",
     "hex_area_km2",
+    "pentagons",
+    "remap_conservative",
     "suggest_h3_resolution",
     "to_string",
 ]
@@ -65,6 +74,8 @@ Containment = Literal["centre", "full", "overlapping"]
 _CONTAINMENT = {"centre": 0, "center": 0, "full": 1, "overlapping": 2}
 #: ``to_table(h3_resolution=)``: a resolution, or "auto" to pick one per grid
 H3Resolution = int | Literal["auto"]
+#: ``to_table(h3_method=)``: bin the points (strategy A) or remap the cells conservatively (strategy C)
+H3Method = Literal["point", "conservative"]
 
 _EARTH_RADIUS_KM = 6371.0088
 _KM_PER_DEGREE = _EARTH_RADIUS_KM * math.pi / 180.0
@@ -95,6 +106,15 @@ def _check_reader_resolution(resolution: object) -> H3Resolution | None:
             f"h3_resolution must be None, an integer from 0 to {MAX_RESOLUTION} or 'auto', not {resolution!r}"
         )
     return _check_resolution(resolution)
+
+
+def _check_method(method: object) -> H3Method:
+    """``h3_method=`` of the readers: "point" or "conservative"."""
+    if method not in ("point", "conservative"):
+        raise ValueError(
+            f"h3_method must be 'point' or 'conservative', not {method!r}"
+        )
+    return cast(H3Method, method)
 
 
 def _flat(column: pa.Array | pa.ChunkedArray) -> pa.Array:
@@ -563,3 +583,104 @@ def location_table(source: Any, resolution: int | None) -> pa.Table:
         "lon", centres["longitude"]
     )
     return table.filter(pc.is_valid(table["h3"]))
+
+
+# ---- conservative remapping (strategy C) -----------------------------------------------------------------------------
+
+
+def _build_weights(field: Any, resolution: int) -> _core.H3Weights:
+    """The overlap areas of the cells of the grid of ``field`` with the hexagons of ``resolution`` (not cached)."""
+    resolution = _check_resolution(resolution)
+    if not hasattr(field, "_h3_grid"):
+        raise ValueError(
+            "h3_method='conservative' needs a GRIB message or a Zarr field, not "
+            f"{type(field).__name__}"
+        )
+    lat, lon, shape = field._h3_grid()
+    if shape is None:
+        raise ValueError(
+            "h3_method='conservative' needs a structured grid with a 2-D layout (it has the same restriction as "
+            f"geometry='polygon'), not gridType {_grid_type(field)!r} with {len(lat)} points"
+        )
+    nj, ni = shape
+    return _core.h3_conservative_weights(lat, lon, nj, ni, resolution)
+
+
+def _grid_type(field: Any) -> str:
+    try:
+        return str(field.get_string_parameter_or_default("gridType", ""))
+    except AttributeError:
+        return ""
+
+
+def _weights_of(field: Any, resolution: int) -> _core.H3Weights:
+    """The weights of ``field``: cached by its reader when it has one."""
+    reader = getattr(field, "_reader", None)
+    if reader is not None and hasattr(reader, "_h3_weights"):
+        return cast(_core.H3Weights, reader._h3_weights(field, _check_resolution(resolution)))
+    return _build_weights(field, resolution)
+
+
+def conservative_weights(field: Any, resolution: int) -> pa.Table:
+    """
+    The overlap areas between the cells of the grid of ``field`` and the H3 hexagons of ``resolution``.
+
+    Parameters
+    ----------
+    field : GribMessage or ZarrField
+        A field with a structured grid (a 2-D layout of points: regular, rotated, projected; not reduced Gaussian).
+    resolution : int
+        The H3 resolution, 0 to 15.
+
+    Returns
+    -------
+    pyarrow.Table
+        Columns ``h3`` (``uint64``), ``point_index`` (``int64``, the row of ``field.get_data()``) and ``overlap_km2``
+        (``float64``, the area of the intersection of the grid cell and the hexagon on a sphere of radius
+        6371.0088 km), sorted by ``h3`` then ``point_index``. Apply them yourself (a ``JOIN`` on ``point_index`` and a
+        ``SUM(value * overlap_km2) / SUM(overlap_km2) GROUP BY h3``), or use `remap_conservative`.
+
+    Raises
+    ------
+    ValueError
+        A grid without a 2-D layout.
+    """
+    return pa.table(_weights_of(field, resolution).to_arrow())
+
+
+def remap_conservative(field: Any, resolution: int) -> pa.Table:
+    """
+    The values of ``field`` remapped to the H3 hexagons of ``resolution``: each hexagon gets the mean of the grid cells
+    overlapping it, weighted by the area of the overlap, over the cells that have a value.
+
+    Returns
+    -------
+    pyarrow.Table
+        One row per hexagon that overlaps a cell, sorted by ``h3``: ``h3`` (``uint64``), ``latitude`` and ``longitude``
+        (the centre of the hexagon), ``value`` (``float64``, null where every overlapping cell is missing) and
+        ``coverage`` (``float64``, the area of the valid cells inside the hexagon divided by the area of the hexagon:
+        1 inside the grid, less at the edge of a regional grid and where cells are missing).
+        Summed over the hexagons, ``value * coverage * cell_area_km2(h3)`` is the sum over the cells of
+        ``value * cell area``.
+
+    Raises
+    ------
+    ValueError
+        A grid without a 2-D layout.
+    """
+    weights = _weights_of(field, resolution)
+    values = _flat(field.get_data(names="legacy", longitudes="file").column("Values"))
+    return pa.table(weights.apply(values))
+
+
+def cell_area_km2(cells: pa.Array | pa.ChunkedArray) -> pa.Array:
+    """The exact area of every H3 cell (``float64``, km² on a sphere of radius 6371.0088 km, the one the conservative
+    remapping uses: the cells of a resolution add up to 4πR²); null for a null or invalid cell."""
+    column = _cells_column(cells)
+    return cast(pa.Array, pa.table(_core.h3_cell_area_km2(column)).column("area_km2").combine_chunks())
+
+
+def pentagons(resolution: int) -> pa.Array:
+    """The 12 pentagon cells of ``resolution`` (``uint64``)."""
+    column = pa.table(_core.h3_pentagons(_check_resolution(resolution))).column("h3")
+    return cast(pa.Array, column.combine_chunks())

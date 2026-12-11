@@ -135,6 +135,34 @@ def h3_polygon_to_cells(
 ) -> ArrowData:
     """The H3 cells of the shapes in GeoArrow's MultiPolygon layout (as PolygonSet): columns shape_id (uint32) and h3 (uint64), sorted by shape then cell, every cell once per shape. containment 0: the cell centre is inside, 1: the cell is fully inside, 2: the cell overlaps the shape."""
 
+class H3Weights:
+    """The overlap areas between the cells of a grid and the H3 hexagons of a resolution (CSR by hexagon)."""
+
+    @property
+    def num_points(self) -> int: ...
+    @property
+    def num_hexagons(self) -> int: ...
+    @property
+    def num_weights(self) -> int: ...
+    @property
+    def nbytes(self) -> int: ...
+    def to_arrow(self) -> ArrowData:
+        """The weights as columns h3 (uint64), point_index (int64) and overlap_km2 (float64), sorted by h3 then point_index."""
+
+    def apply(self, values: Any) -> ArrowData:
+        """The area-weighted mean of values (float64, one per grid point; null and NaN are missing) of every hexagon: columns h3, latitude, longitude, value (null where no valid cell overlaps) and coverage."""
+
+def h3_conservative_weights(
+    lats: Any, lons: Any, nj: int, ni: int, resolution: int, threads: int = 0
+) -> H3Weights:
+    """The overlap areas of the cells of a grid (nj rows of ni points, latitudes and longitudes in degrees) with the H3 hexagons of the resolution."""
+
+def h3_cell_area_km2(cells: Any) -> ArrowData:
+    """The area of every H3 cell in km2 on a sphere of radius 6371.0088 km (column area_km2); null for a null or invalid cell."""
+
+def h3_pentagons(resolution: int) -> ArrowData:
+    """The 12 pentagons of an H3 resolution (column h3, uint64)."""
+
 class GribReader:
     @overload
     def __init__(self, filepath: str) -> None: ...

@@ -102,12 +102,13 @@ nanobind_add_module(_core STABLE_ABI NB_STATIC
   src/gribreader.cpp
   src/gridarea.cpp
   src/h3bind.cpp
+  src/h3remap.cpp
   third_party/nanoarrow/nanoarrow.c
   ${GTA_H3_SOURCES})
 
 target_include_directories(_core PRIVATE src third_party/nanoarrow/include)
 # the H3 headers have generic names (bbox.h, algos.h ...): visible to the H3 sources and the binding only
-set_source_files_properties(${GTA_H3_SOURCES} src/h3bind.cpp PROPERTIES
+set_source_files_properties(${GTA_H3_SOURCES} src/h3bind.cpp src/h3remap.cpp PROPERTIES
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/h3/include"
   COMPILE_DEFINITIONS "H3_PREFIX=gta_h3_")
 # cell indexes must not depend on the compiler's fused multiply-add choices (clang enables FMA on arm64)
