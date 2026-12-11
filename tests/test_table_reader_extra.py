@@ -121,18 +121,24 @@ def test_a_dataset_without_partitioning_reads_the_directory(exported, multi):
     assert canonical(TableReader(dataset).to_table()).equals(canonical(table))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pa.ArrowTypeError,
-    reason="to_parquet(partition_by=...) writes the partition column as a dictionary, which pyarrow can not merge "
-    "with the string the hive partitioning infers: TableReader(partitioned_dir) raises ArrowTypeError",
-)
 def test_partitioned_directory_is_read(tmp_path, multi):
     table, messages = multi
     GribReader(str(MULTI)).to_parquet(str(tmp_path / "by_name"), partition_by=["shortName"])
     reader = TableReader(tmp_path / "by_name")
     assert len(reader) == 12
     assert canonical(reader.to_table()).equals(canonical(table))
+
+
+def test_hive_directory_without_partition_columns_in_the_files(tmp_path, multi):
+    table, _ = multi
+    d = tmp_path / "hive"
+    pads.write_dataset(table, d, format="parquet", partitioning=pads.partitioning(pa.schema([("shortName", pa.string())]), flavor="hive"))
+    assert "shortName" not in pads.dataset(next(d.rglob("*.parquet"))).schema.names
+    reader = TableReader(d)
+    assert len(reader) == 12
+    assert canonical(reader.to_table()).select(["message_id", "shortName", "Values"]).equals(
+        canonical(table).select(["message_id", "shortName", "Values"])
+    )
 
 
 # ---- a multi-message file against its messages ------------------------------------------------------------------------
@@ -240,13 +246,6 @@ def test_names_argument_of_the_reader(multi):
     like_grib(locs, GribReader(str(MULTI), names="v1").with_locations(locations(), neighbours=1).to_table())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="a table with FileLongitudes (GribReader(longitudes='both').to_table()) read by TableReader(longitudes='both') "
-    "loses the file longitudes: FileLongitudes is recomputed from the normalised Longitudes (gep01: file 0..359.5, "
-    "output -180..179.5)",
-)
 def test_a_both_table_keeps_its_file_longitudes():
     table = GribReader(str(HERE / "gep01.t00z.pgrb2a.0p50.f003"), longitudes="both").where(variable="gh", level=500).to_table()
     result = TableReader(table, longitudes="both").to_table()
@@ -348,3 +347,48 @@ def test_a_table_with_values_but_no_coordinates_is_rejected():
     table = GribReader(str(LAMBERT)).to_table().select(["Values", "shortName"])
     with pytest.raises(ValueError, match="grid coordinate columns"):
         TableReader(table)
+
+
+# ---- the file longitudes of a longitudes="both" table ------------------------------------------------------------------
+
+GEP = HERE / "gep01.t00z.pgrb2a.0p50.f003"
+
+
+@pytest.fixture(scope="module")
+def both_table():
+    return GribReader(str(GEP), longitudes="both").where(variable="gh", level=500).to_table()
+
+
+def test_file_output_returns_the_file_longitudes(both_table):
+    expected = GribReader(str(GEP), longitudes="file").where(variable="gh", level=500).to_table()
+    result = TableReader(both_table, longitudes="file").to_table()
+    assert result.equals(expected)
+    assert pc.max(result["Longitudes"]).as_py() > 180
+
+
+def test_normalised_output_of_a_both_table(both_table):
+    expected = GribReader(str(GEP)).where(variable="gh", level=500).to_table()
+    assert TableReader(both_table, longitudes="normalised").to_table().equals(expected)
+
+
+def test_both_table_locations_follow_the_file_longitudes(both_table):
+    locs = pa.table({"lat": [45.0, -10.0], "lon": [-120.3, 200.0]})
+    for mode in ("file", "both", "normalised"):
+        expected = (
+            GribReader(str(GEP), longitudes=mode).where(variable="gh", level=500).with_locations(locs, neighbours=1).to_table()
+        )
+        result = TableReader(both_table, longitudes=mode).with_locations(locs, neighbours=1).to_table()
+        assert result.column_names == expected.column_names
+        for name in ("nearestlongitude", "nearestfilelongitude"):
+            if name in expected.column_names:
+                assert result[name].equals(expected[name]), (mode, name)
+
+
+def test_both_table_shapes_follow_the_file_longitudes(both_table):
+    spec = {"type": "Polygon", "coordinates": [[[-130.0, 40.0], [-110.0, 40.0], [-110.0, 50.0], [-130.0, 50.0], [-130.0, 40.0]]]}
+    expected = GribReader(str(GEP), longitudes="both").where(variable="gh", level=500).with_shapes(spec).to_table()
+    result = TableReader(both_table, longitudes="both").with_shapes(spec).to_table()
+    assert result.column_names == expected.column_names
+    assert result.num_rows > 0
+    columns = [n for n in expected.column_names if "ongitude" in n or n in ("Values", "Latitudes", "latitude")]
+    assert result.select(columns).equals(expected.select(columns))

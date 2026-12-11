@@ -64,7 +64,7 @@ _IDENTITY: dict[str, tuple[str, ...]] = {
     "reference_time": ("forecast_date", "reference_time"),
     "member": ("modelNo", "member"),
 }
-#: the columns which the fields never need (the longitude of the file when ``longitudes="both"`` wrote it)
+#: the longitude of the file column (written by ``longitudes="both"``), never a grouping column
 _FILE_LONGITUDE = {colnames.GRID_FILE_LONGITUDE, colnames.FILE_LONGITUDE}
 
 
@@ -99,10 +99,31 @@ def _column_names(source: Any) -> list[str] | None:
     return None
 
 
+def _open_path(path: str) -> _pads.Dataset:
+    """A Parquet file or directory as a dataset. A directory may be hive partitioned; the partition columns may also be
+    in the files (``to_parquet(partition_by=...)`` writes them, as dictionaries), in which case the files' own columns
+    are used and the directory names only add the columns the files lack."""
+    plain = _pads.dataset(path, format="parquet")
+    if not os.path.isdir(path):
+        return plain
+    # the partition keys of the directory names (``key=value``); those the files lack are read from the names
+    keys: dict[str, None] = {}
+    for file in plain.files:
+        for part in os.path.relpath(os.path.dirname(file), path).split(os.sep):
+            key, equal, _ = part.partition("=")
+            if equal and key not in plain.schema.names:
+                keys[key] = None
+    if not keys:
+        return plain
+    extra = pa.schema([pa.field(k, pa.string()) for k in keys])
+    schema = pa.unify_schemas([plain.schema, extra])
+    return _pads.dataset(path, format="parquet", schema=schema, partitioning=_pads.partitioning(extra, flavor="hive"))
+
+
 def _read(source: Any, wanted: Sequence[str] | None = None) -> pa.Table:
     """The input as one table (``wanted``: the columns to keep, dropped as early as the source allows)."""
     if isinstance(source, (str, os.PathLike)):
-        source = _pads.dataset(os.fspath(source), format="parquet", partitioning="hive")
+        source = _open_path(os.fspath(source))
     if isinstance(source, _pads.Scanner):
         table = source.to_table()
     elif isinstance(source, _pads.Dataset):
@@ -208,9 +229,11 @@ def _digest(lat: pa.Array, lon: pa.Array) -> str:
 class _Grid:
     """The latitudes and longitudes (flat, in the row order of the fields on it) of a grid."""
 
-    def __init__(self, lat: pa.Array, lon: pa.Array, grid_id: str) -> None:
+    def __init__(self, lat: pa.Array, lon: pa.Array, grid_id: str, file_lon: pa.Array | None = None) -> None:
         self.lat = lat
         self.lon = lon
+        #: the longitudes as the file stores them if the table has a column of them, else None (``lon`` is them)
+        self.file_lon = file_lon
         self.size = len(lat)
         self.grid_id = grid_id
         inferred = _infer_axes(lat, lon)
@@ -218,7 +241,7 @@ class _Grid:
         self.axes: _zarr_locations.GridAxes | None = None if inferred is None else inferred[0]
         self.shape: tuple[int, ...] = (self.size,) if inferred is None else inferred[1]
         #: the longitudes normalised once for every field on this grid, freed with it (see `_longitudes.share`)
-        self.shared_lon = _longitudes.share(lon)
+        self.shared_lon = _longitudes.share(lon if file_lon is None else file_lon)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -334,7 +357,7 @@ class TableField:
             per row of the field in the table.
         """
         grid = self._reader._grid_of(self._pos)
-        table = pa.table({colnames.GRID_LATITUDE: grid.lat, colnames.GRID_LONGITUDE: grid.lon, colnames.GRID_VALUE: self._values()})
+        table = pa.table({colnames.GRID_LATITUDE: grid.lat, colnames.GRID_LONGITUDE: grid.file_lon if grid.file_lon is not None else grid.lon, colnames.GRID_VALUE: self._values()})
         return colnames.apply(table, colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader))
 
     def _gather(self, indexes: pa.Array) -> pa.Array:
@@ -454,7 +477,7 @@ class TableReader(_BaseReader[TableField]):
         known = _column_names(source)
         wanted = None
         if known is not None:
-            wanted = [n for n in known if n not in _FILE_LONGITUDE]
+            wanted = list(known)
         table = _read(source, wanted)
         columns = [n for n in table.column_names if n not in _FILE_LONGITUDE]
         lat_name, lon_name = _grid_columns(columns)
@@ -486,6 +509,10 @@ class TableReader(_BaseReader[TableField]):
         self._lat = _as_float(table.column(lat_name))
         self._lon = _as_float(table.column(lon_name))
         self._values = _as_float(table.column(value_name))
+        # the longitudes as the file stores them, when the table kept them (longitudes="both"): the output of
+        # longitudes="file" and of the file column of "both" (the lookups use the table's own longitude column)
+        file_name = next((n for n in table.column_names if n in _FILE_LONGITUDE), None)
+        self._file_lon: pa.Array | None = None if file_name is None else _as_float(table.column(file_name))
         firsts = pa.array(starts, pa.int64())
         self._meta: dict[str, list[Any]] = {}
         self._raw: dict[str, list[Any]] = {}
@@ -519,11 +546,14 @@ class TableReader(_BaseReader[TableField]):
             return grid
         start, count = self._bounds[pos]
         lat, lon = self._lat.slice(start, count), self._lon.slice(start, count)
+        file_lon = None if self._file_lon is None else self._file_lon.slice(start, count)
         grid_id = _digest(lat, lon)
+        if file_lon is not None:
+            grid_id = hashlib.md5((grid_id + _digest(lat, file_lon)).encode()).hexdigest()
         with self._lock:
             grid = self._grids.get(grid_id)
             if grid is None:
-                grid = self._grids[grid_id] = _Grid(lat, lon, grid_id)
+                grid = self._grids[grid_id] = _Grid(lat, lon, grid_id, file_lon)
             self._field_grid[pos] = grid
             return grid
 
@@ -626,6 +656,8 @@ class TableReader(_BaseReader[TableField]):
                     selection.cells,
                     selection.if_empty == "nearest",
                 )
+                if grid.file_lon is not None:
+                    hits = hits._replace(nearest_longitude=grid.file_lon.take(hits.index))
                 passthrough = selection.passthrough.take(hits.rows)
                 if fraction is not None:
                     passthrough = passthrough.add_column(2, "fraction", fraction)
@@ -637,7 +669,8 @@ class TableReader(_BaseReader[TableField]):
                     grid.lat, grid.lon, grid.shape, grid.axes, self.radius, self._location_lat, self._location_lon
                 )
                 # the grid point as the table holds it (a regular axis may be unwrapped across the +-180 seam)
-                hits = hits._replace(nearest_latitude=grid.lat.take(hits.index), nearest_longitude=grid.lon.take(hits.index))
+                lon = grid.lon if grid.file_lon is None else grid.file_lon
+                hits = hits._replace(nearest_latitude=grid.lat.take(hits.index), nearest_longitude=lon.take(hits.index))
                 options = self._location_options
                 candidates = None
                 if not options.is_default:
