@@ -1700,7 +1700,12 @@ GribReader("gfs.grib2").to_parquet("gfs.parquet", single_file=True)
 
 # read it back, in file order
 import pyarrow.parquet as pq
-table = pq.read_table("hrrr_parquet/", partitioning=None).sort_by("message_id")
+table = pq.read_table("hrrr_parquet/").sort_by("message_id")
+
+# a partitioned export: the keys come back from the directory names
+import polars as pl
+pl.scan_parquet("gfs/**/*.parquet", hive_partitioning=True)   # a glob needs hive_partitioning=True in polars
+pl.scan_parquet("gfs/")                                        # a directory finds them by itself
 ```
 
 - The columns and types are those of `to_table()`, so `pq.read_table(dir)`, `pl.scan_parquet(dir + "/**/*.parquet")` and duckdb
@@ -1714,9 +1719,16 @@ table = pq.read_table("hrrr_parquet/", partitioning=None).sort_by("message_id")
   `string` for `shortName`, `int32` for integers such as `level` and `step` (`int64` if a value does not fit), `double` for
   decimals; `pq.read_table` gives dictionaries. Cast to the `to_table()` types if you need them (`TableReader` does).
   A text key whose values all look like numbers is inferred as a number: pass
-  `partitioning=pyarrow.dataset.partitioning(flavor="hive", schema=...)` for such keys. Reading a single file of the
-  directory does not have the keys. Exports written by older versions kept them in the files as dictionaries: read those
-  with `partitioning=None`.
+  `partitioning=pyarrow.dataset.partitioning(flavor="hive", schema=...)` for such keys.
+- **polars and globs:** `pl.scan_parquet(dir)` finds the keys, but a glob (`dir + "/**/*.parquet"`) silently leaves them
+  out unless you pass `hive_partitioning=True`. duckdb finds them in a glob by itself, wildcards on a key included
+  (`read_parquet('gfs/shortName=*/typeOfLevel=surface/*.parquet')`).
+- **A file on its own:** each file also keeps its keys in its Parquet metadata, as JSON under `gribtoarrow:partition`
+  (`{"shortName": "2t", "step": 6}`) and with their exact types under `gribtoarrow:partition.arrow`, so a file moved out
+  of its directory still says what it holds. `TableReader(file)` / `open_table(file)` add them back as columns;
+  `pq.read_schema(file).metadata[b"gribtoarrow:partition"]` shows them. `pq.read_table(file)` on a file still in its
+  directory also takes them from its path.
+- Exports written by older versions kept the keys in the files as dictionaries: read those with `partitioning=None`.
 - `with_locations`, conversions, `from_bytes` and `from_url` readers all work, as in `to_table`.
 - `layout="normalized"` writes the coordinates once per grid (`grid/`: `grid_id`, `point`, `Latitudes`, `Longitudes`) and
   a `values/` table with `grid_id`, `point` (uint32) and `Values`; join on `grid_id` and `point` to get the long table.

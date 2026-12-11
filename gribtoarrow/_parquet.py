@@ -9,7 +9,9 @@ its own file (one row group per message) or, when partitioning, to one file per 
 from __future__ import annotations
 
 import array
+import base64
 import hashlib
+import json
 import os
 import shutil
 import threading
@@ -98,6 +100,40 @@ class _Options:
         return kwargs
 
 
+#: Parquet key-value metadata of a file of a partitioned export: its partition keys, which are not columns of the file
+#: (they are in the directory names). ``PARTITION_KEYS`` is JSON for people ({"shortName": "2t", "step": 6}),
+#: ``PARTITION_TABLE`` the same as a one-row Arrow table (IPC stream, base64), which keeps the exact types: a file moved
+#: out of its directory still says what it holds (`partition_keys`).
+PARTITION_KEYS = b"gribtoarrow:partition"
+PARTITION_TABLE = b"gribtoarrow:partition.arrow"
+
+
+def _without_keys(table: pa.Table, keys: Sequence[str]) -> pa.Table:
+    """``table`` without its partition ``keys`` columns, which go to the schema metadata (see `PARTITION_KEYS`)."""
+    present = [k for k in keys if k in table.column_names]
+    if not present:
+        return table
+    row = table.select(present).slice(0, 1)
+    row = pa.table([c.cast(c.type.value_type) if pa.types.is_dictionary(c.type) else c for c in row.columns], names=present)
+    sink = pa.BufferOutputStream()
+    with pa.ipc.new_stream(sink, row.schema) as stream:
+        stream.write_table(row)
+    readable = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in row.to_pylist()[0].items()} if row.num_rows else {}
+    metadata = dict(table.schema.metadata or {})
+    metadata[PARTITION_KEYS] = json.dumps(readable, default=str).encode()
+    metadata[PARTITION_TABLE] = base64.b64encode(sink.getvalue().to_pybytes())
+    return table.drop_columns(present).replace_schema_metadata(metadata)
+
+
+def partition_keys(metadata: dict[bytes, bytes] | None) -> pa.Table | None:
+    """The partition keys of a file of a partitioned export, from its schema metadata, as a one-row table (None if it
+    has none)."""
+    encoded = (metadata or {}).get(PARTITION_TABLE)
+    if encoded is None:
+        return None
+    return pa.ipc.open_stream(pa.py_buffer(base64.b64decode(encoded))).read_all()
+
+
 class _DatasetWriter:
     """Writes the tables of messages from many threads into a staging directory (or file)."""
 
@@ -145,7 +181,7 @@ class _DatasetWriter:
             # the key columns live in the directory names only (as in pyarrow.dataset.write_dataset): a column in
             # the files could not agree with both of the types that readers infer from the names (pq.read_table
             # infers a dictionary, pyarrow.dataset / polars / duckdb a string or an integer)
-            table = table.drop_columns([k for k in self.partition_by if k in table.column_names])
+            table = _without_keys(table, self.partition_by)
         kwargs = self.options.writer_kwargs(table.schema)
         if partition_dir is not None:
             directory = os.path.join(self.staging, subdir, partition_dir)

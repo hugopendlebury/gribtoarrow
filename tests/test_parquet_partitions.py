@@ -1,6 +1,8 @@
 """to_parquet(partition_by=...) writes a directory that hive discovery reads back (issue #75)."""
 import glob
+import json
 import os
+import shutil
 
 import polars as pl
 import pyarrow as pa
@@ -8,7 +10,7 @@ import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 import pytest
 
-from gribtoarrow import GribReader
+from gribtoarrow import GribReader, TableReader, _parquet
 
 GRIB = os.path.join(os.path.dirname(__file__), "gep01.t00z.pgrb2a.0p50.f003")
 KEYS = [["shortName"], ["level"], ["step"], ["shortName", "level"]]
@@ -129,4 +131,40 @@ def test_table_reader_reads_a_partitioned_export(tmp_path):
     assert table.schema.field("level").type == pa.int64()  # TableReader gives the to_table types
     assert table.schema.field("shortName").type == pa.dictionary(pa.int8(), pa.string())
     assert set(table["level"].to_pylist()) == {500, 850}
+
+
+def test_every_file_keeps_its_keys_in_its_metadata(export):
+    out, keys = export
+    for path in glob.glob(os.path.join(out, "**", "*.parquet"), recursive=True):
+        metadata = pq.read_schema(path).metadata
+        readable = json.loads(metadata[_parquet.PARTITION_KEYS])
+        stored = _parquet.partition_keys(metadata)
+        assert list(readable) == list(keys) == stored.column_names
+        # the directory names say the same
+        names = dict(part.split("=", 1) for part in os.path.relpath(os.path.dirname(path), out).split(os.sep))
+        assert {k: str(v) for k, v in readable.items()} == names
+        assert stored.to_pylist()[0] == readable
+
+
+def test_a_file_moved_out_of_its_directory_keeps_its_keys(export, tmp_path):
+    out, keys = export
+    path = sorted(glob.glob(os.path.join(out, "**", "*.parquet"), recursive=True))[0]
+    lone = tmp_path / "lone.parquet"
+    shutil.copy(path, lone)
+    assert not set(keys) & set(pq.read_schema(lone).names)
+    table = TableReader(str(lone)).to_table()
+    stored = _parquet.partition_keys(pq.read_schema(lone).metadata).to_pylist()[0]
+    types = _reader().to_table().schema  # the keys come back with the types of to_table()
+    for key in keys:
+        assert table.schema.field(key).type == types.field(key).type
+        column = table[key].combine_chunks()
+        if pa.types.is_dictionary(column.type):
+            column = column.dictionary_decode()
+        assert set(column.to_pylist()) == {stored[key]}
+
+
+def test_polars_needs_hive_partitioning_for_a_glob(export):
+    out, keys = export
+    assert not set(keys) & set(pl.scan_parquet(os.path.join(out, "**", "*.parquet")).collect_schema().names())
+    assert set(keys) <= set(pl.scan_parquet(os.path.join(out, "**", "*.parquet"), hive_partitioning=True).collect_schema().names())
 

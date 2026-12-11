@@ -35,7 +35,7 @@ import pyarrow as pa
 import pyarrow.compute as _pc
 import pyarrow.dataset as _pads
 
-from . import _longitudes, _zarr_locations
+from . import _longitudes, _parquet, _zarr_locations
 from . import _names as colnames
 from ._core import ArrowGenericException
 from ._located import (
@@ -216,13 +216,29 @@ def _hive_type(values: list[str]) -> pa.DataType:
     return pa.float64()
 
 
+def _with_stored_keys(dataset: _pads.Dataset) -> _pads.Dataset:
+    """A single file of a partitioned export, read on its own: its partition keys are not columns of the file but are
+    kept in its metadata (`_parquet.PARTITION_TABLE`); they become columns again, with their exact types."""
+    keys = _parquet.partition_keys(dataset.schema.metadata)
+    if keys is None or keys.num_rows != 1:
+        return dataset
+    missing = [name for name in keys.column_names if name not in dataset.schema.names]
+    if not missing:
+        return dataset
+    table = dataset.to_table()
+    for name in missing:
+        value = keys.column(name)
+        table = table.append_column(name, pa.repeat(value[0], table.num_rows).cast(value.type))
+    return _pads.dataset(table)
+
+
 def _open_path(path: str) -> _pads.Dataset:
     """A Parquet file or directory as a dataset. A directory may be hive partitioned; the partition columns may also be
     in the files (older ``to_parquet(partition_by=...)`` exports kept them as dictionaries; now only the directory names
     hold them), in which case the files' own columns are used and the directory names add the columns the files lack."""
     plain = _pads.dataset(path, format="parquet")
     if not os.path.isdir(path):
-        return plain
+        return _with_stored_keys(plain)
     # the partition keys of the directory names (``key=value``); those the files lack are read from the names
     keys: dict[str, list[str]] = {}
     for file in plain.files:
