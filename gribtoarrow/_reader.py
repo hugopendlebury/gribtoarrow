@@ -7,6 +7,7 @@ Arrow data through the Arrow PyCapsule protocol. This module uses only pyarrow's
 
 from __future__ import annotations
 
+import contextvars
 import datetime
 import functools
 import math
@@ -31,17 +32,29 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
-from . import _coords, _core, _gridio, _longitudes, _names
+from . import _coords, _core, _gridio, _longitudes, _names, _settings
 from . import geometry as _geometry
 from . import grid as _grid
 from . import h3 as _h3
 from . import shapes as _shapes
-from . import timezones as _timezones
 from ._core import (
     ArrowGenericException,
     InvalidCSVException,
     InvalidSchemaException,
     NoSuchLocationsFileException,
+)
+from ._located import (
+    FRACTION_TYPE,
+    LOCATION_TAIL,
+    RANK_TYPE,
+    SHAPE_TAIL,
+    LocationOptions,
+    located_columns,
+    location_options,
+    location_zones,
+    repeat,
+    repeat_string,
+    with_local_time,
 )
 from ._longitudes import Longitudes
 from ._names import ColumnNames
@@ -59,7 +72,6 @@ TableLike = Union[str, "os.PathLike[str]", pa.Table, Any]
 _EPOCH = datetime.datetime(1970, 1, 1)
 
 _LOCATION_FIELDS: dict[str, pa.DataType] = {"lat": pa.float64(), "lon": pa.float64()}
-_ZONE_COLUMNS = ("timezone", "local_datetime")
 
 _CONVERSION_FIELDS: dict[str, pa.DataType] = {
     "parameterId": pa.int64(),
@@ -179,15 +191,6 @@ def _micros_to_datetime(micros: int) -> datetime.datetime:
     return _EPOCH + datetime.timedelta(microseconds=micros)
 
 
-def _repeat(value: Any, data_type: pa.DataType, n: int) -> pa.Array:
-    return pa.repeat(pa.scalar(value, data_type), n)
-
-
-def _repeat_string(value: str, n: int) -> pa.Array:
-    # dictionary encoded: a constant string column costs 1 byte per row instead of 4 + len(value)
-    return pa.DictionaryArray.from_arrays(pa.repeat(pa.scalar(0, pa.int8()), n), pa.array([value], pa.string()))
-
-
 def _default_workers() -> int:
     count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
     return max(1, min(count, _MAX_DEFAULT_WORKERS))
@@ -217,14 +220,14 @@ def _message_table(message: GribMessage, with_locations: bool) -> pa.Table:
     core = message._core
     level = message.try_get_key("level")
     identity: dict[str, pa.Array] = {
-        "message_id": _repeat(core.getGribMessageId(), pa.int64(), n),
-        "shortName": _repeat_string(core.getShortName(), n),
-        "parameterId": _repeat(core.getParameterId(), pa.int32(), n),
-        "step": _repeat(core.getStep(), pa.int64(), n),
-        "startStep": _repeat(core.getStartStep(), pa.int64(), n),
-        "level": _repeat(level if isinstance(level, int) else None, pa.int64(), n),
-        "typeOfLevel": _repeat_string(message.get_string_parameter_or_default("typeOfLevel", ""), n),
-        "datetime": _repeat(core.getObsDateMicros(), pa.timestamp("us"), n),
+        "message_id": repeat(core.getGribMessageId(), pa.int64(), n),
+        "shortName": repeat_string(core.getShortName(), n),
+        "parameterId": repeat(core.getParameterId(), pa.int32(), n),
+        "step": repeat(core.getStep(), pa.int64(), n),
+        "startStep": repeat(core.getStartStep(), pa.int64(), n),
+        "level": repeat(level if isinstance(level, int) else None, pa.int64(), n),
+        "typeOfLevel": repeat_string(message.get_string_parameter_or_default("typeOfLevel", ""), n),
+        "datetime": repeat(core.getObsDateMicros(), pa.timestamp("us"), n),
     }
     return _prepend_identity(data, identity)
 
@@ -238,49 +241,6 @@ def _prepend_identity(data: pa.Table, identity: dict[str, pa.Array]) -> pa.Table
     for position, (name, column) in enumerate(identity.items()):
         table = table.add_column(position, name, column)
     return table
-
-
-#: The columns of a location result after ``datetime`` (``rank`` follows them with several neighbours, not
-#: interpolated): the types of the nearest point tables of the core and of `_zarr_locations`
-_LOCATION_TAIL: dict[str, pa.DataType] = {
-    "distance": pa.float64(),
-    "nearestlatitude": pa.float64(),
-    "nearestlongitude": pa.float64(),
-    "value": pa.float64(),
-}
-_RANK_TYPE = pa.int32()
-#: The columns of a shape result after ``datetime``
-_SHAPE_TAIL: dict[str, pa.DataType] = {"latitude": pa.float64(), "longitude": pa.float64(), "value": pa.float64()}
-#: The type of the ``fraction`` column of ``with_shapes(cells="fraction")``
-_FRACTION_TYPE = pa.float32()
-
-
-def _located_columns(
-    passthrough: pa.Table,
-    n: int,
-    head: tuple[Any, Any, Any, Any],
-    tail: list[tuple[str, Any]],
-) -> pa.Table:
-    """The pass through columns, parameterId, modelNo, forecast_date, datetime (``head``: their values, repeated
-    ``n`` times), then `tail`: the columns of `get_data_with_locations` and `get_data_in_shapes` of every format, and
-    of their empty results."""
-    parameter_id, model_number, forecast_date, valid = head
-    timestamp = pa.timestamp("us")
-    names = list(passthrough.column_names)
-    columns: list[Any] = list(passthrough.columns)
-    for name, column in (
-        ("parameterId", _repeat(parameter_id, pa.int32(), n)),
-        ("modelNo", _repeat(model_number, pa.uint8(), n)),
-        ("forecast_date", _repeat(forecast_date, timestamp, n)),
-        ("datetime", _repeat(valid, timestamp, n)),
-        *tail,
-    ):
-        names.append(name)
-        columns.append(column)
-    return pa.Table.from_arrays(
-        [c if isinstance(c, pa.ChunkedArray) else pa.chunked_array([c], type=c.type) for c in columns],
-        names=names,
-    )
 
 
 def _numpy_grid(message: Any, table: pa.Table) -> _grid.Grid:
@@ -549,7 +509,11 @@ class GribMessage:
             Three columns: the value, the latitude and the longitude of every grid point (``Values``,
             ``Latitudes``, ``Longitudes``; ``value``, ``latitude``, ``longitude`` with ``names="v1"``).
         """
-        return _names.apply(_to_table(self._core.getData()), _names.resolve(names), _longitudes.resolve(longitudes))
+        return _names.apply(
+            _to_table(self._core.getData()),
+            _names.resolve(names, self._reader),
+            _longitudes.resolve(longitudes, self._reader),
+        )
 
     def _h3_grid(self) -> tuple[pa.Array, pa.Array, tuple[int, int] | None]:
         """The points of the whole grid and its 2-D layout (None for reduced / unstructured grids), for
@@ -654,7 +618,7 @@ class GribMessage:
         """Arrow PyCapsule protocol: the same data as `get_data`, with the column names of
         `gribtoarrow.set_column_names` and the longitudes of `gribtoarrow.set_longitudes` (there is no per-call
         argument on a protocol method)."""
-        if _names.get_column_names() == "legacy" and _longitudes.get_longitudes() == "file":
+        if _names.resolve(None, self._reader) == "legacy" and _longitudes.resolve(None, self._reader) == "file":
             return self._core.getData().__arrow_c_stream__(requested_schema)
         return self.get_data().__arrow_c_stream__(requested_schema)
 
@@ -675,7 +639,9 @@ class GribMessage:
         ``nearestlongitude`` is in [-180, 180) unless ``longitudes`` (or `gribtoarrow.set_longitudes`) says
         otherwise; ``"both"`` adds ``nearestfilelongitude`` (``file_longitude`` with ``names="v1"``) after it.
         """
-        return _names.apply(self._data_with_locations(), _names.resolve(names), _longitudes.resolve(longitudes))
+        return _names.apply(
+            self._data_with_locations(), _names.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+        )
 
     def _data_with_locations(self) -> pa.Table:
         reader = self._reader
@@ -715,7 +681,7 @@ class GribMessage:
         `get_data_with_locations` and `get_data_in_shapes`)."""
         core = self._core
         head = (core.getParameterId(), core.getModelNumber(), core.getChronoDateMicros(), core.getObsDateMicros())
-        return _located_columns(passthrough, n, head, tail)
+        return located_columns(passthrough, n, head, tail)
 
     def get_data_in_shapes(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
         """
@@ -732,7 +698,9 @@ class GribMessage:
             ``longitude`` is in [-180, 180) unless ``longitudes`` (or `gribtoarrow.set_longitudes`) says otherwise;
             ``"both"`` adds ``file_longitude`` after it.
         """
-        return _names.apply(self._data_in_shapes(), _names.resolve(names), _longitudes.resolve(longitudes))
+        return _names.apply(
+            self._data_in_shapes(), _names.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+        )
 
     def _data_in_shapes(self) -> pa.Table:
         reader = self._reader
@@ -1162,47 +1130,6 @@ class GribMessage:
     getEditionNumber = get_edition_number
 
 
-#: nearest="valid" looks at most this far (km) when no ``max_distance`` is given (polarsgeotools' default)
-DEFAULT_VALID_DISTANCE_KM = 75.0
-
-
-class _LocationOptions(NamedTuple):
-    """The validated options of ``with_locations`` other than the locations themselves."""
-
-    valid: bool  # nearest="valid"
-    max_distance: float | None  # km; None: no limit
-    neighbours: int
-    idw: bool  # interpolate="idw"
-
-    @property
-    def is_default(self) -> bool:
-        """The nearest grid point of each location, exactly as without options."""
-        return not self.valid and self.max_distance is None and self.neighbours == 1 and not self.idw
-
-    @property
-    def rank(self) -> bool:
-        """The output has a ``rank`` column (several neighbours per location, not interpolated)."""
-        return self.neighbours > 1 and not self.idw
-
-
-def _location_options(nearest: str, max_distance: float | None, neighbours: int, interpolate: str | None) -> _LocationOptions:
-    if nearest not in ("cell", "valid"):
-        raise ValueError(f"nearest must be 'cell' or 'valid', got {nearest!r}")
-    if interpolate not in (None, "idw"):
-        raise ValueError(f"interpolate must be None or 'idw', got {interpolate!r}")
-    if isinstance(neighbours, bool) or not isinstance(neighbours, int) or neighbours < 1:
-        raise ValueError(f"neighbours must be a positive integer, got {neighbours!r}")
-    if interpolate is not None and neighbours < 2:
-        raise ValueError("interpolate='idw' needs neighbours >= 2")
-    if max_distance is not None:
-        if isinstance(max_distance, bool) or not isinstance(max_distance, (int, float)) or not max_distance > 0:
-            raise ValueError(f"max_distance must be a positive number of km, got {max_distance!r}")
-        max_distance = float(max_distance)
-    if nearest == "valid" and max_distance is None:
-        max_distance = DEFAULT_VALID_DISTANCE_KM
-    return _LocationOptions(nearest == "valid", max_distance, neighbours, interpolate == "idw")
-
-
 class _ShapeSelection(NamedTuple):
     """What ``with_shapes`` sets on a reader."""
 
@@ -1318,7 +1245,7 @@ class _BaseReader(Generic[_F]):
 
     _locations: pa.Table | None
     _shapes: _ShapeSelection | None
-    _location_options: _LocationOptions
+    _location_options: LocationOptions
     #: with ``local_time``: (surrogate_key, timezone) of every location, the timezone looked up once per location
     _location_zones: tuple[pa.Array, pa.Array] | None
     #: parameterId -> (pyarrow.compute function, operand)
@@ -1329,7 +1256,9 @@ class _BaseReader(Generic[_F]):
     #: whether ``geometry="polygon"`` (the cells of a whole grid) is available: GRIB messages know their grid layout
     _cell_polygons: bool = False
 
-    def _init_state(self) -> None:
+    def _init_state(self, longitudes: Longitudes | None = None, names: ColumnNames | None = None) -> None:
+        #: the reader's own settings (see `_settings`): only those given. Readers made from this one copy it.
+        self._own_settings: dict[str, Any] = _settings.reader_settings(longitudes, names)
         self._cells: dict[tuple[str, str, int], pa.Array] = {}
         # map() builds the cell table of several messages at once: the cache is read and changed under this lock
         self._cells_lock = threading.Lock()
@@ -1338,7 +1267,7 @@ class _BaseReader(Generic[_F]):
         self._h3_lock = threading.Lock()
         self._locations = None
         self._shapes = None
-        self._location_options = _location_options("cell", None, 1, None)
+        self._location_options = location_options("cell", None, 1, None)
         self._location_zones = None
         self._conversions = {}
         self._predicates = []
@@ -1457,6 +1386,7 @@ class _BaseReader(Generic[_F]):
 
     def _replay_into(self, other: Any) -> None:
         """Configures ``other`` (a reader of another file) with this reader's locations, shapes and conversions."""
+        other._own_settings = dict(self._own_settings)
         for name, args, kwargs in self._replay:
             getattr(other, name)(*args, **kwargs)
 
@@ -1534,20 +1464,20 @@ class _BaseReader(Generic[_F]):
         if shapes is not None:
             passthrough = shapes.passthrough.slice(0, 0)
             if shapes.cells == "fraction":
-                passthrough = passthrough.add_column(2, "fraction", pa.array([], _FRACTION_TYPE))
-            tail = dict(_SHAPE_TAIL)
+                passthrough = passthrough.add_column(2, "fraction", pa.array([], FRACTION_TYPE))
+            tail = dict(SHAPE_TAIL)
         else:
             assert self._locations is not None
             passthrough = self._locations.slice(0, 0)
-            tail = dict(_LOCATION_TAIL)
+            tail = dict(LOCATION_TAIL)
             if self._location_options.rank:
-                tail["rank"] = _RANK_TYPE
-        table = _located_columns(
+                tail["rank"] = RANK_TYPE
+        table = located_columns(
             passthrough, 0, (None, None, None, None), [(name, pa.array([], t)) for name, t in tail.items()]
         )
         return table if shapes is not None else self._with_local_time(table)
 
-    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: _LocationOptions) -> None:
+    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: LocationOptions) -> None:
         raise NotImplementedError
 
     def _apply_shapes(self, shape_set: _shapes.ShapeSet, if_empty: str, cells: str) -> None:
@@ -1641,7 +1571,7 @@ class _BaseReader(Generic[_F]):
         """
         if self._shapes is not None:
             raise ValueError(_SHAPES_AND_LOCATIONS)
-        options = _location_options(nearest, max_distance, neighbours, interpolate)
+        options = location_options(nearest, max_distance, neighbours, interpolate)
         lat_policy = _coords.location_policy(invalid_lat)
         if not isinstance(local_time, bool):
             raise TypeError(f"local_time must be True or False, got {local_time!r}")
@@ -1661,7 +1591,7 @@ class _BaseReader(Generic[_F]):
 
         zones = None
         if local_time:
-            zones = self._location_zone_table(table)
+            zones = location_zones(table)
         self._location_options = options
         # The lookups use the coordinates normalised by `normalise_lonlat` (a latitude outside [-90, 90] follows
         # invalid_lat: dropped as a null latitude, raised naming the column, or clamped). The longitude is wrapped into 0..360, the convention of the nearest point search (it measures
@@ -1676,34 +1606,9 @@ class _BaseReader(Generic[_F]):
         self._location_zones = zones
         return self
 
-    @staticmethod
-    def _location_zone_table(table: pa.Table) -> tuple[pa.Array, pa.Array]:
-        """The timezone of each location, looked up once (raises ImportError without tzfpy), keyed by surrogate_key."""
-        for name in _ZONE_COLUMNS:
-            if name in table.column_names:
-                raise ValueError(f"local_time=True adds the column {name!r}, but the locations already have one")
-        keys = table.column("surrogate_key").combine_chunks()
-        if len(keys.unique()) != len(keys):
-            raise ValueError("local_time=True needs a unique surrogate_key for every location")
-        lat, lon = _coords.normalise_lonlat(table.column("lat"), table.column("lon"), invalid_lat="null")
-        zones = _timezones.lookup(_combine(lat), _combine(lon))
-        return keys, zones
-
     def _with_local_time(self, table: pa.Table) -> pa.Table:
-        """Appends ``timezone`` and ``local_datetime`` to a location result (no-op unless ``local_time`` was set).
-
-        Each row maps to its location by ``surrogate_key``, so rows of one location (neighbours, interpolation,
-        null rows) all get that location's zone."""
-        zones = self._location_zones
-        if zones is None:
-            return table
-        keys, names = zones
-        position = pc.call_function(
-            "index_in", [table.column("surrogate_key").combine_chunks()], options=pc.SetLookupOptions(keys)
-        )
-        timezone = pc.take(names, position)
-        local = _timezones.to_local(table.column("datetime").combine_chunks(), timezone)
-        return table.append_column("timezone", timezone).append_column("local_datetime", local)
+        """Appends ``timezone`` and ``local_datetime`` to a location result (no-op unless ``local_time`` was set)."""
+        return with_local_time(table, self._location_zones)
 
     @_recorded
     def with_shapes(
@@ -1935,12 +1840,13 @@ class _BaseReader(Generic[_F]):
         func : callable
             Called with each `GribMessage`, in a worker thread. It must not iterate this reader.
         max_workers : int, optional
-            Number of threads. Defaults to the number of CPUs, at most 32.
+            Number of threads. Defaults to the ``max_workers`` setting (see `gribtoarrow.set_defaults`), else the number
+            of CPUs, at most 32.
         ordered : bool, default True
             Yield the results in file order. If False they are yielded as they complete.
         prefetch : int, optional
             Maximum number of messages being processed (or waiting to be consumed) at any time, which bounds the
-            memory used. Defaults to 2 * ``max_workers``.
+            memory used. Defaults to the ``prefetch`` setting, else 2 * ``max_workers``.
 
         Returns
         -------
@@ -1954,12 +1860,16 @@ class _BaseReader(Generic[_F]):
         Arguments are validated immediately, the file is read when the iterator is first advanced.
         Only one `map` / iteration of a reader may run at a time.
         """
-        workers = _default_workers() if max_workers is None else max_workers
-        if workers < 1:
+        if max_workers is not None and max_workers < 1:
             raise ValueError("max_workers must be at least 1")
-        window = 2 * workers if prefetch is None else prefetch
-        if window < 1:
+        if prefetch is not None and prefetch < 1:
             raise ValueError("prefetch must be at least 1")
+        workers = _settings.resolve("max_workers", max_workers, self)
+        if workers is None:
+            workers = _default_workers()
+        window = _settings.resolve("prefetch", prefetch, self)
+        if window is None:
+            window = 2 * workers
         return self._map(func, workers, ordered, window)
 
     def _map(self, func: Callable[[_F], _T], workers: int, ordered: bool, window: int) -> Iterator[_T]:
@@ -1975,7 +1885,8 @@ class _BaseReader(Generic[_F]):
                     except StopIteration:
                         exhausted = True
                         break
-                    pending.append(executor.submit(func, message))
+                    # the workers run in a copy of this thread's context: they see its `settings(...)` block
+                    pending.append(executor.submit(contextvars.copy_context().run, func, message))
                 if not pending:
                     return
                 if ordered:
@@ -2045,7 +1956,7 @@ class _BaseReader(Generic[_F]):
         Parameters
         ----------
         max_workers : int, optional
-            Number of decoding threads, see `map`. Defaults to the number of CPUs, at most 32.
+            Number of decoding threads, see `map` (the ``max_workers`` setting, else the number of CPUs, at most 32).
         with_locations : bool, optional
             Use `GribMessage.get_data_with_locations` instead of `GribMessage.get_data`. Defaults to True if
             locations were set on the reader.
@@ -2098,8 +2009,8 @@ class _BaseReader(Generic[_F]):
             _geometry._check_encoding(geometry, polygons=self._cell_polygons)
         _geometry._check_point(geometry_point)
         h3_resolution = _h3._check_reader_resolution(h3_resolution)
-        names = _names.resolve(names)
-        lons = _longitudes.resolve(longitudes)
+        names = _names.resolve(names, self)
+        lons = _longitudes.resolve(longitudes, self)
         use_locations = self._selects_points() if with_locations is None else with_locations
 
         def build(message: _F) -> pa.Table:
@@ -2148,7 +2059,7 @@ class _BaseReader(Generic[_F]):
         path : str or os.PathLike
             The dataset directory (the default) or, with ``single_file=True``, the file to write.
         max_workers : int, optional
-            Number of threads, see `map`. Defaults to the number of CPUs, at most 32.
+            Number of threads, see `map` (the ``max_workers`` setting, else the number of CPUs, at most 32).
         partition_by : sequence of str, optional
             GRIB keys (as read by `GribMessage.try_get_key`, e.g. ``["shortName", "typeOfLevel"]``) to partition
             by, hive style: ``shortName=t/typeOfLevel=surface/part-00000003.parquet``. One file per message.
@@ -2183,7 +2094,7 @@ class _BaseReader(Generic[_F]):
             Start a new file in a thread once it holds this many rows (checked between messages, so a file can
             exceed it by up to one message). Not used for ``partition_by`` or ``single_file``.
         prefetch : int, optional
-            Passed to `map`: messages in flight at a time. Defaults to 2 * ``max_workers``.
+            Passed to `map`: messages in flight at a time (the ``prefetch`` setting, else 2 * ``max_workers``).
         geometry : {"point", "wkb", "polygon", "polygon_wkb"}, optional
             Write GeoParquet: a ``geometry`` column of points or, with ``"polygon"`` / ``"polygon_wkb"``, of grid cells
             (as in `to_table`) and the ``geo`` file metadata, so
@@ -2249,8 +2160,8 @@ class _BaseReader(Generic[_F]):
             geometry=geometry,
             geometry_point=geometry_point,
             h3_resolution=h3_resolution,
-            names=_names.resolve(names),
-            longitudes=_longitudes.resolve(longitudes),
+            names=_names.resolve(names, self),
+            longitudes=_longitudes.resolve(longitudes, self),
         )
 
 
@@ -2276,7 +2187,13 @@ class GribReader(_BaseReader[GribMessage]):
 
     _cell_polygons = True
 
-    def __init__(self, filepath: str | os.PathLike[str]) -> None:
+    def __init__(
+        self,
+        filepath: str | os.PathLike[str],
+        *,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
+    ) -> None:
         """
         Creates a new Grib reader.
 
@@ -2284,12 +2201,18 @@ class GribReader(_BaseReader[GribMessage]):
         ----------
         filepath : str or os.PathLike
             The full path of the grib file.
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitudes of everything this reader and its messages produce, unless a call says otherwise; by
+            default the ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value
+            (see `gribtoarrow.get_defaults`).
+        names : {"legacy", "v1"}, optional
+            The column names, as ``longitudes``.
         """
         self._core = _core.GribReader(os.fspath(filepath))
-        self._init_state()
+        self._init_state(longitudes, names)
 
-    def _init_state(self) -> None:
-        super()._init_state()
+    def _init_state(self, longitudes: Longitudes | None = None, names: ColumnNames | None = None) -> None:
+        super()._init_state(longitudes, names)
         # id of a cached nearest point lookup (from the core) -> pass through location columns
         self._passthrough: dict[int, pa.Table] = {}
         # from_url: the remote file and its index, where with_derived looks for the fields it lacks
@@ -2349,7 +2272,7 @@ class GribReader(_BaseReader[GribMessage]):
             columns[name] = pa.array([], pa.float64())
         return pa.table(columns)
 
-    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: _LocationOptions) -> None:
+    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: LocationOptions) -> None:
         self._core.setLocations(lat, lon)
         self._core.setLocationOptions(options.valid, options.max_distance, options.neighbours, options.idw)
         self._passthrough.clear()
@@ -2372,7 +2295,13 @@ class GribReader(_BaseReader[GribMessage]):
         return field.get_grib_message_id()
 
     @classmethod
-    def from_bytes(cls, data: bytes | bytearray | memoryview | Any) -> GribReader:
+    def from_bytes(
+        cls,
+        data: bytes | bytearray | memoryview | Any,
+        *,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
+    ) -> GribReader:
         """
         Creates a reader over GRIB data held in memory.
 
@@ -2380,6 +2309,12 @@ class GribReader(_BaseReader[GribMessage]):
         ----------
         data : bytes, bytearray, memoryview or any object supporting the buffer protocol
             One or several concatenated GRIB messages, GRIB1 and / or GRIB2.
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitudes of everything this reader and its messages produce, unless a call says otherwise; by
+            default the ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value
+            (see `gribtoarrow.get_defaults`).
+        names : {"legacy", "v1"}, optional
+            The column names, as ``longitudes``.
 
         Returns
         -------
@@ -2400,7 +2335,7 @@ class GribReader(_BaseReader[GribMessage]):
         """
         reader = cls.__new__(cls)
         reader._core = _core.GribReader(memoryview(data))
-        reader._init_state()
+        reader._init_state(longitudes, names)
         return reader
 
     @classmethod
@@ -2412,6 +2347,8 @@ class GribReader(_BaseReader[GribMessage]):
         max_workers: int = 8,
         timeout: float = 30.0,
         storage_options: dict[str, Any] | None = None,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
     ) -> GribReader:
         """
         Creates a reader over only the given byte ranges of a (remote) GRIB file.
@@ -2430,6 +2367,12 @@ class GribReader(_BaseReader[GribMessage]):
             Seconds, per HTTP request.
         storage_options : dict, optional
             Passed to ``fsspec`` for non http(s) URLs.
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitudes of everything this reader and its messages produce, unless a call says otherwise; by
+            default the ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value
+            (see `gribtoarrow.get_defaults`).
+        names : {"legacy", "v1"}, optional
+            The column names, as ``longitudes``.
 
         Returns
         -------
@@ -2442,7 +2385,7 @@ class GribReader(_BaseReader[GribMessage]):
             If a range can't be fetched (e.g. the server answers 200 instead of 206, or 404).
         """
         data = fetch_ranges(source, ranges, max_workers=max_workers, timeout=timeout, storage_options=storage_options)
-        return cls.from_bytes(data)
+        return cls.from_bytes(data, longitudes=longitudes, names=names)
 
     @classmethod
     def from_url(
@@ -2454,6 +2397,8 @@ class GribReader(_BaseReader[GribMessage]):
         max_workers: int = 8,
         timeout: float = 30.0,
         storage_options: dict[str, Any] | None = None,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
     ) -> GribReader:
         """
         Creates a reader over the messages of a remote GRIB file selected through its index, downloading only those.
@@ -2476,6 +2421,12 @@ class GribReader(_BaseReader[GribMessage]):
             Seconds, per HTTP request.
         storage_options : dict, optional
             Passed to ``fsspec`` for non http(s) URLs.
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitudes of everything this reader and its messages produce, unless a call says otherwise; by
+            default the ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value
+            (see `gribtoarrow.get_defaults`).
+        names : {"legacy", "v1"}, optional
+            The column names, as ``longitudes``.
 
         Returns
         -------
@@ -2508,6 +2459,8 @@ class GribReader(_BaseReader[GribMessage]):
             max_workers=max_workers,
             timeout=timeout,
             storage_options=storage_options,
+            longitudes=longitudes,
+            names=names,
         )
         from ._derived import RemoteSource
 

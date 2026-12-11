@@ -41,6 +41,15 @@ from . import geometry as _geometry
 from . import grid as _grid
 from . import h3 as _h3
 from ._core import ArrowGenericException
+from ._located import (
+    Head,
+    Located,
+    LocationOptions,
+    data_in_shapes,
+    data_with_locations,
+    repeat,
+    repeat_string,
+)
 from ._longitudes import Longitudes
 from ._names import ColumnNames
 from ._reader import (
@@ -48,12 +57,8 @@ from ._reader import (
     _ID_FIELDS,
     TableLike,
     _BaseReader,
-    _located_columns,
-    _LocationOptions,
     _predicate,
     _prepend_identity,
-    _repeat,
-    _repeat_string,
     _to_table,
 )
 from ._stores import Store, open_store
@@ -656,30 +661,6 @@ class _Grid:
         self.shared_lon = _longitudes.share(lon)
 
 
-class _Located:
-    """The locations inside one grid: their nearest grid points and the pass through columns of those locations."""
-
-    def __init__(
-        self,
-        hits: _zarr_locations.Hits,
-        passthrough: pa.Table,
-        candidates: _zarr_locations.Candidates | None = None,
-        fraction: pa.Array | None = None,
-    ) -> None:
-        self.hits = hits
-        self.passthrough = passthrough
-        #: shapes only: the float32 fraction of each cell inside its shape (``cells="fraction"``)
-        self.fraction = fraction
-        #: the candidate grid points of the locations, for the options other than the default
-        self.candidates = candidates
-
-    @property
-    def fetch_index(self) -> pa.Array:
-        """The grid points whose values are needed (the items of the partial read planner): the nearest points of
-        the locations, or all their candidates."""
-        return self.hits.index if self.candidates is None else self.candidates.index
-
-
 class _Coord:
     """A decoded 1-D coordinate of a non-spatial dimension."""
 
@@ -916,7 +897,9 @@ class ZarrField:
         table = pa.table(
             {colnames.GRID_LATITUDE: grid.lat, colnames.GRID_LONGITUDE: grid.lon, colnames.GRID_VALUE: self._values()}
         )
-        return colnames.apply(table, colnames.resolve(names), _longitudes.resolve(longitudes))
+        return colnames.apply(
+            table, colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+        )
 
     def _h3_grid(self) -> tuple[pa.Array, pa.Array, tuple[int, int] | None]:
         """The points of the whole grid and its 2-D layout (None unless it is 2-D), for
@@ -1081,34 +1064,21 @@ class ZarrField:
             ``nearestlongitude`` are called ``latitude`` / ``longitude``; a pass through column with one of those names
             raises ``ValueError``. ``longitudes`` as in `get_data` (``"both"`` adds ``nearestfilelongitude``).
         """
-        return colnames.apply(self._data_with_locations(), colnames.resolve(names), _longitudes.resolve(longitudes))
+        return colnames.apply(
+            self._data_with_locations(), colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+        )
 
     def _data_with_locations(self) -> pa.Table:
         reader = self._reader
         located = reader._located(self._var)
-        if located.candidates is not None:
-            return reader._with_local_time(self._with_candidates(located))
-        n = len(located.hits.rows)
-        values = self._gather(located.hits.index)
-        return reader._with_local_time(
-            self._located_table(
-                located.passthrough,
-                n,
-                [
-                    ("distance", located.hits.distance),
-                    ("nearestlatitude", located.hits.nearest_latitude),
-                    ("nearestlongitude", located.hits.nearest_longitude),
-                    ("value", values),
-                ],
-            )
-        )
+        table = data_with_locations(located, self._gather, self._head(), reader._location_options)
+        return reader._with_local_time(table)
 
-    def _located_table(self, passthrough: pa.Table, n: int, tail: list[tuple[str, Any]]) -> pa.Table:
-        """The pass through columns, parameterId, modelNo, forecast_date, datetime, then `tail` (shared by
-        `get_data_with_locations` and `get_data_in_shapes`)."""
+    def _head(self) -> Head:
+        """The values of parameterId, modelNo, forecast_date and datetime of the result columns."""
         valid = self.valid_time
         reference = self.reference_time or valid
-        return _located_columns(passthrough, n, (None, None, reference, valid), tail)
+        return (None, None, reference, valid)
 
     def get_data_in_shapes(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
         """
@@ -1125,47 +1095,14 @@ class ZarrField:
             ``names="v1"`` (the argument is accepted for consistency). ``longitudes`` as in `get_data` (``"both"``
             adds ``file_longitude``).
         """
-        return colnames.apply(self._data_in_shapes(), colnames.resolve(names), _longitudes.resolve(longitudes))
+        return colnames.apply(
+            self._data_in_shapes(), colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+        )
 
     def _data_in_shapes(self) -> pa.Table:
         if self._reader._shapes is None:
             raise ArrowGenericException("No shapes have been set on the reader: use with_shapes")
-        located = self._reader._located(self._var)
-        values = self._gather(located.hits.index)
-        return self._located_table(
-            located.passthrough,
-            len(located.hits.rows),
-            [
-                ("latitude", located.hits.nearest_latitude),
-                ("longitude", located.hits.nearest_longitude),
-                ("value", values),
-            ],
-        )
-
-    def _with_candidates(self, located: _Located) -> pa.Table:
-        """`get_data_with_locations` for the options other than the default: the candidates' values are read (only
-        their blocks), then each location chooses among them (``nearest="valid"``, ``neighbours``, ``interpolate``)."""
-        options = self._reader._location_options
-        candidates = located.candidates
-        assert candidates is not None
-        chosen = _zarr_locations.select(
-            candidates,
-            self._gather(candidates.index),
-            len(located.hits.rows),
-            options.neighbours,
-            options.valid,
-            options.idw,
-        )
-        passthrough = located.passthrough.take(chosen.column("row_index"))
-        tail = [
-            ("distance", chosen.column("distance")),
-            ("nearestlatitude", chosen.column("nearestlatitude")),
-            ("nearestlongitude", chosen.column("nearestlongitude")),
-            ("value", chosen.column("value")),
-        ]
-        if "rank" in chosen.column_names:
-            tail.append(("rank", chosen.column("rank")))
-        return self._located_table(passthrough, chosen.num_rows, tail)
+        return data_in_shapes(self._reader._located(self._var), self._gather, self._head())
 
     def __repr__(self) -> str:
         return f"<ZarrField {self._var.path} {self.dims}>"
@@ -1272,6 +1209,11 @@ class ZarrReader(_BaseReader[ZarrField]):
         points when they are at most this fraction of the blocks of the chunk, else the whole chunk. 0 never reads
         partially, 1 always does (where the codecs allow it). Sharded arrays read only the inner chunks needed in any
         case. Default 0.5.
+    longitudes : {"normalised", "file", "both"}, optional
+        The longitudes of everything this reader and its fields produce, unless a call says otherwise; by default the
+        ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value.
+    names : {"legacy", "v1"}, optional
+        The column names, as ``longitudes``.
 
     Notes
     -----
@@ -1300,10 +1242,12 @@ class ZarrReader(_BaseReader[ZarrField]):
         cache_bytes: int = _DEFAULT_CACHE_BYTES,
         max_workers: int = 16,
         partial_threshold: float = DEFAULT_PARTIAL_THRESHOLD,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
     ) -> None:
         if not 0.0 <= partial_threshold <= 1.0:
             raise ValueError("partial_threshold must be between 0 and 1")
-        self._init_state()
+        self._init_state(longitudes, names)
         if isinstance(source, (str, os.PathLike)):
             self.store: Store = open_store(source, storage_options)
             if hasattr(self.store, "max_workers"):
@@ -1324,7 +1268,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         self._location_lock = threading.RLock()
         self._location_lat: pa.Array | None = None
         self._location_lon: pa.Array | None = None
-        self._located_cache: dict[tuple[str, float], _Located] = {}
+        self._located_cache: dict[tuple[str, float], Located] = {}
         self.location_builds = 0
 
         zarr_format, entries = _load_metadata(self.store)
@@ -1834,14 +1778,14 @@ class ZarrReader(_BaseReader[ZarrField]):
         valid = field.valid_time
         step = field.step
         identity: dict[str, pa.Array] = {
-            "message_id": _repeat(field.field_id, pa.int64(), n),
-            "shortName": _repeat_string(field.variable, n),
-            "parameterId": _repeat(None, pa.int32(), n),
-            "step": _repeat(step, pa.int64(), n),
-            "startStep": _repeat(field.start_step, pa.int64(), n),
-            "level": _repeat(None if level is None else (int(level) if self._level_is_int else level), self._level_type(), n),
-            "typeOfLevel": _repeat_string(field.level_type or "", n),
-            "datetime": _repeat(valid, pa.timestamp("us"), n),
+            "message_id": repeat(field.field_id, pa.int64(), n),
+            "shortName": repeat_string(field.variable, n),
+            "parameterId": repeat(None, pa.int32(), n),
+            "step": repeat(step, pa.int64(), n),
+            "startStep": repeat(field.start_step, pa.int64(), n),
+            "level": repeat(None if level is None else (int(level) if self._level_is_int else level), self._level_type(), n),
+            "typeOfLevel": repeat_string(field.level_type or "", n),
+            "datetime": repeat(valid, pa.timestamp("us"), n),
         }
         return _prepend_identity(data, identity)
 
@@ -1859,7 +1803,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             columns[name] = pa.array([], pa.float64())
         return pa.table(columns)
 
-    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: _LocationOptions) -> None:
+    def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: LocationOptions) -> None:
         with self._location_lock:
             self._location_lat, self._location_lon = lat, lon
             self._located_cache.clear()
@@ -1884,7 +1828,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             return (float(major) + float(minor)) / 2000.0
         return _zarr_locations.DEFAULT_RADIUS_KM
 
-    def _located(self, var: _Var) -> _Located:
+    def _located(self, var: _Var) -> Located:
         """The locations inside the grid of ``var`` with their nearest grid points, computed once per grid (and
         radius) and shared by every field (time, level, member) on it."""
         selection = self._shapes
@@ -1910,7 +1854,7 @@ class ZarrReader(_BaseReader[ZarrField]):
                 if fraction is not None:
                     passthrough = passthrough.add_column(2, "fraction", fraction)
                 self.location_builds += 1
-                found = self._located_cache[key] = _Located(hits, passthrough, None, fraction)
+                found = self._located_cache[key] = Located(hits, passthrough, None, fraction)
             elif found is None:
                 assert self._location_lat is not None and self._locations is not None
                 grid = var.grid
@@ -1925,7 +1869,7 @@ class ZarrReader(_BaseReader[ZarrField]):
                         grid.lat, grid.lon, radius, hits, self._location_lat, self._location_lon, depth, options.max_distance
                     )
                 self.location_builds += 1
-                found = self._located_cache[key] = _Located(hits, self._locations.take(hits.rows), candidates)
+                found = self._located_cache[key] = Located(hits, self._locations.take(hits.rows), candidates)
             return found
 
     def extract_points(
@@ -1983,7 +1927,9 @@ class ZarrReader(_BaseReader[ZarrField]):
             local_time=local_time,
             invalid_lat=invalid_lat,
         ).where(**selection)
-        return clone._extract(geometry, geometry_point, colnames.resolve(names), _longitudes.resolve(longitudes))
+        return clone._extract(
+            geometry, geometry_point, colnames.resolve(names, self), _longitudes.resolve(longitudes, self)
+        )
 
     def extract_shapes(
         self,
@@ -2024,7 +1970,9 @@ class ZarrReader(_BaseReader[ZarrField]):
         clone._locations = None
         clone._location_lat = clone._location_lon = None
         clone.with_shapes(shapes, label=label, properties=properties, if_empty=if_empty, cells=cells).where(**selection)
-        return clone._extract(geometry, names=colnames.resolve(names), longitudes=_longitudes.resolve(longitudes))
+        return clone._extract(
+            geometry, names=colnames.resolve(names, self), longitudes=_longitudes.resolve(longitudes, self)
+        )
 
     def _clone(self, variables: str | Sequence[str] | None) -> ZarrReader:
         """A copy of the reader with its own selection state (and only ``variables``), for `extract_points` /

@@ -238,8 +238,8 @@ def wind_fields(
     use_locations = (
         reader._selects_points() if with_locations is None else with_locations
     )
-    naming = _names.resolve(names)
-    lons = _longitudes.resolve(longitudes)
+    naming = _names.resolve(names, reader)
+    lons = _longitudes.resolve(longitudes, reader)
 
     def read(field: Any) -> tuple[Any, str, pa.Table, _Rotation | None] | None:
         if field.variable not in (u, v):

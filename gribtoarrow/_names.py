@@ -19,12 +19,11 @@ shapes                     ``latitude``, ``longitude``            ``value``
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Literal, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, cast
 
-from . import _longitudes
+from . import _longitudes, _settings
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -32,7 +31,6 @@ if TYPE_CHECKING:
 __all__ = ["ColumnNames", "column_names", "get_column_names", "set_column_names"]
 
 ColumnNames = Literal["legacy", "v1"]
-_CHOICES: tuple[str, ...] = get_args(ColumnNames)
 
 # legacy names: the whole grid (get_data), the grid point of a location, the grid point inside a shape
 GRID_LATITUDE, GRID_LONGITUDE, GRID_VALUE = "Latitudes", "Longitudes", "Values"
@@ -79,20 +77,15 @@ FLOAT_COLUMNS: tuple[str, ...] = (
     FILE_LONGITUDE,
 )
 
-_lock = threading.Lock()
-_current: ColumnNames = "legacy"
-
-
 def check(names: object) -> ColumnNames:
-    if names not in _CHOICES:
-        raise ValueError(f"names must be 'v1' or 'legacy', not {names!r}")
-    return cast(ColumnNames, names)
+    return cast(ColumnNames, _settings.validate("names", names))
 
 
 def set_column_names(names: ColumnNames) -> None:
     """
-    Sets the naming of the output columns of every reader, for the whole process (a ``names=`` argument of a call
-    takes precedence).
+    Sets the naming of the output columns of every reader, for the whole process: a thin wrapper of
+    ``gribtoarrow.set_defaults(names=names)``. A ``names=`` argument of a call, the reader's own setting and an
+    enclosing ``with gribtoarrow.settings(...)`` / `column_names` block take precedence.
 
     ``"legacy"`` (the default for now) keeps the historical names: ``Latitudes`` / ``Longitudes`` / ``Values`` for
     whole grids, ``nearestlatitude`` / ``nearestlongitude`` / ``value`` for locations and ``latitude`` /
@@ -100,32 +93,28 @@ def set_column_names(names: ColumnNames) -> None:
     grid point the value came from; the ``lat`` / ``lon`` (and other) columns of the locations you pass in are
     untouched. The default will change to ``"v1"`` in a future release: set it explicitly to keep a naming.
     """
-    global _current
-    names = check(names)
-    with _lock:
-        _current = names
+    _settings.set_defaults(names=check(names))
 
 
 def get_column_names() -> ColumnNames:
-    """The naming set by `set_column_names` (``"legacy"`` until it is called)."""
-    return _current
+    """The effective naming outside any reader: the enclosing ``with`` block, else `set_column_names`, else the
+    ``GRIBTOARROW_NAMES`` environment variable, else ``"legacy"``."""
+    return cast(ColumnNames, _settings.get("names"))
 
 
 @contextmanager
 def column_names(names: ColumnNames) -> Generator[None]:
     """Sets the naming of the output columns for a ``with`` block (see `set_column_names`), then restores the
-    previous one. The setting is process wide, not per thread."""
-    previous = get_column_names()
-    set_column_names(names)
-    try:
+    previous one: ``with gribtoarrow.settings(names=names)``. The setting is per thread (and asyncio task), threads
+    started by `map` inside the block see it; it used to be process wide."""
+    with _settings.settings(names=check(names)):
         yield
-    finally:
-        set_column_names(previous)
 
 
-def resolve(names: ColumnNames | None) -> ColumnNames:
-    """The naming of a call: its ``names=`` argument, else the module setting."""
-    return _current if names is None else check(names)
+def resolve(names: ColumnNames | None, reader: Any = None) -> ColumnNames:
+    """The naming of a call: its ``names=`` argument, else the setting of ``reader`` (a reader, or None), else the
+    default chain (see `gribtoarrow._settings`)."""
+    return cast(ColumnNames, _settings.resolve("names", names, reader))
 
 
 def apply(table: pa.Table, names: ColumnNames, longitudes: _longitudes.Longitudes = "file") -> pa.Table:
