@@ -1,9 +1,10 @@
-"""A quick check of conservative H3 remapping (#44); the thorough tests are in test_h3_conservative.py."""
+"""A quick check of conservative H3 remapping (#44); the thorough tests are in test_h3_conservative.py.
+
+No numpy: the wheel builds run this file (it checks the compiled remapping of each wheel) without it."""
 
 import math
 from pathlib import Path
 
-import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
@@ -15,6 +16,11 @@ HERE = Path(__file__).parent
 GLOBAL = str(HERE / "ecmwfaifs0h.grib")
 REGIONAL = str(HERE / "norway.grb")
 EARTH_AREA_KM2 = 4 * math.pi * 6371.0088**2
+
+
+def _total(products):
+    """The sum of ``products`` without its nulls and NaNs."""
+    return pc.sum(pc.filter(products, pc.invert(pc.is_nan(products)))).as_py()
 
 
 def _first(path):
@@ -36,7 +42,7 @@ def test_constant_field_stays_constant():
     message = _first(GLOBAL)
     weights = h3._weights_of(message, 2)
     n = weights.num_points
-    out = pa.table(weights.apply(pa.array(np.full(n, 3.25))))
+    out = pa.table(weights.apply(pa.array([3.25] * n, pa.float64())))
     assert out.column_names == ["h3", "latitude", "longitude", "value", "coverage"]
     assert out["value"].to_pylist() == pytest.approx([3.25] * out.num_rows, rel=1e-12)
     assert min(out["coverage"].to_pylist()) == pytest.approx(1.0, abs=1e-5)
@@ -47,13 +53,12 @@ def test_constant_field_stays_constant():
 def test_conservation(path, resolution):
     message = _first(path)
     out = h3.remap_conservative(message, resolution)
-    values = message.get_data(names="legacy", longitudes="file")["Values"].to_numpy()
-    w = h3.conservative_weights(message, resolution).to_pydict()
-    area = np.bincount(w["point_index"], weights=w["overlap_km2"], minlength=len(values))
-    ok = ~np.isnan(values)
-    expected = float((values[ok] * area[ok]).sum())
-    hexagon_area = np.asarray(h3.cell_area_km2(out["h3"]).to_numpy())
-    got = float(np.nansum(np.asarray(out["value"].fill_null(0).to_numpy()) * out["coverage"].to_numpy() * hexagon_area))
+    values = message.get_data(names="legacy", longitudes="file")["Values"].combine_chunks()
+    w = h3.conservative_weights(message, resolution)
+    # the area-weighted total of the grid: each overlap times the value of its grid point, missing points left out
+    expected = _total(pc.multiply(pc.take(values, w["point_index"]), w["overlap_km2"]))
+    hexagon_area = h3.cell_area_km2(out["h3"])
+    got = _total(pc.multiply(pc.multiply(out["value"].fill_null(0), out["coverage"]), hexagon_area))
     assert got == pytest.approx(expected, rel=1e-9)
     if path == REGIONAL:
         assert min(out["coverage"].to_pylist()) < 1.0  # the edge of the grid

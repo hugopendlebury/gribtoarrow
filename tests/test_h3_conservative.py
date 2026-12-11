@@ -10,13 +10,14 @@ import math
 from functools import cache
 from pathlib import Path
 
-import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
 from gribtoarrow import GribReader, ZarrReader, cli, h3
+
+np = pytest.importorskip("numpy")  # the wheel builds test without numpy: test_h3_conservative_smoke covers them
 
 HERE = Path(__file__).resolve().parent
 GLOBAL = str(HERE / "ecmwfaifs0h.grib")  # regular_ll 0.25 degrees, -180..179.75
