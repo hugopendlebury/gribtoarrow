@@ -14,6 +14,7 @@ output of several inputs can be told apart.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime
 import json
 import math
@@ -34,6 +35,7 @@ EXIT_ERROR = 1  # anything else: an output problem, an unexpected error
 EXIT_USAGE = 2  # a bad option or value (argparse also exits 2)
 EXIT_INPUT = 3  # a missing or unreadable input
 EXIT_NO_MATCH = 4  # --where matched nothing, with --strict
+EXIT_WARNING = 5  # summary --fail-on-warning found a warning
 
 _EXTENSIONS = {
     ".csv": "csv",
@@ -435,6 +437,24 @@ def _cmd_info(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_summary(args: argparse.Namespace) -> int:
+    selection = parse_where(args.where)
+    summaries = []
+    for path in args.inputs:
+        reader = _open(path, selection)
+        summaries.append(dataclasses.replace(_read(path, reader.summary), source=path))
+    _check_match(sum(s.n_messages for s in summaries), args)
+    if args.format == "json":
+        payload = [s.to_dict() for s in summaries]
+        text = json.dumps(payload[0] if len(payload) == 1 else payload, indent=2)
+    else:
+        text = "\n\n".join(s.format() for s in summaries)
+    _emit(f"{text}\n".encode(), "-")
+    if args.fail_on_warning and any(s.warnings for s in summaries):
+        return EXIT_WARNING
+    return EXIT_OK
+
+
 def _fields_kept(paths: Sequence[str], selection: dict[str, Any]) -> int:
     """How many fields the selection keeps, over all inputs. Reads the headers only, no values."""
     return sum(
@@ -657,6 +677,7 @@ _EPILOG = f"""exit status:
   2  bad usage: an unknown option, a malformed --where, an unknown output format
   3  an input that is missing or can't be read as GRIB or Zarr
   {EXIT_NO_MATCH}  --where matched nothing, with --strict
+  {EXIT_WARNING}  summary --fail-on-warning found a warning
 """
 
 
@@ -719,6 +740,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="add a column with the value of an eccodes key (repeatable), e.g. --key paramId --key gridType",
     )
     info.set_defaults(handler=_cmd_info)
+
+    summary = commands.add_parser(
+        "summary",
+        help="summarise the contents of GRIB files: parameters, levels, times, grids and warnings",
+        description="Reads the headers only (no values) and reports what the files hold and what looks odd.",
+    )
+    _add_inputs(summary)
+    _add_where(summary)
+    summary.add_argument(
+        "-f",
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="text report (default) or JSON (one object, a list for several files)",
+    )
+    summary.add_argument(
+        "--fail-on-warning",
+        action="store_true",
+        help=f"exit {EXIT_WARNING} when the summary has a warning (a note does not count)",
+    )
+    summary.set_defaults(handler=_cmd_summary)
 
     convert = commands.add_parser(
         "convert",
