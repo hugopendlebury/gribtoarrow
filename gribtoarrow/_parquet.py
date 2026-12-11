@@ -523,16 +523,17 @@ class _Annotator:
             for field_name, role in (("forecast_date", "reference_time"), ("modelNo", "member")):
                 if any(n in columns for n in IDENTITY[role]):
                     identity.pop(field_name, None)
-            if identity:
-                when = identity.get("forecast_date")
-                entry = {
-                    "forecast_date": None if when is None else when.isoformat(),
-                    "modelNo": identity.get("modelNo"),
-                }
-                if "forecast_date" not in identity:
-                    del entry["forecast_date"]
-                if "modelNo" not in identity:
-                    del entry["modelNo"]
+            entry: dict[str, Any] = {}
+            if "forecast_date" in identity:
+                when = identity["forecast_date"]
+                entry["forecast_date"] = None if when is None else when.isoformat()
+            if "modelNo" in identity:
+                entry["modelNo"] = identity["modelNo"]
+            # the radius of this message: two messages on the same coordinates can be on different earth shapes, which
+            # one entry per grid can not say
+            if info is not None and info.get("radius_km") is not None:
+                entry["radius_km"] = info["radius_km"]
+            if entry:
                 described.message = (reader._field_id(message), entry)
         return described
 

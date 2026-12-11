@@ -705,7 +705,7 @@ class TableField:
 
     def _data_with_locations(self) -> pa.Table:
         reader = self._reader
-        located = reader._located(reader._grid_of(self._pos))
+        located = reader._located(reader._grid_of(self._pos), self._pos)
         table = data_with_locations(located, self._gather, self._head(), reader._location_options, self._carry())
         return reader._with_local_time(table)
 
@@ -723,7 +723,7 @@ class TableField:
         reader = self._reader
         if reader._shapes is None:
             raise ArrowGenericException("No shapes have been set on the reader: use with_shapes")
-        return data_in_shapes(reader._located(reader._grid_of(self._pos)), self._gather, self._head(), self._carry())
+        return data_in_shapes(reader._located(reader._grid_of(self._pos), self._pos), self._gather, self._head(), self._carry())
 
     def __repr__(self) -> str:
         return f"<TableField {self.variable!r} level={self._meta('level')} valid_time={self.valid_time}>"
@@ -839,7 +839,7 @@ class TableReader(_BaseReader[TableField]):
         self._iterator: Iterator[int] | None = None
         self._location_lat: pa.Array | None = None
         self._location_lon: pa.Array | None = None
-        self._located_cache: dict[str, Located] = {}
+        self._located_cache: dict[tuple[str, float], Located] = {}
         self.location_builds = 0
 
         #: a normalized export: the grid table (read once, on first use) and the values table
@@ -1137,7 +1137,7 @@ class TableReader(_BaseReader[TableField]):
         each field and the metadata of the export (``forecast_date`` and ``modelNo`` of its messages)."""
         missing = [role for role in ("reference_time", "member") if self._by_role[role] is None]
         ids = self._meta.get("message_id")
-        if not missing or ids is None:
+        if ids is None:
             return
         messages = self.table_metadata().messages
         if not messages:
@@ -1147,6 +1147,9 @@ class TableReader(_BaseReader[TableField]):
             self._meta["reference_time"] = [None if m is None else m.forecast_date for m in found]
         if "member" in missing and any(m is not None and m.model_no is not None for m in found):
             self._meta["member"] = [None if m is None else m.model_no for m in found]
+        if any(m is not None and m.radius_km is not None for m in found):
+            # internal, not a role: the earth radius of each field's message (see `_radius_of`)
+            self._meta["_radius"] = [None if m is None else m.radius_km for m in found]
 
     def _read_catalogue(self) -> None:
         """The grids of a normalized export (once): ``grid/`` read for its keys and coordinates only."""
@@ -1263,11 +1266,14 @@ class TableReader(_BaseReader[TableField]):
                 self._metadata = _gridmeta.TableMetadata(parts)
             return self._metadata
 
-    def _radius_of(self, grid: _Grid) -> float:
+    def _radius_of(self, grid: _Grid, pos: int | None = None) -> float:
         """The earth radius (km) of the distances on ``grid``: ``radius=`` if given, else the one the export recorded for
-        the grid, else 6371.229."""
+        the message of the field at ``pos``, else the one it recorded for the grid, else 6371.229."""
         if self._radius_arg is not None:
             return self._radius_arg
+        radii = self._meta.get("_radius")
+        if pos is not None and radii is not None and radii[pos] is not None:
+            return radii[pos]
         if grid.info is not None and grid.info.radius_km is not None:
             return grid.info.radius_km
         return _zarr_locations.DEFAULT_RADIUS_KM
@@ -1391,15 +1397,15 @@ class TableReader(_BaseReader[TableField]):
         with self._lock:
             self._located_cache.clear()
 
-    def _located(self, grid: _Grid) -> Located:
-        """The locations (or shapes) inside ``grid`` with their nearest grid points, computed once per grid and
-        shared by every field on it."""
+    def _located(self, grid: _Grid, pos: int | None = None) -> Located:
+        """The locations (or shapes) inside ``grid`` with their nearest grid points, computed once per grid (and earth
+        radius) and shared by every field on it; ``pos`` is the field's, whose message may record its own radius."""
         selection = self._shapes
         if selection is None and (self._location_lat is None or self._locations is None):
             raise ArrowGenericException("No locations have been set on the reader")
-        radius = self._radius_of(grid)
+        radius = self._radius_of(grid, pos)
         with self._lock:
-            found = self._located_cache.get(grid.grid_id)
+            found = self._located_cache.get((grid.grid_id, radius))
             if found is not None:
                 return found
             if selection is not None:
@@ -1444,7 +1450,7 @@ class TableReader(_BaseReader[TableField]):
                     )
                 self.location_builds += 1
                 found = Located(hits, self._locations.take(hits.rows), candidates)
-            self._located_cache[grid.grid_id] = found
+            self._located_cache[(grid.grid_id, radius)] = found
             return found
 
     def location_cache_info(self) -> dict[str, int]:

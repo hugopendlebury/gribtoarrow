@@ -152,7 +152,7 @@ def test_every_file_has_its_own_entries(tmp_path, layout):
             assert len(grids) == 1 and "grid_id" in grids[0] and MESSAGES_KEY not in md
         else:
             messages = json.loads(md[MESSAGES_KEY])
-            assert messages and all(set(v) == {"forecast_date", "modelNo"} for v in messages.values())
+            assert messages and all(set(v) == {"forecast_date", "modelNo", "radius_km"} for v in messages.values())
     if layout == "partitioned":
         assert all(len(json.loads(pq.read_metadata(f).metadata[MESSAGES_KEY])) == 1 for f in result.files)
 
@@ -611,7 +611,11 @@ def test_conflicting_malformed_and_foreign_entries_are_ignored():
         None,
     ]
     meta = TableMetadata(parts)
-    assert set(meta.grids) == {"k2"}  # k1 is said two ways: dropped
+    # k1 is said two ways about its shape: only the shape is unknown, what both say is kept
+    assert set(meta.grids) == {"k1", "k2"}
+    k1 = meta.grids["k1"]
+    assert (k1.ni, k1.nj, k1.grid_type, k1.radius_km, k1.points) == (None, None, "lambert", 6371.0, 6)
+    assert k1.shape(6) is None
     assert (meta.grids["k2"].ni, meta.grids["k2"].nj, meta.grids["k2"].grid_type) == (None, None, "x")
     assert meta.grids["k2"].shape(6) is None
     assert set(meta.messages) == {1, 2}
@@ -625,7 +629,7 @@ def test_entries_which_agree_are_one_and_a_conflict_in_one_file_is_dropped(tmp_p
     assert len(result.files) > 1
     ok = TableReader(result.path)
     assert all(g.info is not None for g in ok._all_grids())
-    # one file says another shape for a grid: that grid's entry is dropped, not the reader
+    # one file says another shape for a grid: that grid's shape is unknown (the rest of its entry is kept), not the reader
     name = result.files[0]
     table = pq.read_table(name)
     kept = footer(name)
@@ -635,8 +639,8 @@ def test_entries_which_agree_are_one_and_a_conflict_in_one_file_is_dropped(tmp_p
     pq.write_table(table.replace_schema_metadata({**kept, GRIDS_KEY: json.dumps(entries).encode()}), name)
     broken = TableReader(result.path)
     infos = {g.grid_id: g.info for g in broken._all_grids()}
-    assert entries[0]["key"] in infos and infos[entries[0]["key"]] is None
-    assert any(info is not None for info in infos.values()) or len(infos) == 1
+    info = infos[entries[0]["key"]]
+    assert info is not None and (info.ni, info.nj) == (None, None) and info.radius_km == entries[0]["radius_km"]
 
 
 def test_metadata_is_read_from_footers_only_and_once(tmp_path, monkeypatch):

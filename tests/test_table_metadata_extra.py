@@ -211,78 +211,41 @@ def test_the_lambert_shape_survives_the_radius_conflict(tmp_path, layout, cells)
     assert_same(expected, got)
 
 
-def test_the_radius_conflict_costs_only_the_regular_grid_radius(tmp_path):
-    """The conflicting regular_ll entries are ignored: their messages get the default radius. GRIB uses 6367.47 for the
-    10u messages, so their distances are scaled by the ratio of the radii. Lambert and tprate messages are exact. The
-    ``radius=`` argument gives GRIB's distances (the README's advice)."""
+def test_a_radius_conflict_keeps_the_shape_and_each_message_its_radius(tmp_path):
+    """The regular_ll grid of MIXED is on two earth shapes (10u: 6367.47, tprate: 6371.229) with the same coordinates.
+    The grid entries disagree on the radius only, so the radius is unknown for the grid but its other fields are kept,
+    and every message records its own radius: the distances equal GRIB's for every message, 10u included."""
     result = export(GribReader(str(MIXED)), tmp_path / "long")
     reader = TableReader(result.path)
-    assert [
-        g.info
-        for g in reader._all_grids()
-        if g.info is not None and g.info.grid_type == "regular_ll"
-    ] == []
+    regular = [g.info for g in reader._all_grids() if g.info is not None and g.info.grid_type == "regular_ll"]
+    assert regular and all(info.radius_km is None and info.ni is not None for info in regular)
+    radii = {m.radius_km for m in reader.table_metadata().messages.values()}
+    assert {REGULAR_RADIUS, DEFAULT_RADIUS} <= radii
     locations = lambert_locations()
-    grib = GribReader(str(MIXED)).with_locations(locations).to_table()
-    default = TableReader(result.path).with_locations(locations).to_table()
-    fixed = (
-        TableReader(result.path, radius=REGULAR_RADIUS)
-        .with_locations(locations)
-        .to_table()
-    )
-    grib, default, fixed = sorted_rows(grib), sorted_rows(default), sorted_rows(fixed)
+    grib = sorted_rows(GribReader(str(MIXED)).with_locations(locations).to_table())
+    got = sorted_rows(TableReader(result.path).with_locations(locations).to_table())
+    assert_same(grib, got)
+    # radius= is still one value for every message: it moves the rows on the other earth shape off GRIB's
+    fixed = sorted_rows(TableReader(result.path, radius=REGULAR_RADIUS).with_locations(locations).to_table())
     tenu = pc.equal(grib.column("shortName"), "10u")
-    exact = pc.invert(tenu)
-    assert_same(grib.filter(exact), default.filter(exact))
-    g10, d10 = grib.filter(tenu), default.filter(tenu)
-    ratio = DEFAULT_RADIUS / REGULAR_RADIUS
-    for g_dist, d_dist in zip(
-        g10.column("distance").to_pylist(), d10.column("distance").to_pylist()
-    ):
-        assert d_dist == pytest.approx(g_dist * ratio, rel=1e-9)
-    # radius= is one value for every grid: it gives the 10u rows GRIB's distances, and moves the other rows off GRIB's
-    assert_same(g10, fixed.filter(tenu))
-    assert not pc.all(
-        pc.equal(
-            grib.filter(exact).column("distance"),
-            fixed.filter(exact).column("distance"),
-        )
-    ).as_py()
+    assert_same(grib.filter(tenu), fixed.filter(tenu))
+    assert not pc.all(pc.equal(grib.filter(pc.invert(tenu)).column("distance"), fixed.filter(pc.invert(tenu)).column("distance"))).as_py()
 
 
-def test_a_conflicting_radius_on_a_curvilinear_grid_drops_its_shape(tmp_path):
-    """Hand-made conflict on a Lambert grid (one file says another radius): the entry is ignored, the shape is gone and
-    ``cells="touched"`` raises, and ``radius=`` does not bring the shape back (the README's advice to use ``radius=``
-    covers only the radius). ``grid_shape=`` does, and gives GRIB's rows."""
+def test_a_conflicting_radius_on_a_curvilinear_grid_keeps_its_shape(tmp_path):
+    """Hand-made conflict on a Lambert grid (one file says another radius for the grid): the shape is kept, so
+    ``cells="touched"`` still equals GRIB."""
     result = export(GribReader(str(LAMBERT)), tmp_path / "long", max_rows_per_file=1)
-    name = result.files[
-        0
-    ]  # files 0 and 1 hold the same Lambert grid (the key of file 2 is another grid)
+    name = result.files[0]  # files 0 and 1 hold the same Lambert grid (the key of file 2 is another grid)
     assert entries(result.files[1])[0]["key"] == entries(name)[0]["key"]
     kept = footer(name)
     changed = json.loads(kept[GRIDS_KEY])
     for entry in changed:
         entry["radius_km"] = REGULAR_RADIUS
-    pq.write_table(
-        pq.read_table(name).replace_schema_metadata(
-            {**kept, GRIDS_KEY: json.dumps(changed).encode()}
-        ),
-        name,
-    )
+    pq.write_table(pq.read_table(name).replace_schema_metadata({**kept, GRIDS_KEY: json.dumps(changed).encode()}), name)
     spec = shape_for(GribReader(str(LAMBERT)).to_table())
     expected = GribReader(str(LAMBERT)).with_shapes(spec, cells="touched").to_table()
-    with pytest.raises(ValueError, match="grid_shape"):
-        TableReader(result.path).with_shapes(spec, cells="touched").to_table()
-    with pytest.raises(ValueError, match="grid_shape"):
-        TableReader(result.path, radius=DEFAULT_RADIUS).with_shapes(
-            spec, cells="touched"
-        ).to_table()
-    got = (
-        TableReader(result.path, grid_shape=(50, 60))
-        .with_shapes(spec, cells="touched")
-        .to_table()
-    )
-    assert_same(expected, got)
+    assert_same(expected, TableReader(result.path).with_shapes(spec, cells="touched").to_table())
 
 
 # ---------------------------------------------------------------------------------------------------------------------

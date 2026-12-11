@@ -28,6 +28,7 @@ This module must not import ``_table`` or ``_reader``.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import hashlib
 import json
@@ -107,6 +108,24 @@ def _size(value: Any) -> int | None:
     return value
 
 
+def _radius(value: Any) -> float | None:
+    """A radius in km: a positive finite number, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        return None
+    return float(value)
+
+
+def _agree(a: Any, b: Any) -> Any:
+    """Two entries of the same grid (or message) from different files, field by field: a field they disagree on becomes
+    None (unknown), the fields they agree on are kept (two messages on the same coordinates with different earth radii
+    still share their shape)."""
+    if a == b:
+        return a
+    return dataclasses.replace(
+        a, **{f.name: getattr(a, f.name) if getattr(a, f.name) == getattr(b, f.name) else None for f in dataclasses.fields(a)}
+    )
+
+
 @dataclass(frozen=True)
 class GridInfo:
     """One entry of ``gribtoarrow:grids``."""
@@ -143,9 +162,7 @@ class GridInfo:
         """The entry, or None if it is not one (a malformed entry is ignored, never an error)."""
         if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
             return None
-        radius = entry.get("radius_km")
-        if isinstance(radius, bool) or not isinstance(radius, (int, float)) or not math.isfinite(radius) or radius <= 0:
-            radius = None
+        radius = _radius(entry.get("radius_km"))
         grid_type = entry.get("gridType")
         grid_id = entry.get("grid_id")
         points = entry.get("points")
@@ -155,7 +172,7 @@ class GridInfo:
             _size(entry.get("Ni")),
             _size(entry.get("Nj")),
             points if isinstance(points, int) and not isinstance(points, bool) else None,
-            None if radius is None else float(radius),
+            radius,
             grid_id if isinstance(grid_id, int) and not isinstance(grid_id, bool) else None,
         )
 
@@ -166,6 +183,8 @@ class MessageInfo:
 
     forecast_date: datetime.datetime | None
     model_no: int | None
+    #: the earth radius GRIB uses for this message's distances (two messages on the same coordinates may differ)
+    radius_km: float | None = None
 
     @classmethod
     def from_json(cls, entry: Any) -> MessageInfo | None:
@@ -181,7 +200,11 @@ class MessageInfo:
             if parsed is not None and parsed.tzinfo is not None:
                 parsed = parsed.astimezone(datetime.timezone.utc).replace(tzinfo=None)
         number = entry.get("modelNo")
-        return cls(parsed, number if isinstance(number, int) and not isinstance(number, bool) else None)
+        return cls(
+            parsed,
+            number if isinstance(number, int) and not isinstance(number, bool) else None,
+            _radius(entry.get("radius_km")),
+        )
 
 
 class TableMetadata:
@@ -201,9 +224,6 @@ class TableMetadata:
         self.grids: dict[str, GridInfo] = {}
         self.by_id: dict[int, GridInfo] = {}
         self.messages: dict[int, MessageInfo] = {}
-        bad_keys: set[str] = set()
-        bad_ids: set[int] = set()
-        bad_messages: set[int] = set()
         for part in parts:
             if not part:
                 continue
@@ -211,19 +231,11 @@ class TableMetadata:
                 info = GridInfo.from_json(entry)
                 if info is None:
                     continue
-                if info.key in bad_keys:
-                    pass
-                elif info.key in self.grids and self.grids[info.key] != info:
-                    bad_keys.add(info.key)
-                else:
-                    self.grids[info.key] = info
+                known = self.grids.get(info.key)
+                self.grids[info.key] = info if known is None else _agree(known, info)
                 if info.grid_id is not None:
-                    if info.grid_id in bad_ids:
-                        continue
-                    if info.grid_id in self.by_id and self.by_id[info.grid_id] != info:
-                        bad_ids.add(info.grid_id)
-                    else:
-                        self.by_id[info.grid_id] = info
+                    known = self.by_id.get(info.grid_id)
+                    self.by_id[info.grid_id] = info if known is None else _agree(known, info)
             messages = self._load(part.get(MESSAGES_KEY), dict)
             for name, entry in messages.items():
                 try:
@@ -231,18 +243,10 @@ class TableMetadata:
                 except (TypeError, ValueError):
                     continue
                 info_m = MessageInfo.from_json(entry)
-                if info_m is None or mid in bad_messages:
+                if info_m is None:
                     continue
-                if mid in self.messages and self.messages[mid] != info_m:
-                    bad_messages.add(mid)
-                else:
-                    self.messages[mid] = info_m
-        for key in bad_keys:
-            self.grids.pop(key, None)
-        for gid in bad_ids:
-            self.by_id.pop(gid, None)
-        for mid in bad_messages:
-            self.messages.pop(mid, None)
+                known_m = self.messages.get(mid)
+                self.messages[mid] = info_m if known_m is None else _agree(known_m, info_m)
 
     @staticmethod
     def _load(raw: bytes | None, kind: type) -> Any:

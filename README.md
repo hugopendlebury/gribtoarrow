@@ -1541,7 +1541,7 @@ metadata is only in the footers, and costs a JSON object per file.
 | key | content |
 |---|---|
 | `gribtoarrow:grids` | JSON list, one entry per distinct grid of the messages in the file: `{"key", "gridType", "Ni", "Nj", "points", "radius_km"}`, plus `"grid_id"` in the normalized layout. `key` is an md5 of the grid's latitude / longitude columns as written, which is what `TableReader` computes from the rows it reads. `Ni` / `Nj` are the GRIB keys (null where the message has none: a reduced Gaussian grid has no `Ni`); the values of a message are in row-major `(Nj, Ni)` order when `Ni * Nj == points`. `radius_km` is the earth radius GRIB itself uses for the distances of that message (the `radius` key, else the mean of the earth's axes). |
-| `gribtoarrow:messages` | JSON object `{message_id: {"forecast_date": ISO time, "modelNo": int}}`, for the files with a `message_id` column: the run and the member of each message, which `to_table()` does not have as columns (a key which is a column is not repeated). |
+| `gribtoarrow:messages` | JSON object `{message_id: {"forecast_date": ISO time, "modelNo": int, "radius_km": float}}`, for the files with a `message_id` column: the run and the member of each message, which `to_table()` does not have as columns (a key which is a column is not repeated), and the earth radius of the message. |
 
 Nothing is recorded for a table of locations or shapes (`with_locations` / `with_shapes`) or of hexagons
 (`h3_method="conservative"`), whose rows are not the grid. ZarrReader and TableReader exports record the same keys from their own
@@ -1560,9 +1560,12 @@ metadata when a writer closes, each file is copied once to add it.
 - **`grid_shape=(nj, ni)`** (`TableReader` and `open_table`) gives the shape to a table without metadata (from a database, an
   in-memory `to_table()`, an export from an older version) for every grid of exactly `nj * ni` points that has no regular axes; it
   wins over the metadata. Two positive integers, else `ValueError`. The grid's points must be in row-major order, `ni` to a row.
-- **Radius**, per grid: `radius=` if given, else the entry's `radius_km`, else 6371.229. Two messages on the same coordinates but
-  another earth shape (`lambert_mixed_regular.grib` has them) say different radii for the same key: the entries disagree and are
-  ignored, as are any conflicting entries, so use `radius=` there.
+- **Radius**, per field: `radius=` if given, else the `radius_km` of its message, else that of its grid, else 6371.229. Two
+  messages on the same coordinates but another earth shape (`lambert_mixed_regular.grib` has them) each keep their own radius,
+  so the distances are GRIB's for both; `radius=` is one value for every field.
+- **Entries that disagree.** Files that say different things about the same grid (or message) are merged field by field: a
+  field they disagree on is unknown (a shape: `grid_shape=` gives it; a radius: the default), the fields they agree on are kept.
+  A malformed entry is ignored, never an error.
 - **Run and member.** When the table has no `forecast_date` / `modelNo` column, the reference time and the member of each field
   come from `gribtoarrow:messages` by `message_id`, so the `forecast_date` and `modelNo` columns of the location and shape results
   are GRIB's (without metadata they are the valid time and null).
