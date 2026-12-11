@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ._longitudes import Longitudes
+from ._names import ColumnNames
 from ._reader import GribReader
 from ._stores import _anonymous_https_url
 from ._summary import Summary
@@ -62,6 +64,8 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     source: str | os.PathLike[str] | bytes | bytearray | memoryview,
     *,
     format: str | None = None,  # noqa: A002 - part of the public signature
+    longitudes: Longitudes | None = None,
+    names: ColumnNames | None = None,
     **kwargs: Any,
 ) -> GribReader | ZarrReader:
     """
@@ -81,6 +85,11 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     format : {"grib", "zarr"}, optional
         Forces the format and skips the detection above. ``format="zarr"`` also opens a directory whose name does
         not end in ``.zarr`` and a URL without a Zarr-looking path. Bytes cannot be Zarr.
+    longitudes : {"normalised", "file", "both"}, optional
+        The longitudes of the output of the reader and everything made from it (see `gribtoarrow.get_defaults` for
+        where the default comes from).
+    names : {"legacy", "v1"}, optional
+        The column names of the output of the reader, as ``longitudes``.
     **kwargs
         For a GRIB URL, passed to `GribReader.from_url` (``index``, ``where``, ``max_workers``, ``timeout``,
         ``storage_options``). For a Zarr source, passed to `ZarrReader` (``variables``, ``group``,
@@ -105,6 +114,7 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     >>> reader = gribtoarrow.open("forecast.grib2").where(variable="2t")  # doctest: +SKIP
     >>> table = reader.to_table()  # doctest: +SKIP
     """
+    own: dict[str, Any] = {k: v for k, v in (("longitudes", longitudes), ("names", names)) if v is not None}
     if format is not None and format not in _FORMATS:
         raise ValueError(f"format must be 'grib' or 'zarr', got {format!r}")
 
@@ -114,7 +124,7 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
                 "format='zarr' needs a store path or URL: a Zarr store is a directory, not bytes"
             )
         _no_kwargs(kwargs, "bytes")
-        return GribReader.from_bytes(source)
+        return GribReader.from_bytes(source, longitudes=longitudes, names=names)
 
     location = os.fspath(source)
     if isinstance(location, bytes):
@@ -122,12 +132,12 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
 
     if location.startswith(_URL_PREFIXES):
         if format == "zarr" or (format is None and _is_zarr_url(location)):
-            return ZarrReader(_zarr_store_url(location), **kwargs)
-        return GribReader.from_url(_anonymous_https_url(location), **kwargs)
+            return ZarrReader(_zarr_store_url(location), **own, **kwargs)
+        return GribReader.from_url(_anonymous_https_url(location), **own, **kwargs)
 
     path = Path(location)
     if format == "zarr" or (format is None and _is_zarr_path(path)):
-        return ZarrReader(location, **kwargs)
+        return ZarrReader(location, **own, **kwargs)
     if format is None and not _is_grib_file(path):
         raise ValueError(
             f"Cannot tell the format of {location!r}: it is neither a Zarr directory (a name ending in .zarr, or "
@@ -135,7 +145,7 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
             "Pass format='grib' or format='zarr' to choose."
         )
     _no_kwargs(kwargs, "a local GRIB file")
-    return GribReader(location)
+    return GribReader(location, longitudes=longitudes, names=names)
 
 
 def summarize(source: Any, **kwargs: Any) -> Summary:
