@@ -241,7 +241,7 @@ def parquet_window_tables(files: list[str], derivation: Any) -> Iterator[pa.Tabl
     fields = _scan(files, roles)
     if not fields:
         raise ValueError(f"no field of {_windows._listed(roles)} found in the Parquet dataset")
-    outputs = _windows._plan(fields, derivation.interval, derivation.cumulative, derivation.on_gap, derivation.midrange)
+    outputs = _windows._plan(fields, derivation.interval, derivation.cumulative, derivation.on_gap, derivation.midrange, derivation.degree)
     return _tables(outputs, _Reader(outputs), derivation.rate, derivation.clip_negative)
 
 

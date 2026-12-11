@@ -22,6 +22,7 @@ Everything streams:
 from __future__ import annotations
 
 import collections
+import dataclasses
 import datetime
 import glob
 import math
@@ -75,6 +76,8 @@ class Derivation:
     method: _Method = "accum"
     #: midrange: (variable, max variable, min variable) of each pair
     extremes: tuple[tuple[str, str, str], ...] = ()
+    #: degree days: the transform of the daily mean (kind "both" is split by ``expand``)
+    degree: _windows.Degree | None = None
 
     @property
     def midrange(self) -> bool:
@@ -113,6 +116,11 @@ class Derivation:
 
     def expand(self) -> tuple[Derivation, ...]:
         """``method="both"`` is a time mean and a midrange."""
+        if self.degree is not None and self.degree.kind == "both":
+            return tuple(
+                dataclasses.replace(self, degree=dataclasses.replace(self.degree, kind=kind))
+                for kind in ("heating", "cooling")
+            )
         if self.method != "both":
             return (self,)
         return (_time_mean(self), _midrange(self))
@@ -258,6 +266,84 @@ def averaged(
         method, pairs,
     )  # fmt: skip
     return _midrange(derivation) if method == "midrange" else derivation
+
+
+#: base_units -> (the base in K as a function of the base, the factor of the result, its units)
+_BASE_UNITS: dict[str, tuple[Callable[[float], float], float, str]] = {
+    "degC": (lambda b: b + 273.15, 1.0, "K day"),
+    "degF": (lambda b: (b - 32.0) * 5.0 / 9.0 + 273.15, 1.8, "degF day"),
+    "K": (lambda b: b, 1.0, "K day"),
+}
+
+
+def degree_days(
+    variable: str = "2t",
+    *,
+    kind: Literal["heating", "cooling", "both"] = "heating",
+    base: float = 18.0,
+    base_units: Literal["degC", "degF", "K"] = "degC",
+    method: Literal["time", "midrange"] = "time",
+    interval: int = 24,
+    on_gap: OnGap = "raise",
+    extremes: tuple[str, str] | Iterable[tuple[str, str]] | None = None,
+    short_name: str | None = None,
+    param_id: int | None = None,
+    units: str | None = None,
+) -> Derivation:
+    """
+    Derived fields holding the heating or cooling degree days of the daily mean temperature, for
+    ``reader.with_derived``.
+
+    For each day (a window of exactly 24 hours: ``interval=24`` of hourly steps, UTC days for a 00 UTC run) the daily
+    mean ``T`` is taken as `averaged` does, and the value is ``max(0, base - T)`` for ``kind="heating"`` or
+    ``max(0, T - base)`` for ``"cooling"``, times the length of the window in days (1). ``"both"`` gives both, as two
+    derived fields per day (told apart by their ``shortName``). Degree days of a longer period are the sum of those of
+    its days: they are not those of its mean.
+
+    Parameters
+    ----------
+    variable : str, default "2t"
+        The temperature variable. Its source fields must be in K (a reader checks the units; a table or Parquet
+        dataset has no units, so it is taken as K).
+    kind : "heating", "cooling" or "both"
+    base : float, default 18.0
+        The base temperature, in ``base_units``. Common: 18 degC (Eurostat), 65 degF (NOAA).
+    base_units : "degC", "degF" or "K", default "degC"
+        The temperature is compared in K: the base is converted. For ``"degF"`` the result is multiplied by 9/5, so it
+        is in degF days. A K day equals a degC day.
+    method : "time" or "midrange", default "time"
+        The daily mean: the time mean of the instantaneous fields (``2t``) or ``(max + min) / 2`` of the day's max
+        and min fields (``mx2t*`` / ``mn2t*``, ``tmax`` / ``tmin``; the NOAA convention), as for `averaged`.
+    interval : int, default 24
+        Steps per window; must make 24 hours (checked when planning).
+    extremes, on_gap
+        As for `averaged`.
+    short_name, param_id, units
+        As for `deaccumulated`. By default the fields are named ``hdd_<variable>`` / ``cdd_<variable>`` (``hdd_2t``;
+        no ecCodes parameter is a degree day, so ``parameterId`` is null), ``step_type`` ``degree_days``, and
+        ``units`` ``K day`` (``degF day`` for ``base_units="degF"``).
+    """
+    if not isinstance(variable, str):
+        raise TypeError(f"degree_days takes the name of one variable, not {variable!r}")
+    if kind not in ("heating", "cooling", "both"):
+        raise ValueError(f"kind must be 'heating', 'cooling' or 'both', not {kind!r}")
+    if base_units not in _BASE_UNITS:
+        raise ValueError(f"base_units must be 'degC', 'degF' or 'K', not {base_units!r}")
+    if isinstance(base, bool) or not isinstance(base, (int, float)) or not math.isfinite(base):
+        raise ValueError(f"base must be a finite number, not {base!r}")
+    if method not in ("time", "midrange"):
+        raise ValueError(f"method must be 'time' or 'midrange', not {method!r}")
+    if interval is None:
+        raise ValueError("degree days are of daily means: pass interval=24 (hourly steps)")
+    if kind == "both" and short_name is not None:
+        raise ValueError("short_name= would name the heating and cooling fields alike: give a kind, not 'both'")
+    to_kelvin, scale, label = _BASE_UNITS[base_units]
+    kelvin = to_kelvin(float(base))
+    derivation = averaged(
+        variable, interval=interval, method=method, extremes=extremes, on_gap=on_gap, short_name=short_name,
+        param_id=param_id, units=units,
+    )  # fmt: skip
+    return dataclasses.replace(derivation, degree=_windows.Degree(kind, kelvin, scale, label))
 
 
 def _pairs(
@@ -698,7 +784,7 @@ def _plan(
         for f in fields:
             if f.end not in ends or _order(f) > _order(ends[f.end]):
                 ends[f.end] = f
-        plan = _windows.plan_group(everything, derivation.interval, derivation.cumulative, midrange)
+        plan = _windows.plan_group(everything, derivation.interval, derivation.cumulative, midrange, derivation.degree)
         for output in plan:
             trigger = ends.get(output.end)
             if trigger is None:
@@ -998,13 +1084,21 @@ class DerivedField:
 
     @property
     def step_type(self) -> str | None:
+        if self._output.degree is not None:
+            return _windows.DEGREE_STEP_TYPE
         known = self._rate
         return known.step_type if known is not None else self._output.statistic
+
+    def _source_units(self) -> str | None:
+        source = self._state.headers.get(self._trigger.message_id) if self._trigger.source == 0 else None  # type: ignore[arg-type]
+        return source.units if source is not None else self._source().units
 
     @property
     def units(self) -> str | None:
         if self._derivation.units is not None:
             return self._derivation.units
+        if self._output.degree is not None:
+            return self._output.degree.units
         source = self._state.headers.get(self._trigger.message_id) if self._trigger.source == 0 else None  # type: ignore[arg-type]
         if self._rate is not None:
             return self._rate.units
@@ -1033,7 +1127,7 @@ class DerivedField:
         changed, param_id = self._param_id
         if changed:
             overrides["paramId"] = param_id
-        if derivation.units is not None or derivation.rate:
+        if derivation.units is not None or derivation.rate or output.degree is not None:
             overrides["units"] = self.units
         if name in overrides:
             return overrides[name]
@@ -1064,6 +1158,12 @@ class DerivedField:
         a bitmap at the message's missingValue. They are missing while combining (a difference of two placeholders is
         not 0), then, with ``fill``, set back to the end field's missingValue like `get_data` (else left null)."""
         output = self._output
+        if output.degree is not None and not output.missing:
+            units = self._source_units()
+            if units is not None and units not in ("K", "Kelvin", "kelvin"):
+                raise ValueError(
+                    f"{self!r}: degree days need temperatures in K, but the source's units are {units!r}"
+                )
         tables = []
         masked = False
         for field, _ in output.terms:
