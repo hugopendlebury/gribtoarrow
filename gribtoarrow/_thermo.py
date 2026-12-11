@@ -13,6 +13,12 @@ and the IFS's mixed phase, ``alpha * es_water + (1 - alpha) * es_ice`` with ``al
 (``phase=``); the dewpoint is always relative to water (it is the temperature at which ``es_water`` is the vapour
 pressure), so ``dewpoint`` inverts the water formula.
 
+Wind chill and heat index
+-------------------------
+``wind_chill_temperature`` is the wind chill index of the JAG/TI group (Osczevski and Bluestein 2005, adopted by the NWS
+and Environment Canada in 2001); ``heat_index_temperature`` is the NWS heat index (Rothfusz 1990, with the NWS
+adjustments: https://www.wpc.ncep.noaa.gov/html/heatindex_equation.shtml). Both are temperatures ("feels like") in K.
+
 The vapour pressure of a specific humidity ``q`` at pressure ``p`` is ``e = q p / (eps + (1 - eps) q)`` with ``eps =
 R_dry / R_vap = 287.0597 / 461.5250`` (the IFS constants).
 """
@@ -37,11 +43,17 @@ __all__ = [
     "dewpoint",
     "dewpoint_fields",
     "dewpoint_from_relative_humidity",
+    "heat_index",
+    "heat_index_fields",
+    "heat_index_temperature",
     "relative_humidity",
     "relative_humidity_fields",
     "relative_humidity_from_dewpoint",
     "saturation_vapour_pressure",
     "vapour_pressure_from_specific_humidity",
+    "wind_chill",
+    "wind_chill_fields",
+    "wind_chill_temperature",
 ]
 
 Phase = Literal["water", "ice", "mixed"]
@@ -64,6 +76,7 @@ _PRESSURE_FACTORS = {"Pa": 1.0, "hPa": 100.0, "mb": 100.0, "millibar": 100.0}
 #: the units of the level of each pressure level type
 _LEVEL_PRESSURE = {"isobaricInhPa": "hPa", "isobaricInPa": "Pa"}
 _NULL = pa.scalar(None, pa.float64())
+_ZERO_C = 273.15  # K
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -188,6 +201,100 @@ def vapour_pressure_from_specific_humidity(
     return _no_nan(
         pc.divide(pc.multiply(q, p), pc.add(pc.multiply(q, 1.0 - _EPSILON), _EPSILON))
     )
+
+
+def _same_length(first: pa.Array, second: pa.Array, names: tuple[str, str]) -> None:
+    if len(first) != len(second):
+        raise ValueError(
+            f"{names[0]} and {names[1]} have different lengths ({len(first)} and {len(second)})"
+        )
+
+
+def wind_chill_temperature(temperature: Any, wind_speed: Any) -> pa.Array:
+    """
+    The wind chill temperature in K of an air temperature in K and a wind speed in m s**-1 at 10 m: the JAG/TI index
+    of the NWS and Environment Canada (2001), with ``T`` in degC and ``V`` in km h**-1::
+
+        13.12 + 0.6215 T - 11.37 V**0.16 + 0.3965 T V**0.16
+
+    It is defined only for ``T <= 10`` degC and ``V > 4.8`` km h**-1 (1.33 m s**-1): null elsewhere, and where an
+    input is null or NaN.
+    """
+    t, v = _as_float_array(temperature), _as_float_array(wind_speed)
+    _same_length(t, v, ("temperature", "wind_speed"))
+    t = pc.subtract(_no_nan(t), _ZERO_C)
+    v = pc.multiply(_no_nan(v), 3.6)
+    domain = pc.and_(pc.less_equal(t, 10.0), pc.greater(v, 4.8))
+    v16 = pc.power(pc.if_else(domain, v, 1.0), 0.16)
+    index = pc.add(
+        pc.subtract(pc.add(13.12, pc.multiply(t, 0.6215)), pc.multiply(v16, 11.37)),
+        pc.multiply(pc.multiply(t, v16), 0.3965),
+    )
+    return _no_nan(pc.if_else(domain, pc.add(index, _ZERO_C), _NULL))
+
+
+def heat_index_temperature(temperature: Any, relative_humidity: Any) -> pa.Array:
+    """
+    The heat index in K of an air temperature in K and a relative humidity in %: the NWS algorithm, in degF.
+
+    The simple formula ``0.5 (T + 61 + 1.2 (T - 68) + 0.094 RH)`` is used where the mean of it and ``T`` is below
+    80 degF. Otherwise it is the Rothfusz regression::
+
+        -42.379 + 2.04901523 T + 10.14333127 RH - 0.22475541 T RH - 0.00683783 T**2 - 0.05481717 RH**2
+        + 0.00122874 T**2 RH + 0.00085282 T RH**2 - 0.00000199 T**2 RH**2
+
+    less ``(13 - RH) / 4 * sqrt((17 - |T - 95|) / 17)`` where ``RH < 13 %`` and ``80 <= T <= 112`` degF, plus
+    ``(RH - 85) / 10 * (87 - T) / 5`` where ``RH > 85 %`` and ``80 <= T <= 87`` degF.
+
+    Unlike the wind chill it is defined for every temperature (the simple formula is the NWS's below 80 degF, where
+    it is close to the temperature), but it is meant for warm conditions: the regression is fitted for 80 degF
+    (26.7 degC) and above, and for humidities from 0 to 100 %. Null where an input is null or NaN.
+    """
+    t, rh = _as_float_array(temperature), _as_float_array(relative_humidity)
+    _same_length(t, rh, ("temperature", "relative_humidity"))
+    f = pc.add(pc.multiply(pc.subtract(_no_nan(t), _ZERO_C), 1.8), 32.0)
+    r = _no_nan(rh)
+    simple = pc.multiply(
+        pc.add(
+            pc.add(pc.add(f, 61.0), pc.multiply(pc.subtract(f, 68.0), 1.2)),
+            pc.multiply(r, 0.094),
+        ),
+        0.5,
+    )
+    f2, r2 = pc.multiply(f, f), pc.multiply(r, r)
+    terms = [
+        -42.379,
+        pc.multiply(f, 2.04901523),
+        pc.multiply(r, 10.14333127),
+        pc.multiply(pc.multiply(f, r), -0.22475541),
+        pc.multiply(f2, -0.00683783),
+        pc.multiply(r2, -0.05481717),
+        pc.multiply(pc.multiply(f2, r), 0.00122874),
+        pc.multiply(pc.multiply(f, r2), 0.00085282),
+        pc.multiply(pc.multiply(f2, r2), -0.00000199),
+    ]
+    regression = terms[0]
+    for term in terms[1:]:
+        regression = pc.add(regression, term)
+    warm = pc.and_(pc.greater_equal(f, 80.0), pc.less_equal(f, 112.0))
+    dry = pc.and_(pc.less(r, 13.0), warm)
+    root = pc.sqrt(
+        pc.max_element_wise(
+            pc.divide(pc.subtract(17.0, pc.abs(pc.subtract(f, 95.0))), 17.0), 0.0
+        )
+    )
+    low = pc.multiply(pc.divide(pc.subtract(13.0, r), 4.0), root)
+    regression = pc.if_else(dry, pc.subtract(regression, low), regression)
+    humid = pc.and_(
+        pc.greater(r, 85.0), pc.and_(pc.greater_equal(f, 80.0), pc.less_equal(f, 87.0))
+    )
+    high = pc.multiply(
+        pc.divide(pc.subtract(r, 85.0), 10.0), pc.divide(pc.subtract(87.0, f), 5.0)
+    )
+    regression = pc.if_else(humid, pc.add(regression, high), regression)
+    hot = pc.greater_equal(pc.divide(pc.add(simple, f), 2.0), 80.0)
+    result = pc.if_else(hot, regression, simple)
+    return _no_nan(pc.add(pc.divide(pc.subtract(result, 32.0), 1.8), _ZERO_C))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -383,6 +490,77 @@ def _dewpoint_plan(
         return base.append_column("dewpoint", _dewpoint_of(e))
 
     return _Plan(variables, levels, compute)
+
+
+def _wind_chill_plan(
+    temperature: str,
+    u: str,
+    v: str,
+    wind_speed: str | None,
+    temperature_units: str | None,
+) -> _Plan:
+    _check_units(temperature_units, None)
+    variables = {"temperature": temperature}
+    if wind_speed is None:
+        variables.update(u=u, v=v)
+    else:
+        variables["wind_speed"] = wind_speed
+
+    def compute(parts: Parts) -> pa.Table:
+        base, values = _join(parts, "temperature", False, levels=False)
+        t = _kelvin(
+            values["temperature"],
+            temperature_units,
+            parts["temperature"][1],
+            temperature,
+        )
+        if wind_speed is None:
+            speed = pc.sqrt(
+                pc.add(
+                    pc.multiply(values["u"], values["u"]),
+                    pc.multiply(values["v"], values["v"]),
+                )
+            )
+        else:
+            speed = values["wind_speed"]
+        return base.append_column("wind_chill", wind_chill_temperature(t, speed))
+
+    # 2 m temperature goes with 10 m wind
+    return _Plan(variables, False, compute)
+
+
+def _heat_index_plan(
+    temperature: str,
+    relative_humidity: str,
+    dewpoint: str | None,
+    temperature_units: str | None,
+) -> _Plan:
+    _check_units(temperature_units, None)
+    humidity = (
+        {"dewpoint": dewpoint}
+        if dewpoint is not None
+        else {"relative_humidity": relative_humidity}
+    )
+    variables = {"temperature": temperature, **humidity}
+
+    def compute(parts: Parts) -> pa.Table:
+        base, values = _join(parts, "temperature", False, levels=True)
+        t = _kelvin(
+            values["temperature"],
+            temperature_units,
+            parts["temperature"][1],
+            temperature,
+        )
+        if dewpoint is None:
+            rh = values["relative_humidity"]
+        else:
+            td = _kelvin(
+                values["dewpoint"], temperature_units, parts["dewpoint"][1], dewpoint
+            )
+            rh = relative_humidity_from_dewpoint(t, td)
+        return base.append_column("heat_index", heat_index_temperature(t, rh))
+
+    return _Plan(variables, True, compute)
 
 
 def _run(
@@ -640,4 +818,167 @@ def dewpoint_fields(
     )
     yield from _stream(
         reader, plan, "dewpoint_fields", max_workers, with_locations, names, longitudes
+    )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Wind chill
+
+
+def wind_chill(
+    source: Any,
+    temperature: str = "2t",
+    u: str = "10u",
+    v: str = "10v",
+    *,
+    wind_speed: str | None = None,
+    temperature_units: Literal["K", "degC"] | None = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> pa.Table:
+    """
+    The wind chill temperature in K from the 2 m temperature and the 10 m wind (see `wind_chill_temperature` for the
+    formula and its domain).
+
+    Parameters
+    ----------
+    source : reader or pyarrow.Table
+        As for `relative_humidity`.
+    temperature, u, v : str, default "2t", "10u" and "10v"
+        The variables of the temperature and of the wind components. The speed is ``sqrt(u**2 + v**2)``, so a grid
+        relative wind needs no rotation. The fields are paired by time, step and member, not level (2 m and 10 m,
+        or ``surface`` in some files).
+    wind_speed : str, optional
+        The variable of the wind speed (m s**-1), e.g. ``"10si"``, instead of ``u`` and ``v`` (not read then).
+    temperature_units : "K" or "degC", optional
+        Of the temperature field. By default those of a reader's field; a table has no units: K.
+    max_workers, with_locations, names, longitudes
+        As for `wind`.
+
+    Returns
+    -------
+    pyarrow.Table
+        The columns of ``to_table`` other than ``message_id``, ``shortName``, ``parameterId`` and the value (those of
+        the temperature field), then ``wind_chill`` (float64, K), null where the temperature is above 10 degC, the
+        wind is 4.8 km h**-1 or less, or an input is null or NaN.
+
+    Raises
+    ------
+    ValueError
+        As for `relative_humidity`.
+    """
+    plan = _wind_chill_plan(temperature, u, v, wind_speed, temperature_units)
+    kwargs = dict(
+        temperature=temperature, u=u, v=v, wind_speed=wind_speed, temperature_units=temperature_units,
+        max_workers=max_workers, with_locations=with_locations, names=names, longitudes=longitudes,
+    )  # fmt: skip
+    return _run(source, plan, "wind_chill", kwargs, wind_chill_fields)
+
+
+def wind_chill_fields(
+    reader: Any,
+    temperature: str = "2t",
+    u: str = "10u",
+    v: str = "10v",
+    *,
+    wind_speed: str | None = None,
+    temperature_units: Literal["K", "degC"] | None = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> Iterator[pa.Table]:
+    """Streams `wind_chill` of a reader: one table per group of fields (time, step, member), as soon as its last
+    field arrives, released after. The arguments are those of `wind_chill`."""
+    plan = _wind_chill_plan(temperature, u, v, wind_speed, temperature_units)
+    yield from _stream(
+        reader,
+        plan,
+        "wind_chill_fields",
+        max_workers,
+        with_locations,
+        names,
+        longitudes,
+    )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Heat index
+
+
+def heat_index(
+    source: Any,
+    temperature: str = "2t",
+    relative_humidity: str = "2r",
+    *,
+    dewpoint: str | None = None,
+    temperature_units: Literal["K", "degC"] | None = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> pa.Table:
+    """
+    The heat index in K from the temperature and the relative humidity, or the dewpoint (see `heat_index_temperature`
+    for the formula: it is meant for warm conditions).
+
+    Parameters
+    ----------
+    source : reader or pyarrow.Table
+        As for `relative_humidity`.
+    temperature, relative_humidity : str, default "2t" and "2r"
+        The variables of the temperature and the relative humidity (%), paired by level, time, step and member.
+    dewpoint : str, optional
+        The variable of the dewpoint, e.g. ``"2d"``, instead of the relative humidity (not read then): the relative
+        humidity is that over water (`relative_humidity_from_dewpoint`).
+    temperature_units : "K" or "degC", optional
+        Of the temperature and dewpoint fields. By default those of a reader's fields; a table has no units: K.
+    max_workers, with_locations, names, longitudes
+        As for `wind`.
+
+    Returns
+    -------
+    pyarrow.Table
+        The columns of ``to_table`` other than ``message_id``, ``shortName``, ``parameterId`` and the value (those of
+        the temperature field), then ``heat_index`` (float64, K), null where an input is null or NaN.
+
+    Raises
+    ------
+    ValueError
+        As for `relative_humidity`.
+    """
+    plan = _heat_index_plan(temperature, relative_humidity, dewpoint, temperature_units)
+    kwargs = dict(
+        temperature=temperature, relative_humidity=relative_humidity, dewpoint=dewpoint,
+        temperature_units=temperature_units, max_workers=max_workers, with_locations=with_locations,
+        names=names, longitudes=longitudes,
+    )  # fmt: skip
+    return _run(source, plan, "heat_index", kwargs, heat_index_fields)
+
+
+def heat_index_fields(
+    reader: Any,
+    temperature: str = "2t",
+    relative_humidity: str = "2r",
+    *,
+    dewpoint: str | None = None,
+    temperature_units: Literal["K", "degC"] | None = None,
+    max_workers: int | None = None,
+    with_locations: bool | None = None,
+    names: _names.ColumnNames | None = None,
+    longitudes: _longitudes.Longitudes | None = None,
+) -> Iterator[pa.Table]:
+    """Streams `heat_index` of a reader: one table per group of fields (level, time, step, member), as soon as its
+    last field arrives, released after. The arguments are those of `heat_index`."""
+    plan = _heat_index_plan(temperature, relative_humidity, dewpoint, temperature_units)
+    yield from _stream(
+        reader,
+        plan,
+        "heat_index_fields",
+        max_workers,
+        with_locations,
+        names,
+        longitudes,
     )

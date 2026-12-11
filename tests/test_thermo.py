@@ -359,3 +359,248 @@ def test_reader_with_locations_and_v1_names():
     out = gta.dewpoint(reader, names="v1")
     assert out.num_rows == 2
     assert "latitude" in out.column_names and "dewpoint" in out.column_names
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Wind chill and heat index
+
+
+def kelvin_of_f(f):
+    return (f - 32) / 1.8 + 273.15
+
+
+def f_of_kelvin(k):
+    return (k - 273.15) * 1.8 + 32
+
+
+MPH = 0.44704  # m s-1
+
+
+def nws_heat_index(t, rh):
+    """The NWS algorithm of the WPC page, in degF, written independently of the vectorised one."""
+    hi = 0.5 * (t + 61.0 + (t - 68.0) * 1.2 + rh * 0.094)
+    if (hi + t) / 2 < 80:
+        return hi
+    hi = (
+        -42.379
+        + 2.04901523 * t
+        + 10.14333127 * rh
+        - 0.22475541 * t * rh
+        - 0.00683783 * t * t
+        - 0.05481717 * rh * rh
+        + 0.00122874 * t * t * rh
+        + 0.00085282 * t * rh * rh
+        - 0.00000199 * t * t * rh * rh
+    )
+    if rh < 13 and 80 <= t <= 112:
+        hi -= ((13 - rh) / 4) * ((17 - abs(t - 95)) / 17) ** 0.5
+    if rh > 85 and 80 <= t <= 87:
+        hi += ((rh - 85) / 10) * ((87 - t) / 5)
+    return hi
+
+
+def test_wind_chill_nws_chart_values():
+    # NWS chart (degF, mph): 0 at 15 -> -19; 30 at 10 -> 21; 20 at 5 -> 13; 40 at 30 -> 28
+    cases = [(0, 15, -19), (30, 10, 21), (20, 5, 13), (40, 30, 28)]
+    out = gta.wind_chill_temperature(
+        [kelvin_of_f(t) for t, _, _ in cases], [v * MPH for _, v, _ in cases]
+    ).to_pylist()
+    for got, (_, _, chart) in zip(out, cases):
+        assert round(f_of_kelvin(got)) == chart
+
+
+def test_wind_chill_formula_in_celsius_and_kmh():
+    t, v = -10.0, 20.0  # degC, km/h
+    expected = 13.12 + 0.6215 * t - 11.37 * v**0.16 + 0.3965 * t * v**0.16
+    got = gta.wind_chill_temperature([t + 273.15], [v / 3.6])[0].as_py()
+    assert got == pytest.approx(expected + 273.15)
+    assert expected == pytest.approx(-17.9, abs=0.1)
+
+
+def test_wind_chill_domain_nulls_and_nan():
+    nan = float("nan")
+    t = [283.15, 283.16, 270.0, 270.0, 270.0, None, nan, 270.0, 270.0]
+    v = [5.0, 5.0, 4.8 / 3.6, 1.0, 5.0, 5.0, 5.0, None, nan]
+    out = gta.wind_chill_temperature(t, v).to_pylist()
+    assert out[0] is not None  # 10 degC is in
+    assert out[1] is None  # above 10 degC
+    assert out[2] is None  # 4.8 km/h is out (strictly greater)
+    assert out[3] is None  # calm
+    assert out[4] is not None and out[4] < 270.0
+    assert out[5:] == [None] * 4
+    with pytest.raises(ValueError, match="different lengths"):
+        gta.wind_chill_temperature([270.0], [1.0, 2.0])
+
+
+def test_heat_index_nws_chart_values():
+    # NWS chart (degF, %): 80/40 -> 80; 90/60 -> 100; 96/65 -> 121; 100/40 -> 109
+    cases = [(80, 40, 80), (90, 60, 100), (96, 65, 121), (100, 40, 109)]
+    out = gta.heat_index_temperature(
+        [kelvin_of_f(t) for t, _, _ in cases], [r for _, r, _ in cases]
+    ).to_pylist()
+    for got, (_, _, chart) in zip(out, cases):
+        assert round(f_of_kelvin(got)) == chart
+
+
+def test_heat_index_branches_match_the_independent_algorithm():
+    cases = [
+        (50, 50),  # simple formula (cold)
+        (75, 90),  # simple formula, mean below 80
+        (79, 80),  # simple, just below the threshold
+        (95, 8),  # low humidity adjustment
+        (112, 5),  # low humidity adjustment at the upper bound
+        (113, 5),  # outside the adjustment's temperature range
+        (84, 95),  # high humidity adjustment
+        (80, 100),  # high humidity at the lower bound
+        (87, 90),  # high humidity at the upper bound
+        (88, 90),  # outside the adjustment's range
+        (105, 50),  # plain regression
+    ]
+    out = gta.heat_index_temperature(
+        [kelvin_of_f(t) for t, _ in cases], [r for _, r in cases]
+    ).to_pylist()
+    for got, (t, r) in zip(out, cases):
+        assert f_of_kelvin(got) == pytest.approx(nws_heat_index(t, r), abs=1e-9)
+    # the adjustments change the regression
+    plain = nws_heat_index(95, 8)
+    assert (
+        plain < 90
+    )  # dry heat feels cooler than the temperature plus the humidity term
+    # defined (not null) in the cold
+    assert gta.heat_index_temperature([250.0], [50.0])[0].as_py() is not None
+
+
+def test_heat_index_nulls_and_nan():
+    nan = float("nan")
+    out = gta.heat_index_temperature([None, nan, 300.0, 300.0], [50.0, 50.0, None, nan])
+    assert out.to_pylist() == [None] * 4
+    with pytest.raises(ValueError, match="different lengths"):
+        gta.heat_index_temperature([300.0], [50.0, 60.0])
+
+
+def test_wind_chill_of_a_table_and_degc_and_speed_variant():
+    table = pa.concat_tables(
+        [
+            field("2t", [-10.0, 15.0], level=2),
+            field("10u", [3.0, 3.0], level=10),
+            field("10v", [4.0, 4.0], level=10),
+        ]
+    )
+    out = gta.wind_chill(table, temperature_units="degC")
+    assert out["level"].to_pylist() == [2, 2]  # the columns of the temperature
+    assert "wind_chill" in out.column_names and "Values" not in out.column_names
+    expected = gta.wind_chill_temperature([263.15], [5.0])[0].as_py()
+    assert out["wind_chill"][0].as_py() == pytest.approx(expected)
+    assert out["wind_chill"][1].as_py() is None  # 15 degC
+    speed = pa.concat_tables(
+        [
+            field("2t", [263.15, 288.15]),
+            field("10si", [5.0, 5.0], level=10),
+        ]
+    )
+    out = gta.wind_chill(speed, wind_speed="10si")
+    assert out["wind_chill"][0].as_py() == pytest.approx(expected)
+    assert out["wind_chill"][1].as_py() is None
+    # u and v are not needed with wind_speed, and the speed is not needed without
+    with pytest.raises(ValueError, match="have no 10u, 10v"):
+        gta.wind_chill(speed)
+
+
+def test_wind_chill_surface_level_wind():
+    table = pa.concat_tables(
+        [
+            field("2t", [263.15]),
+            field("10u", [3.0], level=0, level_type="surface"),
+            field("10v", [4.0], level=0, level_type="surface"),
+        ]
+    )
+    assert gta.wind_chill(table)["wind_chill"][0].as_py() is not None
+
+
+def test_heat_index_of_a_table_and_dewpoint_variant():
+    table = pa.concat_tables([field("2t", [305.0, 250.0]), field("2r", [55.0, 40.0])])
+    out = gta.heat_index(table)
+    assert out.num_rows == 2
+    assert out["heat_index"][1].as_py() is not None
+    assert out["heat_index"][0].as_py() == pytest.approx(
+        gta.heat_index_temperature([305.0], [55.0])[0].as_py()
+    )
+    # degC
+    c = pa.concat_tables([field("2t", [31.85]), field("2r", [55.0])])
+    assert gta.heat_index(c, temperature_units="degC")["heat_index"][
+        0
+    ].as_py() == pytest.approx(gta.heat_index_temperature([305.0], [55.0])[0].as_py())
+    td = pa.concat_tables([field("2t", [305.0]), field("2d", [295.0])])
+    rh = gta.relative_humidity_from_dewpoint([305.0], [295.0])
+    got = gta.heat_index(td, dewpoint="2d")["heat_index"][0].as_py()
+    assert got == pytest.approx(gta.heat_index_temperature([305.0], rh)[0].as_py())
+    with pytest.raises(ValueError, match="have no 2r"):
+        gta.heat_index(td)
+
+
+def test_wind_chill_and_heat_index_of_gefs_match_the_maths():
+    table = gta.open(GEFS).where(variable=["2t", "2r", "10u", "10v"]).to_table()
+
+    def values(name):
+        rows = table.filter(pc.equal(table["shortName"], name))
+        return rows["Values"].combine_chunks()
+
+    out = gta.wind_chill(gta.open(GEFS))
+    speed = pc.sqrt(
+        pc.add(
+            pc.multiply(values("10u"), values("10u")),
+            pc.multiply(values("10v"), values("10v")),
+        )
+    )
+    expected = gta.wind_chill_temperature(values("2t"), speed)
+    assert out.num_rows == 259920
+    assert out["wind_chill"].combine_chunks().equals(expected)
+    assert out["member"].unique().to_pylist() == [1]
+    assert (
+        pc.count(expected).as_py() > 0
+        and pc.count(expected, mode="only_null").as_py() > 0
+    )
+
+    hi = gta.heat_index(gta.open(GEFS))
+    expected = gta.heat_index_temperature(values("2t"), values("2r"))
+    assert hi.num_rows == 259920
+    assert hi["heat_index"].combine_chunks().equals(expected)
+
+
+def test_wind_chill_and_heat_index_stream_and_match_table_source():
+    parts = list(gta.wind_chill_fields(gta.open(GEFS)))
+    assert len(parts) == 1
+    table = gta.open(GEFS).where(variable=["2t", "10u", "10v"]).to_table()
+    key = [("Latitudes", "ascending"), ("Longitudes", "ascending")]
+    from_table = gta.wind_chill(table)
+    assert (
+        pa.concat_tables(parts)
+        .drop_columns(["member"])
+        .sort_by(key)
+        .equals(from_table.sort_by(key))
+    )
+    parts = list(gta.heat_index_fields(gta.open(GEFS)))
+    assert len(parts) == 1 and "heat_index" in parts[0].column_names
+    assert gta.heat_index(gta.open(GEFS)).num_rows == parts[0].num_rows
+
+
+def test_wind_chill_and_heat_index_argument_errors():
+    table = pa.concat_tables(
+        [
+            field("2t", [270.0]),
+            field("10u", [3.0], level=10),
+            field("10v", [4.0], level=10),
+        ]
+    )
+    with pytest.raises(ValueError, match="temperature_units"):
+        gta.wind_chill(table, temperature_units="F")
+    with pytest.raises(ValueError, match="temperature_units"):
+        gta.heat_index(table, temperature_units="F")
+    with pytest.raises(ValueError, match="different"):
+        gta.wind_chill(table, "10u", "10u", "10v")
+    with pytest.raises(ValueError, match="different"):
+        gta.heat_index(table, "2t", "2t")
+    with pytest.raises(ValueError, match="no '2t', '10u', '10v'"):
+        gta.wind_chill(field("x", [1.0]))
+    with pytest.raises(ValueError, match="no '2t', '2r'"):
+        gta.heat_index(field("x", [1.0]))
