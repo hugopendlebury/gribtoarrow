@@ -2077,7 +2077,7 @@ class _BaseReader(Generic[_F]):
     def _conservative_table(self, field: Any, h3_resolution: _h3.H3Resolution) -> pa.Table:
         """The rows of ``to_table(h3_method="conservative")`` for a field (legacy names, longitudes as stored): the
         identifying columns of the field repeated for every hexagon, then Latitudes, Longitudes, Values, coverage, h3."""
-        resolution = self._auto_h3_resolution(field) if h3_resolution == "auto" else cast(int, h3_resolution)
+        resolution = self._auto_h3_resolution(field) if h3_resolution == "auto" else h3_resolution
         weights = _h3._weights_of(field, resolution)
         table = self._field_table(field, False)
         values = pc.cast(_combine(table.column("Values")), pa.float64())
