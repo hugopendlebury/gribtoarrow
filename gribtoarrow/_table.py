@@ -277,7 +277,15 @@ def _normalized_dirs(source: Any) -> tuple[str, str] | None:
     if not isinstance(path, str) or not os.path.isdir(path):
         return None
     grid, values = (os.path.join(path, name) for name in _NORMALIZED)
-    return (grid, values) if os.path.isdir(grid) and os.path.isdir(values) else None
+    has_grid, has_values = os.path.isdir(grid), os.path.isdir(values)
+    if has_grid != has_values:
+        # half a normalized export: read as a long table it would give coordinates without values (or values
+        # without coordinates), silently
+        present, absent = ("grid/", "values/") if has_grid else ("values/", "grid/")
+        raise ValueError(
+            f"{path!r} has {present} but no {absent}: a normalized export (to_parquet(layout='normalized')) needs both"
+        )
+    return (grid, values) if has_grid else None
 
 
 class _Source:

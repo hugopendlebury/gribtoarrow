@@ -140,19 +140,20 @@ def test_a_directory_with_no_parquet_files_is_not_a_table(tmp_path):
         open_table(empty).to_table()
 
 
-@pytest.mark.xfail(
-    reason="a grid/ directory without values/ is not a normalized export, so it is read as a long table: the grid "
-    "rows come back as a table with no value column and no error (library: _table.py _normalized_dirs / __init__)",
-    strict=True,
-)
 def test_grid_without_values_is_not_a_normalized_export(tmp_path):
     GribReader(str(AIFS)).to_parquet(str(tmp_path / "norm"), layout="normalized")
     only_grid = tmp_path / "only_grid"
     (only_grid / "grid").mkdir(parents=True)
     for f in (tmp_path / "norm" / "grid").iterdir():
         (only_grid / "grid" / f.name).write_bytes(f.read_bytes())
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="has grid/ but no values/"):
         open_table(only_grid).to_table()
+    only_values = tmp_path / "only_values"
+    (only_values / "values").mkdir(parents=True)
+    for f in (tmp_path / "norm" / "values").iterdir():
+        (only_values / "values" / f.name).write_bytes(f.read_bytes())
+    with pytest.raises(ValueError, match="has values/ but no grid/"):
+        open_table(only_values).to_table()
 
 
 # ---- where and keep= on the normalized input equal the long input -------------------------------------------------------
