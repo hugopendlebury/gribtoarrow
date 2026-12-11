@@ -1442,6 +1442,34 @@ meaningful. The full tables (with zarrs-python, Dask, peak memory, request count
 - **Same values.** Every result (53 comparisons) was checked against xarray: float32 values bit-identical, same grid cells, and
   identical Parquet content.
 
+### Reading tables (Parquet / Arrow)
+
+`TableReader` gives the spatial features to data that was already extracted: the long table of `to_table()` / `to_parquet()`,
+read back from Parquet, a `pyarrow.dataset`, a table, a record batch reader or anything with `__arrow_c_stream__` (polars, DuckDB).
+It has the interface of `GribReader` and `ZarrReader` (`where`, `with_locations` with every option, `with_shapes`, `map`,
+`to_table`) and gives the same result schemas.
+
+```python
+import gribtoarrow
+
+# a long table with Latitudes / Longitudes / Values (or latitude / longitude / value) and the columns that identify a field
+r = gribtoarrow.TableReader("export/")  # a Parquet file or directory; or a Table, a Dataset, a RecordBatchReader ...
+r.where(variable="2t", level=2).with_shapes("regions.shp", cells="centre").to_table()
+r = gribtoarrow.TableReader("export/").with_locations(stations, nearest="valid", neighbours=4, interpolate="idw", local_time=True)
+table = r.to_table()
+```
+
+Rows are grouped into fields by the identifying columns present (`message_id`, `shortName`, `parameterId`, `typeOfLevel`, `level`,
+`step`, `datetime`, ...; `field_by=[...]` chooses them), in order of first appearance and in grid order. A regular lat / lon grid is
+recovered from the distinct coordinates, so `cells="touched"` and `"fraction"` work on it; any other grid (curvilinear, reduced,
+cropped) supports `cells="centre"` only. The earth radius of the distances is `radius=` (default 6371.229 km), as the table does
+not hold it. The table of `to_table()` holds the file's missing-value placeholder (for example 9999) in the whole grid, not null:
+turn it to null first if `nearest="valid"` should skip it. The `forecast_date` column of the location results is the valid time
+(the table has no reference time) and `modelNo` is null. The whole input is read into memory.
+
+Not there yet (later phases of issue #43): `gribtoarrow.open_table()`, the normalized layout, `to_parquet` of the result, grid
+metadata on export, filter pushdown and streaming.
+
 ### Export a whole file to Parquet with low memory use
 
 Every message is a separate table, so you can stream a file of any size to Parquet. Only one message is held in memory at a

@@ -51,6 +51,7 @@ from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
 from ._settings import Setting, get_defaults, set_defaults, settings
 from ._summary import Summary
+from ._table import TableField, TableReader
 from ._thermo import (
     apparent_temperature,
     apparent_temperature_fields,
@@ -111,6 +112,8 @@ __all__ = [
     "ParquetResult",
     "RangeRequestError",
     "Summary",
+    "TableField",
+    "TableReader",
     "UnableToCreateArrowTableReaderException",
     "ZarrField",
     "ZarrReader",
