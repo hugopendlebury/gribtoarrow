@@ -3,7 +3,6 @@
 import math
 from pathlib import Path
 
-import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -14,6 +13,11 @@ from gribtoarrow import GribReader
 TESTS = Path(__file__).resolve().parent
 MASKED = TESTS / "windows_masked.grib2"
 GRIB = TESTS / "missing_values.grib"
+
+try:  # the wheel builds test without numpy: only the checks against to_numpy_grid need it
+    import numpy as np
+except ImportError:
+    np = None
 
 
 @pytest.fixture
@@ -34,7 +38,8 @@ def test_get_data_has_nulls_exactly_at_the_bitmap(masked):
         if isinstance(expected, int):
             assert values.null_count == expected
         # the numpy grid is NaN where the table is null
-        assert int(np.isnan(message.to_numpy_grid().values).sum()) == values.null_count
+        if np is not None:
+            assert int(np.isnan(message.to_numpy_grid().values).sum()) == values.null_count
 
 
 def test_locations_path_agrees_with_whole_grid(masked):
@@ -107,18 +112,24 @@ FIXTURE_FILES = sorted(
 MIXED_GRID_FILE = TESTS / "multi_version_multi_grids.grib"  # its first message is on the same grid as missing_values.grib
 
 
+def _null_indexes(values):
+    return [i for i, missing in enumerate(values.is_null().to_pylist()) if missing]
+
+
 def _null_rows(message):
-    return frozenset(np.flatnonzero(message.get_data().column("Values").is_null().to_numpy(zero_copy_only=False)))
+    return frozenset(_null_indexes(message.get_data().column("Values")))
 
 
 @pytest.mark.parametrize("path", FIXTURE_FILES, ids=lambda p: p.name)
 def test_every_fixture_message_nulls_follow_the_bitmap(path):
     for message in GribReader(str(path)):
         values = message.get_data().column("Values")
-        try:
-            grid = message.to_numpy_grid().values
-        except ValueError:  # reduced / unstructured grids have no 2-D layout
-            grid = None
+        grid = None
+        if np is not None:
+            try:
+                grid = message.to_numpy_grid().values
+            except ValueError:  # reduced / unstructured grids have no 2-D layout
+                pass
         if message.get_numeric_parameter_or_default("bitmapPresent", 0) != 1:
             assert values.null_count == 0
             if grid is not None:
@@ -180,6 +191,7 @@ def test_parquet_round_trip_keeps_nulls(tmp_path, names, longitudes):
 
 def test_to_xarray_is_nan_at_masked_points():
     pytest.importorskip("xarray")
+    pytest.importorskip("numpy")
     message = next(iter(GribReader(str(GRIB))))
     nulls = message.get_data().column("Values").null_count
     array = message.to_xarray()
@@ -190,6 +202,7 @@ def test_to_xarray_is_nan_at_masked_points():
 @pytest.mark.parametrize("nodata", [math.nan, -1.0])
 def test_to_geotiff_writes_nodata_at_masked_points(tmp_path, nodata):
     rasterio = pytest.importorskip("rasterio")
+    pytest.importorskip("numpy")
     message = next(iter(GribReader(str(GRIB))))
     nulls = message.get_data().column("Values").null_count
     path = tmp_path / "out.tif"
@@ -207,7 +220,7 @@ def test_to_geotiff_writes_nodata_at_masked_points(tmp_path, nodata):
 def test_with_locations_nearest_valid_on_masked_points():
     message = next(iter(GribReader(str(GRIB))))
     grid = message.get_data(names="legacy", longitudes="file")
-    null_index = int(np.flatnonzero(grid.column("Values").is_null().to_numpy(zero_copy_only=False))[0])
+    null_index = _null_indexes(grid.column("Values"))[0]
     lat = grid.column("Latitudes")[null_index].as_py()
     lon = grid.column("Longitudes")[null_index].as_py()
     points = pa.table({"lat": [lat], "lon": [lon]})
