@@ -23,7 +23,6 @@ from gribtoarrow import GribReader, ZarrReader, _core
 pytestmark = pytest.mark.skipif(not hasattr(_core, "ZarrArray"), reason="built without Zarr support")
 
 GRIB = Path(__file__).resolve().parent / "missing_values.grib"
-MISSING = 9999.0
 
 
 # ---- fixtures ------------------------------------------------------------------------------------------------------
@@ -109,7 +108,7 @@ class Grid:
         message = list(GribReader(str(GRIB)))[index]
         data = message.get_data().to_pydict()
         self.lat, self.lon = data["Latitudes"], data["Longitudes"]
-        self.values = [math.nan if v == MISSING else v for v in data["Values"]]
+        self.values = [math.nan if v is None else v for v in data["Values"]]
         self.radius = message.try_get_key("radius") / 1000.0
         ni = message.try_get_key("Ni")
         self.axis_lon = self.lon[:ni]

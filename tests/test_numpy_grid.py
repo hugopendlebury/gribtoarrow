@@ -61,12 +61,12 @@ def test_gfs_regular_ll():
 
 def test_missing_values_are_nan():
     for message in GribReader(str(HERE / "missing_values.grib")):
-        # get_data() leaves the missing points of the bitmap at missingValue (the nulls are in the extraction paths)
-        values = message.get_data(names="legacy").column("Values").to_numpy()
+        # get_data() gives null where the bitmap marks a point missing
+        column = message.get_data(names="legacy").column("Values")
         missing = message.get_double_parameter_or_default("missingValue")
         grid = message.to_numpy_grid()
         assert 0.2 < np.isnan(grid.values).mean() < 0.4
-        assert int(np.isnan(grid.values).sum()) == int((values == missing).sum())
+        assert int(np.isnan(grid.values).sum()) == column.null_count
         assert not (grid.values == missing).any()
         assert grid.values.shape == (grid.lat.size, grid.lon.size)
 

@@ -117,7 +117,7 @@ The wheels bundle eccodes 2.41 (with its definitions embedded) and libaec, so ec
 from gribtoarrow import GribReader
 
 for message in GribReader("gfs.t00z.pgrb2.0p25.f000"):
-    table = message.get_data()   # pyarrow Table: Latitudes, Longitudes, Values (float64)
+    table = message.get_data()   # pyarrow Table: Latitudes, Longitudes, Values (float64; null where missing under a bitmap)
     print(
         message.get_grib_message_id(), message.get_edition_number(), message.get_short_name(),
         message.get_parameter_id(), message.get_step(), message.get_chrono_date(), table.num_rows,
@@ -595,8 +595,8 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
   - `to_numpy_grid()`, `to_xarray()` and `to_geotiff()` work as for a message, laid out on the end field's grid. The
     window is in the attrs (`GRIB_startStep`, `GRIB_stepType`) and the GeoTIFF band tags, for messages too.
 - **Missing points.** A point missing in any field of a window (a bitmap, e.g. a land / sea mask) is missing in the
-  window, never the difference of two placeholders: `get_data()` gives the end field's `missingValue` there, as for
-  a message, `to_numpy_grid()` gives NaN and locations give null. A window whose fields all have the point stays
+  window, never the difference of two placeholders: `get_data()` and locations give null there, as for a message,
+  and `to_numpy_grid()` gives NaN. A window whose fields all have the point stays
   known: with the point missing at step 4 only, `3-6` is `0-6` minus `0-3`.
 - **Negative amounts.** Packing noise makes small negative differences. With the default `clip_negative="auto"`
   these are set to 0 for variables which can't be negative (`tp`, `cp`, `sf`, `ssrd` ...), but not for fluxes such
@@ -645,8 +645,9 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
 - **Zarr.** The other fields of a window are the same array at other lead times. When the store does not record where
   a window starts, `window="since_start"`, `"per_step"` or `"buckets:N"` says how it accumulates.
 - **Tables.** `deaccumulate(table, "tp")` takes a `to_table()` result with the `startStep` column (several files
-  concatenated is fine). Missing points must be null there: a table has no bitmap to tell a `missingValue`
-  placeholder from a value, so turn placeholders into nulls first, or pass the reader instead.
+  concatenated is fine). Missing points are the nulls of the table, which `get_data()` and `to_table()` give
+  under a bitmap. (A table you built yourself with a `missingValue` placeholder, e.g. 9999, has no bitmap to tell
+  a placeholder from a value: make them null first.)
 - **Parquet.** `deaccumulate("tp_dataset/", "tp")` (also `time_mean`, `time_extremes`) takes a file or directory
   written by `to_parquet`: any options, either layout (`normalized` gives `grid_id` / `point`: join `grid/` for the
   coordinates), and several `to_parquet` outputs under one directory (e.g. one per GFS step).
@@ -655,8 +656,7 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
     a run total.
   - `deaccumulate` returns one table of every window, about as large as the dataset. To keep memory to a few
     fields, stream the windows with `deaccumulate_fields` (below).
-  - As for tables, points missing under a bitmap were written as the message's `missingValue` and are taken as
-    values: make them null first if your fields have a bitmap.
+  - As for tables, missing points are the nulls `to_parquet` wrote for points missing under a bitmap.
   - A DuckDB `lag()` version is in [docs/interoperability.md](docs/interoperability.md#recipes).
 - **Streaming.** `deaccumulate_fields`, `time_mean_fields` and `time_extremes_fields` take the same arguments and
   yield one table per window, for sources whose result doesn't fit in memory:
@@ -1902,6 +1902,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".
+- **Missing points in whole grids are null (breaking):** `get_data()` (so `to_table`, `to_parquet`, `__arrow_c_stream__` and the derived fields) now gives null for points missing under a GRIB bitmap, as `get_data_with_locations()` already did, instead of the message's `missingValue` (e.g. 9999). Without a bitmap a value equal to `missingValue` is data and stays. The key is read per message. `to_numpy_grid`, `to_xarray` and `to_geotiff` still give NaN / nodata there. Code which compared `Values` with 9999 should use `is_null()` / `null_count`. A setting to choose the replacement (the file's `missingValue`, or your own) is planned.
 - **Output longitudes:** every longitude of a grid point in the output (`Longitudes`, `nearestlongitude`, the `longitude` of shapes) is now in [-180, 180) by default, whatever the file uses (GRIB2 grids came back 0..360). `longitudes="file"` (per call, or `set_longitudes` / the `longitudes` context manager for the process) gives the earlier output, and `"both"` adds the file's value as `FileLongitudes` / `nearestfilelongitude` / `file_longitude`. Lookups are unchanged. A Zarr latitude coordinate in radians, a colatitude, a rotated pole `grid_latitude` or with values beyond +-90 now raises `ValueError` (`coords=` replaces it). See "Output longitudes".
 - **Local time:** `with_locations(local_time=True)` appends `timezone` and `local_datetime` columns. New module `gribtoarrow.timezones` (`lookup`, `to_local`); `lookup` needs the optional extra `gribtoarrow[timezones]` (tzfpy).
 - **Geometry:** `geometry="point"` or `"wkb"` on `to_table`, `to_parquet`, `extract_points` and `extract_shapes` adds a GeoArrow `geometry` column, and `to_parquet` writes GeoParquet. New module `gribtoarrow.geometry` (`add_geometry`, `points`, `geometry_field`). See "Geometry for maps and GIS".
