@@ -123,6 +123,7 @@ def test_locations_parity(exports, options):
 
 
 def test_local_time_parity(exports):
+    pytest.importorskip("tzfpy")
     points = stations(exports["table"], n=20)
     a, c = (canon(r.with_locations(points, local_time=True).to_table()) for r in (readers(exports)[0], readers(exports)[2]))
     assert a.equals(c)
