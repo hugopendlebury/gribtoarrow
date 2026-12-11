@@ -1547,8 +1547,22 @@ The results are those of the long table with one field per (group of rows, mappe
 `message_id`, which is the position of the field). A mapped column must be numeric, and a table with a value column as well is
 ambiguous (a `ValueError`). The data is not unpivoted into a long table: each field is a slice of its column.
 
-Not there yet (later phases of issue #43): `gribtoarrow.open_table()`, the normalized layout, `to_parquet` of the result, grid
-metadata on export, filter pushdown and streaming.
+**`open_table` and the normalized layout.** `gribtoarrow.open_table(source, **kwargs)` returns a `TableReader` for anything it accepts
+(`kwargs` go to `TableReader`). `gribtoarrow.open("export/")` does the same for a Parquet file (`.parquet` / `.pq`) or a directory of
+Parquet files, and `format="table"` forces it; what `open` does for GRIB and Zarr is unchanged.
+
+A directory written by `to_parquet(layout="normalized")` (`grid/` and `values/`) is detected and read by a fast path: the grids come
+from `grid/`, which is read once for its keys and coordinates (no geometry or H3 columns), and `values/` is scanned for the value,
+the identifying columns and `grid_id` / `point` only, so no coordinate is read, hashed or joined per field. Each field's values are
+put in the `point` order of its grid; a point the field has no row for is null. Everything else works as for a long table
+(`where`, `keep=`, `check()`, locations, shapes, `map`) and gives the same results. `variables=` is for wide tables and is rejected.
+
+```python
+r = gribtoarrow.open_table("export/")  # normalized or long, the same calls
+r.where(variable="2t").with_locations(stations, nearest="valid").to_table()
+```
+
+Not there yet (later phases of issue #43): `to_parquet` of the result, grid metadata on export, filter pushdown and streaming.
 
 ### Export a whole file to Parquet with low memory use
 

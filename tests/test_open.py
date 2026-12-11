@@ -88,7 +88,7 @@ class TestAnonymousHttps:
 class TestFormatOverride:
     def test_invalid_format(self, resource):
         with pytest.raises(
-            ValueError, match="format must be 'grib' or 'zarr', got 'netcdf'"
+            ValueError, match="format must be 'grib', 'zarr' or 'table', got 'netcdf'"
         ):
             gribtoarrow.open(str(resource / NORWAY), format="netcdf")
 
@@ -329,7 +329,7 @@ class TestLocalDetection:
     def test_plain_text_file_is_rejected_with_hint(self, tmp_path):
         target = tmp_path / "notes.txt"
         target.write_text("hello")
-        with pytest.raises(ValueError, match=r"format='grib' or format='zarr'"):
+        with pytest.raises(ValueError, match=r"format='grib', 'zarr' or 'table'"):
             gribtoarrow.open(target)
 
     def test_directory_without_markers_is_rejected(self, tmp_path):
