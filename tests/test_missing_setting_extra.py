@@ -194,26 +194,27 @@ def test_idw_skips_masked_neighbours_and_is_the_weighted_mean_of_the_valid_ones(
 
 def test_idw_with_a_masked_neighbourhood_is_replaced():
     # A location whose 4 nearest grid points are all masked: its neighbours rows take the replacement (above), so
-    # the idw row (one per location) should too. Found by scanning the grid, not assumed.
+    # the idw row (one per location) does too, and keeps the nearest neighbour's point. Found by scanning the grid.
     grid = first_grid()
     points = neighbour_points(grid, count=400)
     table = GribReader(GRIB).with_locations(points, neighbours=4, interpolate="idw").to_table()
     nulls = [i for i, v in enumerate(table["value"].to_pylist()) if v is None]
     assert nulls, "no idw row with all neighbours masked: the scan needs a wider sample"
     row = table.take(nulls[:1]).to_pylist()[0]
-    assert row["nearestlatitude"] is None and row["distance"] is None
+    assert row["nearestlatitude"] is not None and row["distance"] is not None
+    filled = GribReader(GRIB).with_locations(points, neighbours=4, interpolate="idw").to_table(missing=-9.0)
+    assert filled["value"].take(nulls).to_pylist() == [-9.0] * len(nulls)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="library: an interpolate='idw' row whose 4 neighbours are all masked stays null under missing=<number>: "
-    "the replacement is applied only where the row has a nearest grid point (gribtoarrow/_missing.py fill), and an idw "
-    "row has none",
-)
 def test_idw_all_neighbours_masked_is_replaced():
+    # a location whose neighbours are all masked is a masked point: null at its nearest neighbour, which the
+    # replacement fills
     grid = first_grid()
     points = neighbour_points(grid, count=400)
     base = GribReader(GRIB).with_locations(points, neighbours=4, interpolate="idw").to_table()
+    masked = base.filter(pc.is_null(base["value"]))
+    assert masked.num_rows > 0
+    assert masked["nearestlatitude"].null_count == 0 and masked["distance"].null_count == 0
     got = GribReader(GRIB).with_locations(points, neighbours=4, interpolate="idw").to_table(missing=-1.0)
     assert got["value"].null_count == 0
     assert got["value"].to_pylist().count(-1.0) == base["value"].null_count

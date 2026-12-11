@@ -10,7 +10,8 @@ longitudes (`gribtoarrow._names.apply`), to the value column of the tables of th
 * a number: that value.
 
 Only a value that is null because its grid point is missing is replaced: a row of the locations or shapes tables which
-has no grid point (``max_distance``, nothing near enough) has a null coordinate and its value stays null.
+has no grid point (``max_distance``, nothing near enough) has a null coordinate and its value stays null. An
+``interpolate="idw"`` row whose neighbours are all masked has the coordinates of the nearest one, so it is replaced.
 
 ``to_numpy_grid``, ``to_xarray`` and ``to_geotiff`` are not affected (NaN, or their own ``nodata``).
 """

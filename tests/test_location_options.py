@@ -377,7 +377,8 @@ def _idw(grid, qlat, qlon, k, max_km, valid):
         cand = [c for c in cand if not math.isnan(grid.values[c[0]])]
     used = [(j, d) for j, d in cand[:k] if not math.isnan(grid.values[j])]
     if not used:
-        return None
+        # all the neighbours taken are masked: a masked point at the nearest of them (None: no neighbour)
+        return (cand[0], None) if cand[:k] else None
     for j, d in used:
         if d == 0.0:
             return used[0], grid.values[j]
@@ -402,14 +403,17 @@ def test_idw_against_hand_computation(grid, locations, valid):
     for row, i in enumerate(inside):
         qlat, qlon = locations["lat"][i].as_py(), locations["lon"][i].as_py()
         want = _idw(grid, qlat, qlon, 4, 80.0, valid)
-        if want is None:  # all four neighbours are masked
+        if want is None:  # no neighbour within max_distance
             assert [
                 table[c][row].as_py()
                 for c in ("distance", "nearestlatitude", "nearestlongitude", "value")
             ] == [None] * 4
             continue
         (j, d), value = want
-        assert table["value"][row].as_py() == pytest.approx(value, rel=1e-6)
+        if value is None:  # all four neighbours are masked: null at the nearest
+            assert table["value"][row].as_py() is None
+        else:
+            assert table["value"][row].as_py() == pytest.approx(value, rel=1e-6)
         assert table["distance"][row].as_py() == pytest.approx(d, abs=1e-6)
         assert (
             table["nearestlatitude"][row].as_py(),

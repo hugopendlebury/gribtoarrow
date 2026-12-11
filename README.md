@@ -260,9 +260,9 @@ takes the same arguments). These helpers are inspired by polarsgeotools (https:/
 | Option | Default | What it does |
 |---|---|---|
 | `nearest="valid"` | `"cell"` | the nearest grid point **that has a value**, not the nearest one |
-| `max_distance=km` | none (75 km for `"valid"`) | grid points farther away are never used; a location with none gets a row with null values |
+| `max_distance=km` | none (75 km for `"valid"`) | grid points farther away are never used; a location inside the grid with none gets a row with null values (a location outside the grid gets no row) |
 | `neighbours=k` | 1 | the k nearest grid points, one row each, with a `rank` column (1 is the nearest) |
-| `interpolate="idw"` | none | one row per location: the inverse distance weighted mean (weights `1 / distance ** 2`) of its neighbours |
+| `interpolate="idw"` | none | one row per location: the inverse distance weighted mean (weights `1 / distance ** 2`) of its neighbours that have a value; if all are masked, a null value at the nearest one (a masked point) |
 | `local_time=True` | `False` | adds `timezone` and `local_datetime` columns |
 
 `nearest="valid"` takes the value of the nearest of the 48 nearest grid points (or of `neighbours` points, if that is more)
@@ -1177,7 +1177,8 @@ derived fields, on `to_table` and `to_parquet`, and on `extract_points` / `extra
 `GribReader.from_bytes` / `from_url` / `from_ranges`, `ZarrReader`, `TableReader`) and `gta.open` take it as a reader
 setting; the window functions (`deaccumulate`, `time_mean`, `time_extremes`, ...) follow the first reader's setting. The
 columns it applies to are the value column (`Values`, or `value`). Rows of the locations and shapes tables whose location has no
-grid point (nothing within `max_distance`) stay null: they are not missing points, they have no point. `to_numpy_grid`,
+grid point (nothing within `max_distance`) stay null: they are not missing points, they have no point. An
+`interpolate="idw"` row whose neighbours are all masked is a missing point (at the nearest neighbour) and is replaced. `to_numpy_grid`,
 `to_xarray` and `to_geotiff` are not affected (NaN, or your `nodata`), and neither are the computed columns of `wind_*`,
 `precip_*` and the thermodynamic functions (their nulls are results, not marker values). Derived fields and windows are
 computed with the points missing (a missing point stays missing) and the replacement is applied to their output only.
