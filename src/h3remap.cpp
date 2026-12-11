@@ -245,11 +245,12 @@ public:
         double sum = 0.0;
         // the candidates: the cheap neighbourhood of the corners for a small cell, else the polyfill
         candidates_.clear();
-        bool small = maxExtentKm_ <= 1.5 * hexEdgeKm_;
-        if (small) {
+        if (maxExtentKm_ <= 1.5 * hexEdgeKm_) {
             seedCandidates(cornerLat, cornerLon);
+        } else if (maxExtentKm_ <= 8.0 * hexEdgeKm_) {
+            seedCandidates(cornerLat, cornerLon, 0.9 * hexEdgeKm_);
         } else if (!polyfillCandidates()) {
-            seedCandidates(cornerLat, cornerLon);
+            seedCandidates(cornerLat, cornerLon, 0.9 * hexEdgeKm_);
         }
         sum += intersectAll();
         // a cell not fully covered by its hexagons missed one (or sits on a pole): look at the neighbours of those found
@@ -286,7 +287,7 @@ private:
     double cellArea_ = 0.0, maxExtentKm_ = 0.0;
     std::unique_ptr<Projection> proj_;
     // scratch
-    std::vector<H3Index> candidates_;
+    std::vector<H3Index> candidates_, seeds_;
     std::vector<std::pair<H3Index, double>> found_;
     std::unordered_set<H3Index> done_;
     std::unordered_map<H3Index, std::vector<V3>> hexCache_;
@@ -359,17 +360,38 @@ private:
         }
     }
 
-    void seedCandidates(const double* cLat, const double* cLon) {
-        std::vector<LatLng> seeds;
-        for (int e = 0; e < 4; ++e) {
-            seeds.push_back(LatLng{std::max(-90.0, std::min(90.0, cLat[e])) * kDegToRad, cLon[e] * kDegToRad});
-        }
-        seeds.push_back(LatLng{std::asin(std::max(-1.0, std::min(1.0, proj_->c.z))), std::atan2(proj_->c.y, proj_->c.x)});
-        for (const LatLng& s : seeds) {
+    // The hexagons around a lattice of points of the cell, spaced by at most `spacingKm` (corners and centre when the
+    // cell is small): every point of the cell is then within one hexagon of a seed, so the ring of 1 around the seeds
+    // holds every hexagon that overlaps it
+    void seedCandidates(const double* cLat, const double* cLon, double spacingKm = 0.0) {
+        seeds_.clear();
+        auto seed = [&](double lat, double lon) {
             H3Index h = 0;
-            if (gta_h3_latLngToCell(&s, res_, &h) == E_SUCCESS) {
-                ring1(h);
+            const LatLng p{std::max(-90.0, std::min(90.0, lat)) * kDegToRad, lon * kDegToRad};
+            if (gta_h3_latLngToCell(&p, res_, &h) == E_SUCCESS) {
+                seeds_.push_back(h);
             }
+        };
+        if (spacingKm > 0.0) {
+            const int n = std::max(2, static_cast<int>(std::ceil(maxExtentKm_ / spacingKm)) + 1);
+            for (int a = 0; a < n; ++a) {
+                const double v = static_cast<double>(a) / (n - 1);
+                for (int b = 0; b < n; ++b) {
+                    const double u = static_cast<double>(b) / (n - 1);
+                    seed((1 - v) * ((1 - u) * cLat[0] + u * cLat[1]) + v * ((1 - u) * cLat[3] + u * cLat[2]),
+                         (1 - v) * ((1 - u) * cLon[0] + u * cLon[1]) + v * ((1 - u) * cLon[3] + u * cLon[2]));
+                }
+            }
+        } else {
+            for (int e = 0; e < 4; ++e) {
+                seed(cLat[e], cLon[e]);
+            }
+        }
+        seed(std::asin(std::max(-1.0, std::min(1.0, proj_->c.z))) * kRadToDeg, std::atan2(proj_->c.y, proj_->c.x) * kRadToDeg);
+        std::sort(seeds_.begin(), seeds_.end());
+        seeds_.erase(std::unique(seeds_.begin(), seeds_.end()), seeds_.end());
+        for (H3Index h : seeds_) {
+            ring1(h);
         }
     }
 

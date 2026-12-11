@@ -948,9 +948,21 @@ h3.add_h3(my_table, 4)                                               # any table
 cells = h3.cells_in_shapes("uk.geojson", 5)                          # shape_id, shape, h3 (polyfill)
 table = GribReader("ifs.grib2").with_h3(cells["h3"]).to_table()      # or .with_h3("uk.geojson", 5) / method="bilinear"
 
+# C. conservative: each hexagon gets the mean of the grid cells overlapping it, weighted by the overlap area
+table = GribReader("ifs.grib2").to_table(h3_resolution=4, h3_method="conservative")   # a row per hexagon, with `coverage`
+GribReader("ifs.grib2").to_parquet("ifs_h3/", h3_resolution=4, h3_method="conservative")   # convert --h3-method conservative
+weights = h3.conservative_weights(message, 4)                        # h3, point_index, overlap_km2: apply them in SQL
+
 h3.suggest_h3_resolution(0.25), h3.suggest_h3_resolution(0.25, method="sample")   # (4, 5)
 h3.to_string(table["h3"])                                            # "85194ad3fffffff", for kepler.gl and BigQuery
 ```
+
+| | A: point binning | B: `with_h3` sampling | C: `h3_method="conservative"` |
+|---|---|---|---|
+| a row is | a grid point (with its hexagon) | a hexagon (the value at its centre) | a hexagon (the area-weighted mean of the cells overlapping it) |
+| use it for | any aggregate with `GROUP BY h3`, cheapest | joining datasets cell to cell; point-like quantities (temperature, wind) | quantities that are summed (precipitation, fluxes, emissions), or hexagons much coarser than the grid |
+| conserves area-weighted totals | no | no | yes: `sum(value * coverage * area)` of the hexagons is `sum(value * area)` of the cells |
+| cost | a lookup per point | a nearest point search per hexagon | the overlap weights of a grid are built once (seconds, see below), then milliseconds a message |
 
 Which one? With **A** (point binning) several grid points fall into one hexagon and you aggregate them (`GROUP BY h3`);
 it has no empty hexagons when the hexagon is at least about twice as large as the grid cell, so 0.25 degrees wants
@@ -966,6 +978,28 @@ cell area. `with_h3(..., method="bilinear")` averages the four nearest grid poin
 | 4 | 26.1 km | 1,770 km2 |
 | 5 | 9.9 km | 253 km2 |
 | 6 | 3.7 km | 36 km2 |
+
+**Conservative remapping (C).** Every grid cell is intersected with the hexagons that overlap it (on a sphere, with the
+areas of a Lambert equal-area projection of each cell), and a hexagon gets `sum(v * w) / sum(w)` over the cells with a value,
+`w` being the area of the overlap. Columns of the table: the identifying columns of the message, `Latitudes` / `Longitudes`
+(`latitude` / `longitude` with `names="v1"`: the centre of the hexagon), `Values`, `coverage` and `h3`; one row per hexagon
+that overlaps the grid, sorted by `h3` within a message. `coverage` is the area of the cells with a value inside the hexagon
+divided by the area of the hexagon: 1 inside the grid (to about 1e-6: it is not clamped, so that totals stay exact), less at the edge of a regional grid and wherever values are missing.
+A hexagon whose cells are all missing has a null value and coverage 0. Summed over the hexagons,
+`value * coverage * cell_area_km2(h3)` equals the sum of `value * cell area` over the cells (to better than 1e-9), so totals
+are conserved; the areas are on a sphere of radius 6371.0088 km (`h3.cell_area_km2` gives the hexagons'). Use a hexagon
+no smaller than the grid cell, else a hexagon holds a fraction of a cell and gets its value. `h3_resolution="auto"` works as
+for point binning. It needs a grid with a 2-D layout (regular, rotated and projected grids, and Zarr grids; not reduced
+Gaussian) and can not be combined with `with_locations`, `with_shapes`, `with_h3`, `geometry=` or `layout="normalized"`.
+The weights of a grid are built once per reader (the last two grids are kept, about 160 MB for a global 0.25 degree grid at
+resolution 5), and the build uses all cores. Timings on `tests/ecmwfaifs0h.grib` (global 0.25 degrees, 1440 x 721 cells), Apple M2 Pro, 10
+cores (`scripts/bench_h3_conservative.py`):
+
+| H3 resolution | hexagons | weights | memory | build (cold) | apply (per message) |
+|---|---|---|---|---|---|
+| 3 | 41,162 | 1,579,672 | 21 MB | 0.8 s | 3 ms |
+| 4 | 288,122 | 2,650,550 | 43 MB | 1.0 s | 5 ms |
+| 5 | 2,016,842 | 6,557,498 | 159 MB | 3.6 s | 17 ms |
 
 ```sql
 -- DuckDB: INSTALL h3 FROM community; LOAD h3;
@@ -1905,6 +1939,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 - **Output longitudes:** every longitude of a grid point in the output (`Longitudes`, `nearestlongitude`, the `longitude` of shapes) is now in [-180, 180) by default, whatever the file uses (GRIB2 grids came back 0..360). `longitudes="file"` (per call, or `set_longitudes` / the `longitudes` context manager for the process) gives the earlier output, and `"both"` adds the file's value as `FileLongitudes` / `nearestfilelongitude` / `file_longitude`. Lookups are unchanged. A Zarr latitude coordinate in radians, a colatitude, a rotated pole `grid_latitude` or with values beyond +-90 now raises `ValueError` (`coords=` replaces it). See "Output longitudes".
 - **Local time:** `with_locations(local_time=True)` appends `timezone` and `local_datetime` columns. New module `gribtoarrow.timezones` (`lookup`, `to_local`); `lookup` needs the optional extra `gribtoarrow[timezones]` (tzfpy).
 - **Geometry:** `geometry="point"` or `"wkb"` on `to_table`, `to_parquet`, `extract_points` and `extract_shapes` adds a GeoArrow `geometry` column, and `to_parquet` writes GeoParquet. New module `gribtoarrow.geometry` (`add_geometry`, `points`, `geometry_field`). See "Geometry for maps and GIS".
+- **Conservative H3 remapping:** `to_table` / `to_parquet(h3_resolution=..., h3_method="conservative")` and `convert --h3-method conservative` give one row per hexagon with the area-weighted mean of the grid cells overlapping it and a `coverage` column, so area-weighted totals are conserved (precipitation, fluxes). `gribtoarrow.h3` gets `conservative_weights`, `remap_conservative`, `cell_area_km2` and `pentagons`. See "H3 hexagons".
 - **H3 hexagons:** `to_table` / `to_parquet(h3_resolution=...)` (an integer or `"auto"`) and `convert --h3-resolution` add a `uint64` `h3` column; `with_h3(cells_or_shapes)` reads the values at the centres of hexagons. New module `gribtoarrow.h3` (`cells`, `add_h3`, `suggest_h3_resolution`, `cells_in_shapes`, `to_string`), built on the H3 C library (v4.6, vendored). See "H3 hexagons".
 - **Shapes:** `with_shapes` selects the grid points inside GeoJSON, shapefile, WKT / WKB or `__geo_interface__` polygons, for GRIB and Zarr, with labels, properties, `if_empty` and `cells=` ("centre", "touched" or "fraction"). `ZarrReader.extract_shapes` is the batched form. Shapefiles need the optional extra `gribtoarrow[shapes]` (pyshp). See "Selecting regions with shapes".
 
