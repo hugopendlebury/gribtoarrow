@@ -2,6 +2,7 @@
 ``set_defaults``, the environment and the library default, for ``longitudes``, ``names``, ``max_workers`` and
 ``prefetch``."""
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -18,6 +19,9 @@ HERE = Path(__file__).resolve().parent
 NORWAY = str(HERE / "norway.grb")
 LOCATIONS = pa.table({"surrogate_key": [1, 2], "lat": [58.0, 58.3], "lon": [7.5, 8.2]})
 SIX_HOURS = HERE / "ecmwfaifs6h.grib"
+GEFS = str(HERE / "gep01.t00z.pgrb2a.0p50.f003")
+ECMWF_TP = str(HERE / "windows_ecmwf_tp.grib2")
+BOX = {"a": {"type": "Polygon", "coordinates": [[[7.2, 58.0], [8.4, 58.0], [8.4, 58.5], [7.2, 58.5], [7.2, 58.0]]]}}
 V1 = ["latitude", "longitude", "value"]
 LEGACY = ["Latitudes", "Longitudes", "Values"]
 
@@ -316,3 +320,205 @@ def test_zarr_reader_setting():
     assert "file_longitude" in clone.to_table().column_names
     assert "Latitudes" in next(iter(gribtoarrow.open(store))).get_data().column_names
     assert "latitude" in next(iter(gribtoarrow.open(store, names="v1"))).get_data().column_names
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the reader's setting reaches the derived streams and get_data_in_shapes
+
+
+def _wind(**kwargs):
+    return gribtoarrow.wind(GribReader(NORWAY, **kwargs).where(variable=["10u", "10v"], step=0))
+
+
+def _precip(**kwargs):
+    return gribtoarrow.precip_type(GribReader(GEFS, **kwargs))
+
+
+def _dewpoint(**kwargs):
+    return gribtoarrow.dewpoint(GribReader(GEFS, **kwargs).where(variable=["2t", "2r"]))
+
+
+def _windows(**kwargs):
+    return GribReader(ECMWF_TP, **kwargs).with_derived(gribtoarrow.deaccumulated("tp"), original="drop").to_table()
+
+
+DERIVED = [_wind, _precip, _dewpoint, _windows]
+DERIVED_IDS = ["wind", "precip_type", "dewpoint", "windows"]
+
+
+@pytest.mark.parametrize("stream", DERIVED, ids=DERIVED_IDS)
+def test_reader_names_v1_reach_derived_streams(stream):
+    columns = stream(names="v1").column_names
+    assert {"latitude", "longitude"} <= set(columns)
+    assert not {"Latitudes", "Longitudes", "Values"} & set(columns)
+    assert "Latitudes" in stream().column_names
+
+
+@pytest.mark.parametrize("stream", DERIVED, ids=DERIVED_IDS)
+def test_reader_longitudes_both_reach_derived_streams(stream):
+    columns = stream(names="v1", longitudes="both").column_names
+    assert "file_longitude" in columns
+    assert "FileLongitudes" not in columns
+    assert "file_longitude" not in stream(names="v1").column_names
+
+
+@pytest.mark.parametrize("stream", DERIVED, ids=DERIVED_IDS)
+def test_call_argument_beats_reader_for_derived_streams(stream):
+    # the reader says v1, the setting of the settings block is ignored by the reader too
+    with gribtoarrow.settings(names="v1"):
+        assert "Latitudes" in stream(names="legacy").column_names
+
+
+def test_settings_block_reaches_derived_streams_built_inside_it():
+    with gribtoarrow.settings(names="v1", longitudes="both"):
+        assert {"latitude", "longitude", "file_longitude"} <= set(_wind().column_names)
+        assert {"latitude", "longitude", "file_longitude"} <= set(_precip().column_names)
+    assert "Latitudes" in _wind().column_names
+
+
+def test_reader_setting_reaches_get_data_in_shapes():
+    # the shapes table always has the v1 names (documented), so the names setting cannot change it;
+    # the longitudes setting of the reader does reach it
+    r = GribReader(NORWAY, names="v1", longitudes="both").with_shapes(BOX, if_empty="skip")
+    table = next(iter(r)).get_data_in_shapes()
+    assert {"latitude", "longitude", "file_longitude", "value"} <= set(table.column_names)
+    assert not {"Latitudes", "Values", "FileLongitudes"} & set(table.column_names)
+    legacy = next(iter(r)).get_data_in_shapes(names="legacy")
+    assert legacy.equals(table)
+    plain = next(iter(GribReader(NORWAY, names="legacy").with_shapes(BOX, if_empty="skip")))
+    assert "file_longitude" not in plain.get_data_in_shapes().column_names
+
+
+def test_settings_block_reaches_get_data_in_shapes():
+    message = next(iter(GribReader(NORWAY).with_shapes(BOX, if_empty="skip")))
+    assert "file_longitude" not in message.get_data_in_shapes().column_names
+    with gribtoarrow.settings(longitudes="both"):
+        assert "file_longitude" in message.get_data_in_shapes().column_names
+    assert "file_longitude" not in message.get_data_in_shapes().column_names
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# asyncio tasks, nested blocks and exceptions
+
+
+def test_settings_block_in_a_task_does_not_leak_into_a_concurrent_task():
+    async def scenario():
+        inside = asyncio.Event()
+        release = asyncio.Event()
+        seen = {}
+
+        async def holder():
+            with gribtoarrow.settings(names="v1", longitudes="file"):
+                inside.set()
+                await release.wait()
+                seen["holder"] = gribtoarrow.get_defaults()["names"].value
+
+        async def bystander():
+            await inside.wait()  # the holder's block is open right now
+            seen["bystander"] = gribtoarrow.get_defaults()["names"]
+            seen["bystander_longitudes"] = gribtoarrow.get_defaults()["longitudes"]
+            release.set()
+
+        await asyncio.gather(holder(), bystander())
+        return seen
+
+    seen = asyncio.run(scenario())
+    assert seen["holder"] == "v1"
+    assert seen["bystander"] == gribtoarrow.Setting("legacy", "default")
+    assert seen["bystander_longitudes"] == gribtoarrow.Setting("normalised", "default")
+
+
+def test_settings_block_in_a_task_is_seen_by_its_own_readers_only():
+    async def scenario():
+        async def in_block():
+            with gribtoarrow.settings(names="v1"):
+                await asyncio.sleep(0)
+                return _wind().column_names
+
+        async def outside():
+            await asyncio.sleep(0)
+            return _wind().column_names
+
+        return await asyncio.gather(in_block(), outside())
+
+    inside, outside = asyncio.run(scenario())
+    assert "latitude" in inside and "Latitudes" not in inside
+    assert "Latitudes" in outside
+
+
+def test_nested_blocks_restore_after_an_exception():
+    gribtoarrow.set_defaults(names="v1")
+    with gribtoarrow.settings(longitudes="file"):
+        with pytest.raises(RuntimeError):
+            with gribtoarrow.settings(names="legacy", longitudes="both"):
+                assert gribtoarrow.get_defaults()["names"].value == "legacy"
+                raise RuntimeError("boom")
+        defaults = gribtoarrow.get_defaults()
+        assert defaults["names"] == gribtoarrow.Setting("v1", "set_defaults")
+        assert defaults["longitudes"] == gribtoarrow.Setting("file", "settings")
+    assert gribtoarrow.get_defaults()["longitudes"] == gribtoarrow.Setting("normalised", "default")
+    assert first_columns(reader()) == V1
+
+
+def test_block_exception_inside_a_task_restores_the_task_only():
+    async def scenario():
+        async def failing():
+            with pytest.raises(KeyError):
+                with gribtoarrow.settings(names="v1"):
+                    raise KeyError("boom")
+            return gribtoarrow.get_defaults()["names"].value
+
+        return await asyncio.create_task(failing())
+
+    assert asyncio.run(scenario()) == "legacy"
+    assert gribtoarrow.get_defaults()["names"].value == "legacy"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# where a value is reported as coming from
+
+
+def test_source_when_one_setting_is_set_at_several_layers():
+    gribtoarrow.set_defaults(names="v1")
+    assert source_of("names") == "set_defaults"
+    with gribtoarrow.settings(names="legacy"):
+        assert source_of("names") == "settings"
+        with gribtoarrow.settings(names="v1"):
+            assert gribtoarrow.get_defaults()["names"] == gribtoarrow.Setting("v1", "settings")
+        assert gribtoarrow.get_defaults()["names"] == gribtoarrow.Setting("legacy", "settings")
+    assert source_of("names") == "set_defaults"
+
+
+@pytest.mark.xfail(
+    reason="library bug: reset_defaults(name) passes None to the validator (_settings.py reset_defaults calls "
+    "_check_names with None values), which rejects None for names and longitudes, so it raises ValueError",
+    strict=True,
+    raises=ValueError,
+)
+def test_reset_defaults_of_one_setting():
+    gribtoarrow.set_defaults(names="v1")
+    _settings.reset_defaults("names")
+    assert gribtoarrow.get_defaults()["names"] == gribtoarrow.Setting("legacy", "default")
+
+
+def test_a_reader_setting_is_not_reported_by_get_defaults():
+    reader(names="v1", longitudes="file")
+    assert gribtoarrow.get_defaults()["names"] == gribtoarrow.Setting("legacy", "default")
+    assert gribtoarrow.get_defaults()["longitudes"] == gribtoarrow.Setting("normalised", "default")
+
+
+def test_source_of_env_under_settings_block_and_set_defaults():
+    code = (
+        "import gribtoarrow as g\n"
+        "a = g.get_defaults()['prefetch']\n"
+        "with g.settings(prefetch=3):\n"
+        "    b = g.get_defaults()['prefetch']\n"
+        "g.set_defaults(prefetch=5)\n"
+        "c = g.get_defaults()['prefetch']\n"
+        "with g.settings(prefetch=9):\n"
+        "    d = g.get_defaults()['prefetch']\n"
+        "print([(x.value, x.source) for x in (a, b, c, d)])\n"
+    )
+    result = run_python(code, GRIBTOARROW_PREFETCH="7")
+    assert result.returncode == 0, result.stderr
+    assert eval(result.stdout) == [(7, "env"), (3, "settings"), (5, "set_defaults"), (9, "settings")]
