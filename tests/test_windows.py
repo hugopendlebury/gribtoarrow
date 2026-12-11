@@ -178,6 +178,10 @@ def gfs_dir(tmp_path):
     return tmp_path
 
 
+def gfs_files_in_tests(*steps):
+    return [str(GFS[s]) for s in steps]
+
+
 def gfs_files(folder, *steps):
     return [str(folder / GFS[s].name) for s in steps]
 
@@ -282,19 +286,57 @@ def test_map_decodes_derived_fields_in_parallel():
             assert abs(total - expected[(start, step)]) < 1e-5
 
 
-def test_rate_and_renaming():
-    reader = GribReader(ECMWF).with_derived(
-        deaccumulated("tp", interval=3, rate=True, short_name="tprate", param_id=260048), original="drop"
-    )
+def test_rate_is_the_ecmwf_time_mean_rate():
+    # tp in m over a 3 h window -> avg_tprate (235055) in kg m**-2 s**-1: x 1000 / (3 x 3600)
+    reader = GribReader(ECMWF).with_derived(deaccumulated("tp", interval=3, rate=True), original="drop")
     table = reader.to_table()
-    found = windows(table, "tprate")
+    table = table.filter(table["derived"])  # (the file's 2t is kept)
+    found = windows(table, "avg_tprate")
+    assert sorted(found) == [(0, 3), (3, 6), (6, 9), (9, 12)]
     for (a, b), values in found.items():
-        assert_close(values, [v / 3 for v in accum(a, b, 1e-3)], tol=1e-6)
-    assert set(table.filter(table["derived"])["parameterId"].to_pylist()) == {260048}
+        assert_close(values, [v * 1000 / (3 * 3600) for v in accum(a, b, 1e-3)], tol=1e-9)
+    assert set(table["parameterId"].to_pylist()) == {235055}
     field = next(f for f in GribReader(ECMWF).with_derived(deaccumulated("tp", rate=True)) if isinstance(f, DerivedField))
-    assert field.units == "m h**-1"
+    assert (field.variable, field.units) == ("avg_tprate", "kg m**-2 s**-1")
+    assert [field.try_get_key(k) for k in ("shortName", "paramId", "units", "stepType")] == [
+        "avg_tprate", 235055, "kg m**-2 s**-1", "avg",
+    ]
+    assert field.step_type == "avg"
     assert field.try_get_key("stepRange") == f"{field.start_step}-{field.step}"
-    assert field.try_get_key("shortName") == "tp"
+    # the same from the table and Parquet functions
+    assert _rows(deaccumulate(GribReader(ECMWF), "tp", interval=3, rate=True)) == _rows(table.drop_columns(["derived"]))
+
+
+def test_rate_of_a_gfs_accumulation_in_kg_per_m2():
+    # NCEP tp is 228228 in kg m**-2: avg_tprate is per second, with no change of mass units
+    table = deaccumulate(gfs_files_in_tests(3, 6), "tp", rate=True)
+    assert set(table["shortName"].to_pylist()) == {"avg_tprate"} and set(table["parameterId"].to_pylist()) == {235055}
+    found = windows(table, "avg_tprate")
+    assert_close(found[(3, 6)], [v / (3 * 3600) for v in accum(3, 6)], tol=1e-9)
+
+
+def test_rate_of_an_unknown_accumulation_is_per_hour_and_keeps_its_name():
+    table = GribReader(ECMWF).to_table()
+    unknown = table.set_column(
+        table.column_names.index("parameterId"), "parameterId", pa.repeat(pa.scalar(999, pa.int32()), table.num_rows)
+    )
+    result = deaccumulate(unknown, "tp", interval=3, rate=True)
+    assert set(result["shortName"].to_pylist()) == {"tp"} and set(result["parameterId"].to_pylist()) == {999}
+    assert_close(windows(result)[(3, 6)], [v / 3 for v in accum(3, 6, 1e-3)], tol=1e-9)
+
+
+def test_rate_names_can_be_overridden():
+    reader = GribReader(ECMWF).with_derived(
+        deaccumulated("tp", interval=3, rate=True, short_name="tprate_mm", param_id=1, units="mm s**-1"),
+        original="drop",
+    )
+    field = next(f for f in reader if isinstance(f, DerivedField))
+    assert (field.variable, field.units, field.try_get_key("paramId")) == ("tprate_mm", "mm s**-1", 1)
+    table = reader.to_table()
+    table = table.filter(table["derived"])
+    assert set(table["shortName"].to_pylist()) == {"tprate_mm"} and set(table["parameterId"].to_pylist()) == {1}
+    # the values are still those of avg_tprate (kg m**-2 s**-1 is mm s**-1)
+    assert_close(windows(table, "tprate_mm")[(0, 3)], [v * 1000 / (3 * 3600) for v in accum(0, 3, 1e-3)], tol=1e-9)
 
 
 def test_cumulative_round_trip():

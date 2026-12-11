@@ -528,7 +528,7 @@ reader.to_parquet("out/")         # the messages and the derived fields together
 
 gta.open("ecmwf.grib2").with_derived(
     gta.deaccumulated("tp", interval=6),                       # 0-6, 6-12 ...
-    gta.deaccumulated("tp", rate=True, short_name="tprate"),   # per hour, renamed
+    gta.deaccumulated("tp", rate=True),                        # avg_tprate, kg m**-2 s**-1
     gta.averaged("tcc"),                                       # time-weighted means of avg fields
     gta.combined_extremes("mx2t", interval=24),                # max of the max fields in each day
     original="drop",                                           # yield the derived fields in place of their inputs
@@ -578,8 +578,19 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
     `message_id`.
   - With `original="retain"` (the default), a window which is a message of the file (a GFS `0-3`) is yielded once, as
     the message.
-  - They keep the `shortName` / `paramId` of the source, since the window says what they are. `short_name=`,
-    `param_id=` and `units=` change them (e.g. `tprate`, 260048, for a rate).
+  - They keep the `shortName` / `paramId` of the source, since the window says what they are, except rates (below).
+    `short_name=`, `param_id=` and `units=` change them.
+- **Rates.** `rate=True` divides each amount by its window. For the common accumulations it gives ecCodes'
+  time-mean rate parameter, in that parameter's units: `tp` gives `avg_tprate` (235055) in kg m**-2 s**-1 (mm/s:
+  a `tp` in m is x 1000), `ssrd` gives `avg_sdswrf` (235035) in W m**-2, `ewss` gives `avg_iews` in N m**-2. Their
+  `stepType` is `avg`, as ecCodes has it.
+  - **Which variables.** 43 accumulations: ECMWF water amounts in m (`tp`, `cp`, `lsp`, `sf`, `ro`, `e` ...), NCEP
+    ones in kg m**-2 (`tp`, `acpcp`, `ncpcp` ...), energy in J m**-2 (`ssrd`, `strd`, `ssr`, `slhf`, `sshf`,
+    `tisr` ...) and stresses. They are matched by `paramId`, which fixes the units, and listed in
+    `gribtoarrow/_rates.py`. A test checks each name, unit and step type against the ecCodes the package is built
+    with.
+  - **Other variables** keep their name and give their units per hour (`X h**-1`).
+  - **Names.** `short_name=` / `param_id=` / `units=` rename a rate but don't change its values.
   - `to_numpy_grid()`, `to_xarray()` and `to_geotiff()` work as for a message, laid out on the end field's grid. The
     window is in the attrs (`GRIB_startStep`, `GRIB_stepType`) and the GeoTIFF band tags, for messages too.
 - **Missing points.** A point missing in any field of a window (a bitmap, e.g. a land / sea mask) is missing in the
