@@ -49,6 +49,7 @@ from ._precip import (
 )
 from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
+from ._settings import Setting, get_defaults, set_defaults, settings
 from ._thermo import (
     apparent_temperature,
     apparent_temperature_fields,
@@ -122,6 +123,10 @@ __all__ = [
     "open",
     "read_index",
     "set_column_names",
+    "set_defaults",
+    "get_defaults",
+    "settings",
+    "Setting",
     "set_longitudes",
     "shapes",
     "timezones",
