@@ -504,8 +504,8 @@ def precip_type_fields(
     variables, done, exclusive = _type_plan(
         encoding, code, _flag_roles(rain, snow, freezing_rain, ice_pellets), threshold
     )
-    naming = _names.resolve(names)
-    lons = _longitudes.resolve(longitudes)
+    naming = _names.resolve(names, reader)
+    lons = _longitudes.resolve(longitudes, reader)
     for parts in _pair_fields(reader, variables, done, exclusive, max_workers, with_locations, "precip_type_fields"):
         yield _names.apply(_type_table(parts, threshold, mixture), naming, lons)
 
@@ -656,8 +656,8 @@ def snow_depth_fields(
     """Streams `snow_depth` of a reader: one table per snowfall field (with a fixed ratio) or per snowfall and
     temperature pair, released after it is yielded. The arguments are those of `snow_depth`."""
     variables, complete = _depth_plan(snowfall, ratio, temperature, temperature_units, water_units)
-    naming = _names.resolve(names)
-    lons = _longitudes.resolve(longitudes)
+    naming = _names.resolve(names, reader)
+    lons = _longitudes.resolve(longitudes, reader)
     for parts in _pair_fields(
         reader, variables, complete, (), max_workers, with_locations, "snow_depth_fields", levels=False
     ):

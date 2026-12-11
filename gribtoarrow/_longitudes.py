@@ -22,17 +22,15 @@ import threading
 import weakref
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Literal, cast, get_args
+from typing import Any, Literal, cast
 
 import pyarrow as pa
 
-from . import _coords, _core
+from . import _coords, _core, _settings
 
 __all__ = ["Longitudes", "get_longitudes", "longitudes", "set_longitudes"]
 
 Longitudes = Literal["normalised", "file", "both"]
-_CHOICES: tuple[str, ...] = get_args(Longitudes)
-
 #: the longitude of the grid point in each kind of table (legacy names) -> the name of its file column (legacy names;
 #: `_names` renames them for ``"v1"``). Looked for in this order: a table of locations always has ``nearestlongitude``
 #: (and may pass through a column of yours called ``longitude`` or ``Longitudes``), a whole grid has ``Longitudes``, a
@@ -43,20 +41,15 @@ FILE_COLUMN: dict[str, str] = {
     "longitude": "file_longitude",
 }
 
-_lock = threading.Lock()
-_current: Longitudes = "normalised"
-
-
 def check(value: object) -> Longitudes:
-    if value not in _CHOICES:
-        raise ValueError(f"longitudes must be 'normalised', 'file' or 'both', not {value!r}")
-    return cast(Longitudes, value)
+    return cast(Longitudes, _settings.validate("longitudes", value))
 
 
 def set_longitudes(value: Longitudes) -> None:
     """
-    Sets the longitudes of the output of every reader, for the whole process (a ``longitudes=`` argument of a call
-    takes precedence).
+    Sets the longitudes of the output of every reader, for the whole process: a thin wrapper of
+    ``gribtoarrow.set_defaults(longitudes=value)``. A ``longitudes=`` argument of a call, the reader's own setting
+    and an enclosing ``with gribtoarrow.settings(...)`` / `longitudes` block take precedence.
 
     ``"normalised"`` (the default) gives the longitude of every grid point in [-180, 180), whatever convention the file
     uses (GRIB2 stores 0..360); ``"file"`` gives it as the file stores it; ``"both"`` gives the normalised value plus
@@ -64,32 +57,28 @@ def set_longitudes(value: Longitudes) -> None:
     and ``file_longitude`` everywhere with ``names="v1"``). Latitudes and the columns of your locations are never
     changed. The ``geometry`` column is always in [-180, 180), as GeoArrow and map tools expect.
     """
-    global _current
-    value = check(value)
-    with _lock:
-        _current = value
+    _settings.set_defaults(longitudes=check(value))
 
 
 def get_longitudes() -> Longitudes:
-    """The setting of `set_longitudes` (``"normalised"`` until it is called)."""
-    return _current
+    """The effective longitudes setting outside any reader: the enclosing ``with`` block, else `set_longitudes`, else
+    the ``GRIBTOARROW_LONGITUDES`` environment variable, else ``"normalised"``."""
+    return cast(Longitudes, _settings.get("longitudes"))
 
 
 @contextmanager
 def longitudes(value: Longitudes) -> Generator[None]:
     """Sets the longitudes of the output for a ``with`` block (see `set_longitudes`), then restores the previous
-    setting. The setting is process wide, not per thread."""
-    previous = get_longitudes()
-    set_longitudes(value)
-    try:
+    setting: ``with gribtoarrow.settings(longitudes=value)``. The setting is per thread (and asyncio task), threads
+    started by `map` inside the block see it; it used to be process wide."""
+    with _settings.settings(longitudes=check(value)):
         yield
-    finally:
-        set_longitudes(previous)
 
 
-def resolve(value: Longitudes | None) -> Longitudes:
-    """The longitudes of a call: its ``longitudes=`` argument, else the module setting."""
-    return _current if value is None else check(value)
+def resolve(value: Longitudes | None, reader: Any = None) -> Longitudes:
+    """The longitudes of a call: its ``longitudes=`` argument, else the setting of ``reader`` (a reader, or None),
+    else the default chain (see `gribtoarrow._settings`)."""
+    return cast(Longitudes, _settings.resolve("longitudes", value, reader))
 
 
 # The longitudes of a whole grid are shared (zero copy) by every message on that grid, so they are normalised once per

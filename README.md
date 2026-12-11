@@ -1111,6 +1111,45 @@ pass `latitude="lat", longitude="lon"` to use the locations (the default is then
 **Deprecation path:** `"legacy"` stays the default for now and nothing warns. The default will switch to `"v1"` in a
 future release, so set `names` (or `set_column_names`) explicitly if you rely on a naming.
 
+### Settings
+
+Four settings have defaults you can change without touching every call:
+
+| Setting | Values | Library default | Environment variable | Used by |
+|---|---|---|---|---|
+| `longitudes` | `"normalised"`, `"file"`, `"both"` | `"normalised"` | `GRIBTOARROW_LONGITUDES` | every table with a grid longitude (see "Output longitudes") |
+| `names` | `"legacy"`, `"v1"` | `"legacy"` | `GRIBTOARROW_NAMES` | the column names (see "Column names") |
+| `max_workers` | an integer >= 1 | automatic (CPUs, at most 32) | `GRIBTOARROW_MAX_WORKERS` | threads of `map`, `to_table`, `to_parquet` and the derived streams |
+| `prefetch` | an integer >= 1 | `2 * max_workers` | `GRIBTOARROW_PREFETCH` | messages `map` keeps in flight |
+
+Where a value comes from, highest precedence first:
+
+1. the argument of the call: `reader.to_table(longitudes="file")`;
+2. the reader's own setting: `gta.open(path, names="v1")`, `GribReader(path, longitudes="file")` (also `ZarrReader`,
+   `from_bytes`, `from_url`, `from_ranges`). Every copy a reader makes (`where`, `with_*`, `extract_*`, the readers
+   `with_derived` and the window functions open next to it) keeps it, and so do the messages and fields it hands out;
+3. a `with gta.settings(...)` block, for the current thread or asyncio task only (the worker threads of `map` started
+   inside the block see it);
+4. the process wide `gta.set_defaults(...)` (`set_longitudes` and `set_column_names` are wrappers of it);
+5. the environment variable, read once when `gribtoarrow` is imported (an empty value counts as unset; an invalid one
+   raises `ValueError` at import, naming the variable);
+6. the library default.
+
+```python
+import gribtoarrow as gta
+
+gta.set_defaults(names="v1", max_workers=8)       # the whole process
+with gta.settings(longitudes="file"):             # a block (this thread / task)
+    table = gta.open("forecast.grib2").to_table()
+reader = gta.open("forecast.grib2", names="legacy")   # this reader, whatever the process says
+gta.get_defaults()   # {"names": Setting(value="v1", source="set_defaults"), ...}: the effective values and their source
+```
+
+`get_defaults()` gives the value a call without a reader would use, and where it came from: `"settings"` (a block),
+`"set_defaults"`, `"env"` or `"default"`. `longitudes()` and `column_names()` are now blocks like `settings(...)`: per
+thread, where they used to be process wide. The `gribtoarrow` command runs in the same process, so the environment
+variables apply to it (`GRIBTOARROW_NAMES=v1 gribtoarrow convert ...`).
+
 ### Unit conversions
 
 ```python

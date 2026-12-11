@@ -796,10 +796,14 @@ def _reader_windows(
 ) -> pa.Table:
     """The derived fields of the readers of ``source`` (a list of files: each gives the windows ending in it, and
     the others are where it looks for the rest)."""
-    tables = list(_derived_tables(_source_readers(source), derivation, search, max_workers, with_locations))
+    readers = _source_readers(source)
+    tables = list(_derived_tables(readers, derivation, search, max_workers, with_locations))
     if not derivation.cumulative:  # (cumulative windows after a gap are gaps already, raised by the file they end in)
         tables = _tile(tables, derivation.on_gap)
-    return _names.apply(_concat(tables), _names.resolve(names), _longitudes.resolve(longitudes)) if tables else pa.table({})
+    if not tables:
+        return pa.table({})
+    first = readers[0] if readers else None  # the first reader's own settings apply
+    return _names.apply(_concat(tables), _names.resolve(names, first), _longitudes.resolve(longitudes, first))
 
 
 def _source_readers(source: Any) -> list[Any]:
@@ -986,7 +990,8 @@ def _dispatch_fields(
         read = lambda f, whole: table.slice(*f.locator)  # noqa: E731
         return _output_tables(outputs, read, derivation.rate, derivation.clip_negative)
     readers = _source_readers(source)
-    naming, lons = _names.resolve(names), _longitudes.resolve(longitudes)
+    first = readers[0] if readers else None  # the first reader's own settings apply
+    naming, lons = _names.resolve(names, first), _longitudes.resolve(longitudes, first)
     return _reader_fields(readers, variable, statistic, derivation, search, max_workers, with_locations, naming, lons)
 
 
