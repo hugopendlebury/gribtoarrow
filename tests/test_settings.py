@@ -244,10 +244,12 @@ def test_map_and_to_table_use_max_workers_and_prefetch_settings():
 
 # ---------------------------------------------------------------------------------------------------------------------
 # the environment
+#: the variables of the settings; others (e.g. GRIBTOARROW_DLL_DIRS, which Windows needs to load _core) are kept
+_SETTING_VARIABLES = frozenset(("GRIBTOARROW_LONGITUDES", "GRIBTOARROW_NAMES", "GRIBTOARROW_MAX_WORKERS", "GRIBTOARROW_PREFETCH"))
 
 
 def run_python(code, **env):
-    full = {k: v for k, v in os.environ.items() if not k.startswith("GRIBTOARROW_")}
+    full = {k: v for k, v in os.environ.items() if k not in _SETTING_VARIABLES}
     full.update(env)
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=full, cwd=HERE.parent / "tests")
 
@@ -303,7 +305,7 @@ def test_invalid_environment_raises_at_import_naming_the_variable(variable, valu
 
 def test_environment_changes_cli_output():
     command = [sys.executable, "-m", "gribtoarrow", "convert", str(SIX_HOURS), "--where", "variable=2t"]
-    base = {k: v for k, v in os.environ.items() if not k.startswith("GRIBTOARROW_")}
+    base = {k: v for k, v in os.environ.items() if k not in _SETTING_VARIABLES}
     legacy = subprocess.run(command, capture_output=True, text=True, env=base, check=True)
     v1 = subprocess.run(command, capture_output=True, text=True, env={**base, "GRIBTOARROW_NAMES": "v1"}, check=True)
     assert "Latitudes" in legacy.stdout.splitlines()[0]
