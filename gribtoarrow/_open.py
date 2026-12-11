@@ -113,6 +113,7 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     >>> reader = gribtoarrow.open("forecast.grib2").where(variable="2t")  # doctest: +SKIP
     >>> table = reader.to_table()  # doctest: +SKIP
     """
+    own: dict[str, Any] = {k: v for k, v in (("longitudes", longitudes), ("names", names)) if v is not None}
     if format is not None and format not in _FORMATS:
         raise ValueError(f"format must be 'grib' or 'zarr', got {format!r}")
 
@@ -130,12 +131,12 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
 
     if location.startswith(_URL_PREFIXES):
         if format == "zarr" or (format is None and _is_zarr_url(location)):
-            return ZarrReader(_zarr_store_url(location), longitudes=longitudes, names=names, **kwargs)
-        return GribReader.from_url(_anonymous_https_url(location), longitudes=longitudes, names=names, **kwargs)
+            return ZarrReader(_zarr_store_url(location), **own, **kwargs)
+        return GribReader.from_url(_anonymous_https_url(location), **own, **kwargs)
 
     path = Path(location)
     if format == "zarr" or (format is None and _is_zarr_path(path)):
-        return ZarrReader(location, longitudes=longitudes, names=names, **kwargs)
+        return ZarrReader(location, **own, **kwargs)
     if format is None and not _is_grib_file(path):
         raise ValueError(
             f"Cannot tell the format of {location!r}: it is neither a Zarr directory (a name ending in .zarr, or "
