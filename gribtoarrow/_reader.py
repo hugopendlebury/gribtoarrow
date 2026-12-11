@@ -1173,6 +1173,7 @@ def _recorded(method: _M) -> _M:
 
     @functools.wraps(method)
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        self._check_call(name, args, kwargs)
         depth = self.__dict__.get("_recording", 0)
         self._recording = depth + 1
         try:
@@ -1383,6 +1384,13 @@ class _BaseReader(Generic[_F]):
         else:
             table = self._format_field_table(field, with_locations)
         return table if self._derived is None else mark(table, isinstance(field, DerivedField))
+
+    def _check_call(self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        """Called before every configuring call (``with_locations`` ...) changes anything, with its arguments: a
+        reader which can tell that the call can not work (a `TableReader`, from its columns) raises here."""
+
+    def _plan_terminal(self, name: str, arguments: dict[str, Any]) -> None:
+        """Called at the start of `to_table` and `to_parquet` with the arguments that matter to what they read."""
 
     def _replay_into(self, other: Any) -> None:
         """Configures ``other`` (a reader of another file) with this reader's locations, shapes and conversions."""
@@ -2005,6 +2013,7 @@ class _BaseReader(Generic[_F]):
         The whole result is held in memory: a file with many large messages needs a lot of it.
         Use `map` to process the messages one at a time instead.
         """
+        self._plan_terminal("to_table", {})
         if geometry is not None:
             _geometry._check_encoding(geometry, polygons=self._cell_polygons)
         _geometry._check_point(geometry_point)
@@ -2141,6 +2150,7 @@ class _BaseReader(Generic[_F]):
         """
         from ._parquet import to_parquet
 
+        self._plan_terminal("to_parquet", {"partition_by": partition_by})
         return to_parquet(
             self,
             path,

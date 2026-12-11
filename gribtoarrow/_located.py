@@ -145,54 +145,89 @@ def located_columns(
     )
 
 
+#: A function from the grid positions of the rows of a result (int64, null where a row has no point) to extra columns
+#: (a `TableReader`'s ``keep=``), which `data_with_locations` / `data_in_shapes` append after the value (and rank)
+Carry = Callable[[pa.Array], pa.Table]
+
+
+def _carried(table: pa.Table, carry: Carry | None, index: pa.Array) -> pa.Table:
+    if carry is None:
+        return table
+    extra = carry(index)
+    for name in extra.column_names:
+        if name in table.column_names:
+            raise ValueError(f"keep= column {name!r} is already a column of the result: rename it in the source table")
+        table = table.append_column(name, extra.column(name))
+    return table
+
+
+def _with_value(tail: list[tuple[str, Any]], values: Any) -> list[tuple[str, Any]]:
+    """``tail`` plus the ``value`` column, unless the field has no values (a table without a value column)."""
+    return tail if values is None else [*tail, ("value", values)]
+
+
 def data_with_locations(
-    located: Located, gather: Callable[[pa.Array], Any], head: Head, options: LocationOptions
+    located: Located,
+    gather: Callable[[pa.Array], Any],
+    head: Head,
+    options: LocationOptions,
+    carry: Carry | None = None,
 ) -> pa.Table:
     """`get_data_with_locations` of a field (legacy names, without ``local_time``), the values of which ``gather``
-    reads at flat grid positions."""
+    reads at flat grid positions (None: the field has no values, the result has no ``value`` column)."""
     if located.candidates is not None:
-        return with_candidates(located, gather, head, options)
+        return with_candidates(located, gather, head, options, carry)
     n = len(located.hits.rows)
     values = gather(located.hits.index)
-    return located_columns(
+    table = located_columns(
         located.passthrough,
         n,
         head,
-        [
-            ("distance", located.hits.distance),
-            ("nearestlatitude", located.hits.nearest_latitude),
-            ("nearestlongitude", located.hits.nearest_longitude),
-            ("value", values),
-        ],
+        _with_value(
+            [
+                ("distance", located.hits.distance),
+                ("nearestlatitude", located.hits.nearest_latitude),
+                ("nearestlongitude", located.hits.nearest_longitude),
+            ],
+            values,
+        ),
     )
+    return _carried(table, carry, located.hits.index)
 
 
-def data_in_shapes(located: Located, gather: Callable[[pa.Array], Any], head: Head) -> pa.Table:
+def data_in_shapes(
+    located: Located, gather: Callable[[pa.Array], Any], head: Head, carry: Carry | None = None
+) -> pa.Table:
     """`get_data_in_shapes` of a field (legacy names)."""
     values = gather(located.hits.index)
-    return located_columns(
+    table = located_columns(
         located.passthrough,
         len(located.hits.rows),
         head,
-        [
-            ("latitude", located.hits.nearest_latitude),
-            ("longitude", located.hits.nearest_longitude),
-            ("value", values),
-        ],
+        _with_value(
+            [("latitude", located.hits.nearest_latitude), ("longitude", located.hits.nearest_longitude)], values
+        ),
     )
+    return _carried(table, carry, located.hits.index)
 
 
 def with_candidates(
-    located: Located, gather: Callable[[pa.Array], Any], head: Head, options: LocationOptions
+    located: Located,
+    gather: Callable[[pa.Array], Any],
+    head: Head,
+    options: LocationOptions,
+    carry: Carry | None = None,
 ) -> pa.Table:
     """`get_data_with_locations` for the options other than the default: the candidates' values are read (only
     their blocks), then each location chooses among them (``nearest="valid"``, ``neighbours``, ``interpolate``)."""
     candidates = located.candidates
     assert candidates is not None
+    values = gather(candidates.index)
+    locations = len(located.hits.rows)
     chosen = _zarr_locations.select(
         candidates,
-        gather(candidates.index),
-        len(located.hits.rows),
+        pa.repeat(pa.scalar(0.0, pa.float64()), len(candidates.index)) if values is None else values,
+        locations,
         options.neighbours,
         options.valid,
         options.idw,
@@ -202,11 +237,35 @@ def with_candidates(
         ("distance", chosen.column("distance")),
         ("nearestlatitude", chosen.column("nearestlatitude")),
         ("nearestlongitude", chosen.column("nearestlongitude")),
-        ("value", chosen.column("value")),
     ]
+    tail = _with_value(tail, None if values is None else chosen.column("value"))
     if "rank" in chosen.column_names:
         tail.append(("rank", chosen.column("rank")))
-    return located_columns(passthrough, chosen.num_rows, head, tail)
+    table = located_columns(passthrough, chosen.num_rows, head, tail)
+    if carry is None:
+        return table
+    again = _zarr_locations.select(
+        candidates, _positions(candidates, values, options), locations, options.neighbours, options.valid, False
+    )
+    # the same rows in the same order: the value of this run is the position of the candidate each row chose
+    index = pc.take(candidates.index, again.column("value").cast(pa.int64()))
+    return _carried(table, carry, index)
+
+
+def _positions(candidates: _zarr_locations.Candidates, values: Any, options: LocationOptions) -> pa.Array:
+    """The position of every candidate as its value, missing where its real value is (only ``nearest="valid"`` skips
+    missing values, so only then does the choice depend on them): `select` on these gives the candidate each row chose."""
+    n = len(candidates.index)
+    positions = pa.array([], pa.float64())
+    if n:
+        ones = pa.repeat(pa.scalar(1.0, pa.float64()), n)
+        positions = pc.call_function("subtract", [pc.call_function("cumulative_sum", [ones]), 1.0])
+    if options.valid and values is not None:
+        floats = values.cast(pa.float64())
+        not_nan = pc.call_function("invert", [pc.call_function("is_nan", [floats])])
+        present = pc.call_function("and_kleene", [pc.call_function("is_valid", [floats]), not_nan])
+        positions = pc.call_function("if_else", [present, positions, pa.scalar(None, pa.float64())])
+    return positions
 
 
 def location_zones(table: pa.Table) -> tuple[pa.Array, pa.Array]:

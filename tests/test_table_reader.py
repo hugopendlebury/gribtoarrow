@@ -420,10 +420,10 @@ def test_a_dataset_reads_only_the_columns_it_needs(tmp_path, gep):
 
 
 def test_bad_tables():
-    with pytest.raises(ValueError, match="grid coordinate columns"):
+    with pytest.raises(ValueError, match="grid coordinate"):
         TableReader(pa.table({"a": [1.0], "Values": [1.0]}))
-    with pytest.raises(ValueError, match="value column"):
-        TableReader(pa.table({"Latitudes": [1.0], "Longitudes": [1.0]}))
+    # a table without a value column is allowed (see test_table_columns.py)
+    TableReader(pa.table({"Latitudes": [1.0], "Longitudes": [1.0]}))
     with pytest.raises(ValueError, match="radius"):
         TableReader(pa.table({"latitude": [1.0], "longitude": [1.0], "value": [1.0]}), radius=-1)
 

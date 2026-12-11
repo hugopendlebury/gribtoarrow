@@ -52,6 +52,7 @@ from ._remote import RangeRequestError
 from ._settings import Setting, get_defaults, set_defaults, settings
 from ._summary import Summary
 from ._table import TableField, TableReader
+from ._table_requirements import TableCheck
 from ._thermo import (
     apparent_temperature,
     apparent_temperature_fields,
@@ -113,6 +114,7 @@ __all__ = [
     "RangeRequestError",
     "Summary",
     "TableField",
+    "TableCheck",
     "TableReader",
     "UnableToCreateArrowTableReaderException",
     "ZarrField",
