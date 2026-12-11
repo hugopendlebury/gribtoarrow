@@ -2,10 +2,12 @@
 //
 // For every cell of a structured grid, the polygon of the cell (the corners of cellbounds::curvilinearCorners, edges
 // densified linearly in lat / lon) is intersected with the H3 hexagons that may overlap it. The intersection is done
-// per cell in a Lambert azimuthal equal-area projection centred on the cell (sphere of radius 6371.0088 km): the
-// projection conserves area, so the shoelace area of the clipped polygon is the area on the sphere. The overlaps are
-// kept as a sparse matrix (CSR by hexagon) that is applied to any number of value arrays.
+// per cell in the gnomonic projection centred on the cell, which maps great circles to straight lines: the edges of
+// a hexagon (great circle arcs) are exactly straight, convex hexagons are exact convex clip polygons, and the area of
+// a clipped polygon is its area on the sphere (radius 6371.0088 km), found from its vertices as a spherical polygon.
+// The overlaps are kept as a sparse matrix (CSR by hexagon) that is applied to any number of value arrays.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -40,8 +42,7 @@ constexpr double kEarthRadiusKm = 6371.0088;
 constexpr double kH3RadiusKm = 6371.007180918475;
 constexpr double kAreaScale = (kEarthRadiusKm / kH3RadiusKm) * (kEarthRadiusKm / kH3RadiusKm);
 constexpr double kPi = 3.14159265358979323846264338327950288;
-constexpr double kSegmentRad = 0.25 * kDegToRad;      // densification step of the hexagon edges (great circles)
-constexpr double kCellSegmentRad = 0.1 * kDegToRad;   // and of the cell edges (parallels are not great circles)
+constexpr double kCellSegmentRad = 0.05 * kDegToRad;  // densification step of the cell edges (parallels are not great circles)
 constexpr int kMaxCellSegments = 64;
 constexpr size_t kHexCacheLimit = 40000;
 
@@ -65,7 +66,7 @@ inline V3 normalised(const V3& a) {
     return n > 0.0 ? V3{a.x / n, a.y / n, a.z / n} : a;
 }
 
-// The Lambert azimuthal equal-area projection centred on the unit vector c (e east, n north of it)
+// The gnomonic projection centred on the unit vector c (e east, n north of it)
 struct Projection {
     V3 c, e, n;
     explicit Projection(const V3& centre) : c(centre) {
@@ -73,15 +74,33 @@ struct Projection {
         e = rho > 1e-12 ? V3{-c.y / rho, c.x / rho, 0.0} : V3{1.0, 0.0, 0.0};
         n = cross(c, e);
     }
-    // false for a point (nearly) opposite to the centre, where the projection is singular
+    // false for a point too far from the centre (the projection leaves the plane at 90 degrees)
     bool project(const V3& v, P2& out) const {
-        const double d = 1.0 + dot(v, c);
-        if (d < 1e-9) {
+        const double w = dot(v, c);
+        if (w < 1e-3) {
             return false;
         }
-        const double k = kEarthRadiusKm * std::sqrt(2.0 / d);
-        out = P2{k * dot(v, e), k * dot(v, n)};
+        out = P2{dot(v, e) / w, dot(v, n) / w};
         return true;
+    }
+    V3 unproject(const P2& p) const {
+        const double k = 1.0 / std::sqrt(1.0 + p.x * p.x + p.y * p.y);
+        return V3{(c.x + p.x * e.x + p.y * n.x) * k, (c.y + p.x * e.y + p.y * n.y) * k, (c.z + p.x * e.z + p.y * n.z) * k};
+    }
+    // the area on the sphere of radius kEarthRadiusKm of the polygon p of this projection (geodesic edges)
+    double area(const std::vector<P2>& p) const {
+        if (p.size() < 3) {
+            return 0.0;
+        }
+        const V3 a = unproject(p[0]);
+        double sum = 0.0;
+        V3 prev = unproject(p[1]);
+        for (size_t i = 2; i < p.size(); ++i) {
+            const V3 next = unproject(p[i]);
+            sum += 2.0 * std::atan2(dot(a, cross(prev, next)), 1.0 + dot(a, prev) + dot(prev, next) + dot(next, a));
+            prev = next;
+        }
+        return std::fabs(sum) * kEarthRadiusKm * kEarthRadiusKm;
     }
 };
 
@@ -104,8 +123,8 @@ struct Box {
     bool disjoint(const Box& o) const { return o.x0 > x1 || o.x1 < x0 || o.y0 > y1 || o.y1 < y0; }
 };
 
-// Sutherland-Hodgman: `subject` clipped by the convex counter-clockwise `clip`; the area of the result
-double clippedArea(const std::vector<P2>& subject, const std::vector<P2>& clip, std::vector<P2>& a, std::vector<P2>& b) {
+// Sutherland-Hodgman: `subject` clipped by the convex counter-clockwise `clip`; the result is left in `a`
+void clipPolygon(const std::vector<P2>& subject, const std::vector<P2>& clip, std::vector<P2>& a, std::vector<P2>& b) {
     a = subject;
     for (size_t k = 0; k < clip.size() && !a.empty(); ++k) {
         const P2 p = clip[k], q = clip[(k + 1) % clip.size()];
@@ -130,88 +149,110 @@ double clippedArea(const std::vector<P2>& subject, const std::vector<P2>& clip, 
         }
         a.swap(b);
     }
-    return a.size() < 3 ? 0.0 : std::fabs(signedArea(a));
 }
 
 inline double turn(const P2& a, const P2& b, const P2& c) { return (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x); }
 
-// A hexagon crossing an edge of the icosahedron can be slightly concave (its edges bend where they cross it), and
-// Sutherland-Hodgman needs a convex clip polygon: such a counter-clockwise polygon is cut into triangles (ears)
-bool isConvex(const std::vector<P2>& p, double tolerance) {
-    for (size_t i = 0; i < p.size(); ++i) {
-        if (turn(p[i], p[(i + 1) % p.size()], p[(i + 2) % p.size()]) < -tolerance) {
-            return false;
-        }
-    }
-    return true;
-}
-
-void earClip(const std::vector<P2>& poly, std::vector<std::vector<P2>>& triangles) {
+// Ear clipping of the simple counter-clockwise polygon `poly`: triples of vertex indices
+void earClip(const std::vector<P2>& poly, std::vector<std::array<size_t, 3>>& triangles) {
     std::vector<size_t> idx(poly.size());
     for (size_t i = 0; i < idx.size(); ++i) {
         idx[i] = i;
     }
     triangles.clear();
-    size_t guard = 0;
-    while (idx.size() > 3 && guard++ < poly.size() * poly.size() + 8) {
+    while (idx.size() > 3) {
         bool clipped = false;
-        for (size_t k = 0; k < idx.size(); ++k) {
-            const P2 &a = poly[idx[(k + idx.size() - 1) % idx.size()]], &b = poly[idx[k]], &c = poly[idx[(k + 1) % idx.size()]];
-            const double t = turn(a, b, c);
-            if (t <= 0.0) {
+        for (size_t k = 0; k < idx.size() && !clipped; ++k) {
+            const size_t ia = idx[(k + idx.size() - 1) % idx.size()], ib = idx[k], ic = idx[(k + 1) % idx.size()];
+            const P2 &a = poly[ia], &b = poly[ib], &c = poly[ic];
+            if (turn(a, b, c) <= 0.0) {
                 continue;
             }
             bool empty = true;
             for (size_t m = 0; m < idx.size() && empty; ++m) {
-                const P2& q = poly[idx[m]];
-                if (&q == &a || &q == &b || &q == &c) {
+                if (idx[m] == ia || idx[m] == ib || idx[m] == ic) {
                     continue;
                 }
-                empty = !(turn(a, b, q) >= 0.0 && turn(b, c, q) >= 0.0 && turn(c, a, q) >= 0.0);
+                const P2& q = poly[idx[m]];
+                empty = !(turn(a, b, q) > 0.0 && turn(b, c, q) > 0.0 && turn(c, a, q) > 0.0);
             }
             if (empty) {
-                triangles.push_back({a, b, c});
+                triangles.push_back({ia, ib, ic});
                 idx.erase(idx.begin() + static_cast<std::ptrdiff_t>(k));
                 clipped = true;
-                break;
             }
         }
-        if (!clipped) {  // collinear / degenerate leftovers: drop a vertex with no turn, else give up
-            bool dropped = false;
-            for (size_t k = 0; k < idx.size() && !dropped; ++k) {
-                if (turn(poly[idx[(k + idx.size() - 1) % idx.size()]], poly[idx[k]], poly[idx[(k + 1) % idx.size()]]) == 0.0) {
-                    idx.erase(idx.begin() + static_cast<std::ptrdiff_t>(k));
-                    dropped = true;
+        if (!clipped) {
+            // no ear (a nearly flat polygon): drop the vertex that turns the least, its triangle has no area to speak of
+            size_t flattest = 0;
+            double least = 1e300;
+            for (size_t k = 0; k < idx.size(); ++k) {
+                const double t = std::fabs(turn(poly[idx[(k + idx.size() - 1) % idx.size()]], poly[idx[k]], poly[idx[(k + 1) % idx.size()]]));
+                if (t < least) {
+                    least = t;
+                    flattest = k;
                 }
             }
-            if (!dropped) {
-                break;
-            }
+            idx.erase(idx.begin() + static_cast<std::ptrdiff_t>(flattest));
         }
     }
     if (idx.size() == 3) {
-        triangles.push_back({poly[idx[0]], poly[idx[1]], poly[idx[2]]});
+        triangles.push_back({idx[0], idx[1], idx[2]});
     }
 }
 
-// The boundary of a hexagon as unit vectors, every edge along the great circle in steps of at most kSegmentRad
-void hexBoundary(H3Index cell, std::vector<V3>& out) {
+// A hexagon as convex pieces, each a polygon of unit vectors whose edges are great circle arcs (the edges of an H3 cell
+// are). A cell crossing an edge of the icosahedron bends where it crosses it and can be concave, and Sutherland-Hodgman
+// needs a convex clip polygon: such a cell is cut into triangles.
+void hexPieces(H3Index cell, std::vector<std::vector<V3>>& pieces) {
+    pieces.clear();
     CellBoundary bnd;
-    out.clear();
-    if (gta_h3_cellToBoundary(cell, &bnd) != E_SUCCESS) {
+    if (gta_h3_cellToBoundary(cell, &bnd) != E_SUCCESS || bnd.numVerts < 3) {
         return;
     }
+    std::vector<V3> corners;
+    V3 centre{0, 0, 0};
     for (int i = 0; i < bnd.numVerts; ++i) {
-        const LatLng& la = bnd.verts[i];
-        const LatLng& lb = bnd.verts[(i + 1) % bnd.numVerts];
-        const V3 a = unitVector(la.lat, la.lng), b = unitVector(lb.lat, lb.lng);
-        const V3 d{b.x - a.x, b.y - a.y, b.z - a.z};
-        const double angle = 2.0 * std::asin(std::min(1.0, 0.5 * std::sqrt(dot(d, d))));
-        const int m = std::max(1, static_cast<int>(std::ceil(angle / kSegmentRad)));
-        for (int t = 0; t < m; ++t) {
-            const double f = static_cast<double>(t) / m;
-            out.push_back(t == 0 ? a : normalised(V3{a.x + f * d.x, a.y + f * d.y, a.z + f * d.z}));
-        }
+        corners.push_back(unitVector(bnd.verts[i].lat, bnd.verts[i].lng));
+        centre = V3{centre.x + corners.back().x, centre.y + corners.back().y, centre.z + corners.back().z};
+    }
+    centre = normalised(centre);
+    const size_t n = corners.size();
+    double orientation = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        orientation += dot(cross(corners[i], corners[(i + 1) % n]), centre);
+    }
+    const double sign = orientation < 0.0 ? -1.0 : 1.0;
+    bool concave = false;
+    for (size_t i = 0; i < n && !concave; ++i) {
+        const V3 &a = corners[i], &b = corners[(i + 1) % n], &c = corners[(i + 2) % n];
+        const V3 ab{b.x - a.x, b.y - a.y, b.z - a.z}, bc{c.x - b.x, c.y - b.y, c.z - b.z};
+        const double scale = std::sqrt(dot(ab, ab) * dot(bc, bc));
+        concave = scale > 0.0 && sign * dot(cross(a, b), c) / scale < -1e-10;
+    }
+    if (!concave) {
+        pieces.push_back(corners);
+        return;
+    }
+    // the gnomonic projection about the centre maps great circles to straight lines: cut the polygon there
+    const Projection frame(centre);
+    std::vector<P2> flat;
+    for (const V3& v : corners) {
+        const double w = dot(v, centre);
+        flat.push_back(P2{dot(v, frame.e) / w, dot(v, frame.n) / w});
+    }
+    std::vector<size_t> order(n);
+    for (size_t i = 0; i < n; ++i) {
+        order[i] = i;
+    }
+    if (signedArea(flat) < 0.0) {
+        std::reverse(order.begin(), order.end());
+        std::reverse(flat.begin(), flat.end());
+    }
+    std::vector<std::array<size_t, 3>> triangles;
+    earClip(flat, triangles);
+    for (const auto& t : triangles) {
+        pieces.push_back({corners[order[t[0]]], corners[order[t[1]]], corners[order[t[2]]]});
     }
 }
 
@@ -290,10 +331,9 @@ private:
     std::vector<H3Index> candidates_, seeds_;
     std::vector<std::pair<H3Index, double>> found_;
     std::unordered_set<H3Index> done_;
-    std::unordered_map<H3Index, std::vector<V3>> hexCache_;
-    std::vector<V3> boundary_;
+    std::unordered_map<H3Index, std::vector<std::vector<V3>>> hexCache_;
+    std::vector<std::vector<V3>> pieces_;
     std::vector<P2> hexP_, clipA_, clipB_;
-    std::vector<std::vector<P2>> triangles_;
 
     void buildCell(const double* cLat, const double* cLon) {
         cellV_.clear();
@@ -329,16 +369,15 @@ private:
                 cellBox_.add(p);
             }
         }
-        maxExtentKm_ = std::max(cellBox_.x1 - cellBox_.x0, cellBox_.y1 - cellBox_.y0);
+        maxExtentKm_ = std::max(cellBox_.x1 - cellBox_.x0, cellBox_.y1 - cellBox_.y0) * kEarthRadiusKm;
         if (cellP_.size() < 3) {
             cellArea_ = 0.0;
             return;
         }
-        const double s = signedArea(cellP_);
-        if (s < 0.0) {
+        if (signedArea(cellP_) < 0.0) {
             std::reverse(cellP_.begin(), cellP_.end());
         }
-        cellArea_ = std::fabs(s);
+        cellArea_ = proj_->area(cellP_);
     }
 
     void addCandidate(H3Index h) {
@@ -414,7 +453,7 @@ private:
         return true;
     }
 
-    const std::vector<V3>& hexVectors(H3Index h) {
+    const std::vector<std::vector<V3>>& hexVectors(H3Index h) {
         auto it = hexCache_.find(h);
         if (it != hexCache_.end()) {
             return it->second;
@@ -422,8 +461,8 @@ private:
         if (hexCache_.size() >= kHexCacheLimit) {
             hexCache_.clear();
         }
-        hexBoundary(h, boundary_);
-        return hexCache_.emplace(h, boundary_).first->second;
+        hexPieces(h, pieces_);
+        return hexCache_.emplace(h, pieces_).first->second;
     }
 
     // Intersects the pending candidates with the cell; returns the sum of the overlaps found
@@ -433,36 +472,28 @@ private:
             if (!done_.insert(h).second) {
                 continue;
             }
-            const std::vector<V3>& vs = hexVectors(h);
-            if (vs.size() < 3) {
-                continue;
-            }
-            hexP_.clear();
-            Box box;
-            bool ok = true;
-            for (const V3& v : vs) {
-                P2 p;
-                if (!proj_->project(v, p)) {
-                    ok = false;
-                    break;
-                }
-                hexP_.push_back(p);
-                box.add(p);
-            }
-            if (!ok || box.disjoint(cellBox_)) {
-                continue;
-            }
-            if (signedArea(hexP_) < 0.0) {
-                std::reverse(hexP_.begin(), hexP_.end());
-            }
             double overlap = 0.0;
-            if (isConvex(hexP_, 1e-9 * hexEdgeKm_ * hexEdgeKm_)) {
-                overlap = clippedArea(cellP_, hexP_, clipA_, clipB_);
-            } else {
-                earClip(hexP_, triangles_);
-                for (const auto& tri : triangles_) {
-                    overlap += clippedArea(cellP_, tri, clipA_, clipB_);
+            for (const std::vector<V3>& piece : hexVectors(h)) {
+                hexP_.clear();
+                Box box;
+                bool ok = piece.size() >= 3;
+                for (const V3& v : piece) {
+                    P2 p;
+                    if (!ok || !proj_->project(v, p)) {
+                        ok = false;
+                        break;
+                    }
+                    hexP_.push_back(p);
+                    box.add(p);
                 }
+                if (!ok || box.disjoint(cellBox_)) {
+                    continue;
+                }
+                if (signedArea(hexP_) < 0.0) {
+                    std::reverse(hexP_.begin(), hexP_.end());
+                }
+                clipPolygon(cellP_, hexP_, clipA_, clipB_);
+                overlap += proj_->area(clipA_);
             }
             if (overlap > 0.0) {
                 found_.emplace_back(h, overlap);

@@ -979,12 +979,12 @@ cell area. `with_h3(..., method="bilinear")` averages the four nearest grid poin
 | 5 | 9.9 km | 253 km2 |
 | 6 | 3.7 km | 36 km2 |
 
-**Conservative remapping (C).** Every grid cell is intersected with the hexagons that overlap it (on a sphere, with the
-areas of a Lambert equal-area projection of each cell), and a hexagon gets `sum(v * w) / sum(w)` over the cells with a value,
+**Conservative remapping (C).** Every grid cell is intersected with the hexagons that overlap it (on a sphere, in the gnomonic
+projection of each cell, where the hexagon edges are straight), and a hexagon gets `sum(v * w) / sum(w)` over the cells with a value,
 `w` being the area of the overlap. Columns of the table: the identifying columns of the message, `Latitudes` / `Longitudes`
 (`latitude` / `longitude` with `names="v1"`: the centre of the hexagon), `Values`, `coverage` and `h3`; one row per hexagon
 that overlaps the grid, sorted by `h3` within a message. `coverage` is the area of the cells with a value inside the hexagon
-divided by the area of the hexagon: 1 inside the grid (to about 1e-6: it is not clamped, so that totals stay exact), less at the edge of a regional grid and wherever values are missing.
+divided by the area of the hexagon: 1 inside the grid (to about 1e-10: it is not clamped, so that totals stay exact), less at the edge of a regional grid and wherever values are missing.
 A hexagon whose cells are all missing has a null value and coverage 0. Summed over the hexagons,
 `value * coverage * cell_area_km2(h3)` equals the sum of `value * cell area` over the cells (to better than 1e-9), so totals
 are conserved; the areas are on a sphere of radius 6371.0088 km (`h3.cell_area_km2` gives the hexagons'). Use a hexagon
@@ -997,9 +997,9 @@ cores (`scripts/bench_h3_conservative.py`):
 
 | H3 resolution | hexagons | weights | memory | build (cold) | apply (per message) |
 |---|---|---|---|---|---|
-| 3 | 41,162 | 1,579,672 | 21 MB | 0.8 s | 3 ms |
+| 3 | 41,162 | 1,579,673 | 21 MB | 0.6 s | 3 ms |
 | 4 | 288,122 | 2,650,550 | 43 MB | 1.0 s | 5 ms |
-| 5 | 2,016,842 | 6,557,498 | 159 MB | 3.6 s | 17 ms |
+| 5 | 2,016,842 | 6,557,494 | 159 MB | 3.8 s | 17 ms |
 
 ```sql
 -- DuckDB: INSTALL h3 FROM community; LOAD h3;

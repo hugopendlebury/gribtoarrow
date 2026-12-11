@@ -141,14 +141,6 @@ def test_each_cell_is_covered_by_its_whole_area_on_a_regional_grid():
     assert np.max(np.abs(got / expected - 1)) < 1e-6
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: per-cell overlaps do not add up to the exact cell area on the 0.5 degree global grid at resolution 2: "
-        "28 of 259920 cells are off by more than 1e-6 (max 1.37e-5, the cell at the poles / high latitudes), so the "
-        "weights are not complete to the 1e-6 the plan asks for"
-    ),
-)
 def test_each_cell_is_covered_by_its_whole_area_at_resolution_2():
     lat = _points(GEP)["Latitudes"].to_numpy()
     expected = _cell_areas(lat, 0.5, 0.5)
@@ -156,13 +148,6 @@ def test_each_cell_is_covered_by_its_whole_area_at_resolution_2():
     assert np.max(np.abs(got / expected - 1)) < 1e-6
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: at resolution 0 the global weights sum to 4piR^2 * (1 - 6.5e-6), not to 1e-6 (the plan asks for 1e-6); "
-        "the pentagon coverage is 0.9999898 (off by 1.02e-5, COVERAGE_TOL is 1e-5): the coarse hexagons lose area"
-    ),
-)
 def test_coarsest_resolution_is_complete():
     total = sum(_weights_table(GLOBAL, 0)["overlap_km2"].to_pylist())
     assert total == pytest.approx(EARTH_KM2, rel=1e-6)
@@ -512,14 +497,6 @@ def test_to_table_values_are_remap_conservative_values():
     assert table["coverage"].to_pylist() == ref["coverage"].to_pylist()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: longitudes= is ignored for the hexagon centres: with longitudes='file' on the 0..359.5 grid the point "
-        "table gives Longitudes in [0, 359.5] but the conservative table gives [-179.97, 179.94] (the normalised "
-        "H3 centres)"
-    ),
-)
 def test_longitudes_file_is_applied_to_the_conservative_centres_as_to_points():
     points = GribReader(GEP).to_table(h3_resolution=2, longitudes="file")
     conservative = GribReader(GEP).to_table(h3_resolution=2, h3_method="conservative", longitudes="file")

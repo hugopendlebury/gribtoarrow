@@ -2085,7 +2085,12 @@ class _BaseReader(Generic[_F]):
         identity = [c for c in table.column_names if c not in self._GRID_COLUMNS]
         repeated = table.select(identity).take(pa.repeat(pa.scalar(0, pa.int64()), hexagons.num_rows))
         names = {"latitude": "Latitudes", "longitude": "Longitudes", "value": "Values"}
+        centres = hexagons.column("longitude")
+        if (_h3.pc.max(table.column("Longitudes")).as_py() or 0.0) > 180.0:
+            # the file stores longitudes in 0..360: the centres are given as the grid points are (longitudes="file")
+            centres = _h3.pc.if_else(_h3.pc.less(centres, 0.0), _h3.pc.add(centres, 360.0), centres)
         columns = [(names[c], hexagons.column(c)) for c in ("latitude", "longitude", "value")]
+        columns[1] = ("Longitudes", centres)
         columns += [("coverage", hexagons.column("coverage")), ("h3", hexagons.column("h3"))]
         for name, column in columns:
             repeated = repeated.append_column(name, column)
