@@ -627,6 +627,21 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
     though, and how far apart they are depends on the shape of the day's curve. It is named `midrange_<variable>`
     with a null `parameterId` (no ecCodes parameter is a midrange), `stepType` `midrange`.
   - **Days.** `interval=24` windows start at the run's start: UTC days for a 00 UTC run, not local days.
+- **Degree days.** `degree_days("2t", kind="heating" | "cooling" | "both", base=18.0, base_units="degC" | "degF" | "K",
+  method="time" | "midrange")` and `time_degree_days` / `time_degree_days_fields` turn each daily mean `T` into
+  `max(0, base - T)` (heating) or `max(0, T - base)` (cooling), for every kind of source:
+
+  ```python
+  hdd = gta.time_degree_days("ecmwf.grib2", "2t", kind="heating")                             # hdd_2t, base 18 degC
+  cdd = gta.time_degree_days(gfs, "2t", kind="cooling", base=65, base_units="degF", method="midrange")   # cdd_2t
+  ```
+
+  The windows must be exactly 24 hours (`interval=24` of hourly steps, the default), the mean is that of
+  `method=` as above, and the source must be in K (a table or Parquet dataset has no units and is taken as K). The
+  base is converted to K; `units` is `K day` (a K day is a degC day), or `degF day` for `base_units="degF"`, where the
+  result is multiplied by 9/5. No ecCodes parameter is a degree day, so the fields are named `hdd_<variable>` /
+  `cdd_<variable>` with a null `parameterId` and `stepType` `degree_days`. Degree days are per day: sum them for
+  longer periods, as the `max(0, ...)` means the mean over a week does not give the week's degree days.
 - **Zarr.** The other fields of a window are the same array at other lead times. When the store does not record where
   a window starts, `window="since_start"`, `"per_step"` or `"buckets:N"` says how it accumulates.
 - **Tables.** `deaccumulate(table, "tp")` takes a `to_table()` result with the `startStep` column (several files
@@ -1661,7 +1676,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
   applied before decoding: to the coordinates of a Zarr store, and to the message metadata for GRIB (`GribReader.where`, new). `sel`
   selects Zarr dimensions by coordinate value.
 - **Time windows:** fields have `start_step` and `step_type` (`instant`, `accum`, `avg`, `max`, `min`: ecCodes `startStep` / `stepType`, or CF `cell_methods` / cfgrib's `GRIB_stepType` on Zarr), and `GribMessage.get_step_range()` gives the `stepRange` (`0-6`). `to_table` / `to_parquet` have a new `startStep` column after `step`, so a `0-6` and a `5-6` accumulation with the same end step can be told apart, and `where(step_type="accum")` / `where(start_step=...)` select on them before decoding. `step` is the end of the window.
-- **De-accumulation:** `reader.with_derived(gta.deaccumulated("tp"))` yields the amount in each window next to the messages, whether the file has run totals (ECMWF), 6 hour buckets (GFS, finding the previous step's file in the same directory) or both (HRRR). It streams, decoding each derived field's inputs by byte offset only when asked, and never differences across a missing step (`on_gap=`). `averaged` and `combined_extremes` do the same for means and max / min. `deaccumulate`, `time_mean` and `time_extremes` collect the derived fields into a table. `time_mean(source, "2t", interval=24, method="time" | "midrange" | "both")` gives daily mean temperature as the time mean of the instantaneous fields (`avg_2t`), as `(max + min) / 2` of the max / min fields (`midrange_2t`), or both. See "Accumulations, time means and extremes".
+- **De-accumulation:** `reader.with_derived(gta.deaccumulated("tp"))` yields the amount in each window next to the messages, whether the file has run totals (ECMWF), 6 hour buckets (GFS, finding the previous step's file in the same directory) or both (HRRR). It streams, decoding each derived field's inputs by byte offset only when asked, and never differences across a missing step (`on_gap=`). `averaged` and `combined_extremes` do the same for means and max / min. `deaccumulate`, `time_mean` and `time_extremes` collect the derived fields into a table. `time_mean(source, "2t", interval=24, method="time" | "midrange" | "both")` gives daily mean temperature as the time mean of the instantaneous fields (`avg_2t`), as `(max + min) / 2` of the max / min fields (`midrange_2t`), or both. See "Accumulations, time means and extremes". `degree_days` / `time_degree_days` turn the daily mean temperature into heating or cooling degree days (`hdd_2t`, `cdd_2t`) for any base in degC, degF or K.
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".

@@ -33,6 +33,7 @@ from ._derived import (
     averaged,
     combined_extremes,
     deaccumulated,
+    degree_days,
 )
 from ._longitudes import get_longitudes, longitudes, set_longitudes
 from ._names import column_names, get_column_names, set_column_names
@@ -44,6 +45,8 @@ from ._wind import rotate_wind, wind, wind_fields, wind_from_components
 from ._windows import (
     deaccumulate,
     deaccumulate_fields,
+    time_degree_days,
+    time_degree_days_fields,
     time_extremes,
     time_extremes_fields,
     time_mean,
@@ -98,6 +101,9 @@ __all__ = [
     "deaccumulate",
     "deaccumulate_fields",
     "deaccumulated",
+    "degree_days",
+    "time_degree_days",
+    "time_degree_days_fields",
     "time_extremes",
     "time_extremes_fields",
     "time_mean",
