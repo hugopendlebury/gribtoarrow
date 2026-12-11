@@ -38,7 +38,7 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _longitudes, _names, _rates
+from . import _longitudes, _means, _names, _rates
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
@@ -114,6 +114,7 @@ class _Output:
     terms: tuple[tuple[_Field, float], ...]  # (field, weight); weights are of mean * length for avg
     template: _Field | None  # the field whose coordinates and identity the output takes (None: a gap with no field)
     missing: bool = False  # a window the fields can't give (a gap): no terms
+    split: int = 0  # midrange: the terms before this are the max fields, the others the min fields
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -282,17 +283,118 @@ def _plan_series(fields: list[_Field], interval: int | None, cumulative: bool) -
     return outputs
 
 
-def _plan(fields: list[_Field], interval: int | None, cumulative: bool, on_gap: OnGap) -> list[_Output]:
+def _instant_targets(steps: list[int], interval: int | None, cumulative: bool) -> list[tuple[int, int]]:
+    first, last = steps[0], steps[-1]
+    if interval is None:
+        return [(first, b) for b in steps[1:]] if cumulative else list(zip(steps, steps[1:]))
+    ends = range(first + interval, last + 1, interval)
+    return [(first, b) for b in ends] if cumulative else [(b - interval, b) for b in ends]
+
+
+def _plan_instants(fields: list[_Field], interval: int | None, cumulative: bool) -> list[_Output]:
+    """The time means of a series of instantaneous fields (``2t`` every hour) over windows, by the trapezoidal rule:
+    each step between two fields counts their average, so uneven steps (hourly, then 3 hourly) are weighted by the
+    time they cover. A window needs a field at its start and its end; in between, the fields there are are used (a
+    missing step in the middle is bridged linearly)."""
+    label = _describe(fields[0].series)
+    at: dict[int, _Field] = {}
+    for field in fields:
+        if field.end in at:
+            raise ValueError(
+                f"{label}: several fields have the step {field.end}, so which to use is ambiguous (the same file "
+                "given twice, or an ensemble read without its member?)"
+            )
+        at[field.end] = field
+    steps = sorted(at)
+    if len(steps) < 2:
+        return []
+    outputs: list[_Output] = []
+    for a, b in _instant_targets(steps, interval, cumulative):
+        if a not in at or b not in at:
+            ending = at.get(b)
+            outputs.append(_Output(fields[0].series, "avg", a, b, (), ending, missing=True))
+            continue
+        inside = [s for s in steps if a <= s <= b]
+        weights: dict[int, float] = collections.defaultdict(float)
+        for s0, s1 in zip(inside, inside[1:]):
+            weights[s0] += (s1 - s0) / 2
+            weights[s1] += (s1 - s0) / 2
+        terms = tuple((at[s], weights[s]) for s in inside)
+        outputs.append(_Output(fields[0].series, "avg", a, b, terms, at[b]))
+    return outputs
+
+
+def _plan_midrange(highs: list[_Field], lows: list[_Field], interval: int | None, cumulative: bool) -> list[_Output]:
+    """(max + min) / 2 over windows: the max fields and the min fields of a variable are combined over each window
+    (as `_plan_series` does for max / min; without interval or cumulative, the windows as stored), then paired."""
+    Terms = tuple[tuple[_Field, float], ...]
+
+    def windows(fields: list[_Field]) -> dict[tuple[int, int], Terms | None]:
+        if not fields:
+            return {}
+        if interval is None and not cumulative:
+            exact: dict[tuple[int, int], Terms | None] = {}
+            for field in fields:
+                if (field.start, field.end) in exact:
+                    raise ValueError(
+                        f"{_describe(field.series)}: several {field.statistic} fields have the window {field.window}, "
+                        "so which to use is ambiguous"
+                    )
+                exact[(field.start, field.end)] = ((field, 1.0),)
+            return exact
+        return {(o.start, o.end): (None if o.missing else o.terms) for o in _plan_series(fields, interval, cumulative)}
+
+    high, low = windows(highs), windows(lows)
+    every = highs + lows
+    series = every[0].series[:7] + ("midrange",)
+    outputs: list[_Output] = []
+    for a, b in sorted(set(high) | set(low)):
+        h, lo = high.get((a, b)), low.get((a, b))
+        if not h or not lo:
+            ending = [f for f in every if f.end == b]
+            outputs.append(_Output(series, "midrange", a, b, (), ending[0] if ending else None, missing=True))
+            continue
+        terms = h + lo
+        ends = [f for f, _ in terms if f.end == b]
+        template = ends[0] if ends else max((f for f, _ in terms), key=lambda f: f.end)
+        outputs.append(_Output(series, "midrange", a, b, terms, template, split=len(h)))
+    return outputs
+
+
+def group_key(field: _Field, midrange: bool) -> tuple[Any, ...]:
+    """The fields planned together: a series, or for a midrange the max and min series of a variable."""
+    return field.series[:7] if midrange else field.series
+
+
+def plans(field: _Field) -> bool:
+    """Whether a field takes part in a plan: a 0-0 window (step 0 of a run total) holds nothing."""
+    return field.end > field.start or field.statistic == "instant"
+
+
+def plan_group(fields: list[_Field], interval: int | None, cumulative: bool, midrange: bool) -> list[_Output]:
+    """The output windows of the fields of one `group_key`, gaps included (``missing``)."""
+    if midrange:
+        highs = [f for f in fields if f.statistic == "max"]
+        lows = [f for f in fields if f.statistic == "min"]
+        return _plan_midrange(highs, lows, interval, cumulative)
+    if fields[0].statistic == "instant":
+        return _plan_instants(fields, interval, cumulative)
+    return _plan_series(fields, interval, cumulative)
+
+
+def _plan(
+    fields: list[_Field], interval: int | None, cumulative: bool, on_gap: OnGap, midrange: bool = False
+) -> list[_Output]:
     if interval is not None and (not isinstance(interval, int) or isinstance(interval, bool) or interval < 1):
         raise ValueError(f"interval must be a positive whole number of steps, not {interval!r}")
     _check_on_gap(on_gap)
     by_series: dict[tuple[Any, ...], list[_Field]] = {}
     for field in fields:
-        if field.end > field.start:  # a 0-0 window (step 0 of a run total) holds nothing
-            by_series.setdefault(field.series, []).append(field)
+        if plans(field):
+            by_series.setdefault(group_key(field, midrange), []).append(field)
     outputs: list[_Output] = []
     for series_fields in by_series.values():
-        for output in _plan_series(series_fields, interval, cumulative):
+        for output in plan_group(series_fields, interval, cumulative, midrange):
             if output.missing and output.template is None:
                 # a gap needs a field of the series for its coordinates and identity: the nearest one
                 nearest = min(series_fields, key=lambda f: abs(f.end - output.end))
@@ -355,6 +457,12 @@ def _combined_values(output: _Output, tables: list[pa.Table], n: int, *, rate: b
     the window length), or the max / min; nulls for a gap."""
     if output.missing:
         return pa.nulls(n, pa.float64())
+    if output.statistic == "midrange":
+        arrays = [_values(t) for t in tables]
+        highs, lows = arrays[: output.split], arrays[output.split :]
+        high = highs[0] if len(highs) == 1 else pc.max_element_wise(*highs, skip_nulls=False)
+        low = lows[0] if len(lows) == 1 else pc.min_element_wise(*lows, skip_nulls=False)
+        return pc.divide(pc.add(high, low), pa.scalar(2.0, pa.float64()))
     if output.statistic in ("max", "min"):
         arrays = [_values(t) for t in tables]
         combine = pc.max_element_wise if output.statistic == "max" else pc.min_element_wise
@@ -387,6 +495,22 @@ def rate_of(output: _Output) -> _rates.Rate | None:
     return _rates.of(output.template.param_id)
 
 
+def renamed(output: _Output, rate: bool) -> tuple[str, int | None] | None:
+    """The ``shortName`` and ``paramId`` an output takes instead of its source's, or None to keep them: ecCodes'
+    parameter for a rate (`_rates`) or for the time mean of an instantaneous variable (`_means`); for a midrange
+    ``midrange_<variable>``, which no ecCodes parameter is (so no paramId)."""
+    if output.statistic == "midrange":
+        return f"midrange_{output.series[0]}", None
+    template = output.template
+    if template is None:
+        return None
+    if output.statistic == "avg" and template.statistic == "instant":
+        mean = _means.of(template.param_id)
+        return None if mean is None else (mean.short_name, mean.param_id)
+    known = rate_of(output) if rate else None
+    return None if known is None else (known.short_name, known.param_id)
+
+
 def _combine(
     output: _Output,
     tables: list[pa.Table],
@@ -400,9 +524,9 @@ def _combine(
         _check_aligned(output, tables)
     values = _combined_values(output, tables, template.num_rows, rate=rate, clip=clip)
     table = _identity(output, template, values)
-    known = rate_of(output) if rate else None
+    known = renamed(output, rate)
     if known is not None:
-        for name, value in (("shortName", known.short_name), ("parameterId", known.param_id)):
+        for name, value in (("shortName", known[0]), ("parameterId", known[1])):
             if name in table.column_names:
                 column_type = table.schema.field(name).type
                 if pa.types.is_dictionary(column_type):
@@ -485,7 +609,7 @@ _TABLE_KEYS = (
 )  # fmt: skip
 
 
-def _scan_table(table: pa.Table, statistic: str, variable: Any) -> list[_Field]:
+def _scan_table(table: pa.Table, roles: Roles) -> list[_Field]:
     """The fields of a table: its runs of rows with the same identity (as `to_table` writes them)."""
     _check_table_columns(table.column_names)
     keys = [k for k in _TABLE_KEYS if k in table.column_names]
@@ -505,22 +629,28 @@ def _scan_table(table: pa.Table, statistic: str, variable: Any) -> list[_Field]:
     starts = [0, *(i + 1 for i in boundaries)]
     counts = [b - a for a, b in zip(starts, [*starts[1:], n])]
     firsts = table.select(keys).take(pa.array(starts, pa.int64())).to_pylist()
-    wanted = _wanted(variable)
-    fields = [_table_field(first, count, (start, count), statistic, wanted) for first, start, count in zip(firsts, starts, counts)]
+    fields = [_table_field(first, count, (start, count), roles) for first, start, count in zip(firsts, starts, counts)]
     return [f for f in fields if f is not None]
 
 
-def _table_field(
-    identity: dict[str, Any], count: int, locator: Any, statistic: str, wanted: set[str] | None
-) -> _Field | None:
+#: shortName -> (the variable and statistic it is planned under), of a table or Parquet source (see
+#: `Derivation.table_roles`)
+Roles = dict[str, tuple[str, str]]
+
+
+def _table_field(identity: dict[str, Any], count: int, locator: Any, roles: Roles) -> _Field | None:
     """The field of a table (or Parquet) run of ``count`` rows with the identity columns ``identity`` (as `to_table`
     writes them: steps in hours), or None if its variable isn't wanted."""
-    name = identity["shortName"]
-    if wanted is not None and name not in wanted:
+    role = roles.get(identity["shortName"])
+    if role is None:
         return None
+    name, statistic = role
     step, start_step = identity["step"], identity["startStep"]
     if start_step == step:
-        start_step = 0  # a run total stored as an instantaneous field (MetNo): from the start of the run
+        if statistic == "avg":
+            statistic = "instant"  # a sample of an instantaneous variable, averaged over time
+        else:
+            start_step = 0  # a run total stored as an instantaneous field (MetNo): from the start of the run
     valid = identity["datetime"]
     reference = None if valid is None or step is None else valid - datetime.timedelta(hours=step)
     level = identity.get("level")
@@ -549,24 +679,33 @@ def _check_table_columns(names: Iterable[str]) -> None:
 # Table functions
 
 
-def _table_windows(
-    table: pa.Table, variable: Any, statistic: str, interval: int | None, cumulative: bool, on_gap: OnGap,
-    rate: bool, clip_negative: ClipNegative,
-) -> pa.Table:  # fmt: skip
+def _table_windows(table: pa.Table, derivation: Any) -> pa.Table:
     """The windows of a table source (in memory already): planned over its runs of rows, combined from slices."""
-    outputs = _table_outputs(table, variable, statistic, interval, cumulative, on_gap)
-    return _concat(list(_output_tables(outputs, lambda f, whole: table.slice(*f.locator), rate, clip_negative)))
+    outputs = _table_outputs(table, derivation)
+    read = lambda f, whole: table.slice(*f.locator)  # noqa: E731
+    return _concat(list(_output_tables(outputs, read, derivation.rate, derivation.clip_negative)))
 
 
-def _table_outputs(
-    table: pa.Table, variable: Any, statistic: str, interval: int | None, cumulative: bool, on_gap: OnGap
-) -> list[_Output]:
-    if variable is None:
-        raise ValueError("a table does not say which of its fields are accumulated / averaged: name them with variable=")
-    fields = _scan_table(table, statistic, variable)
+def _table_outputs(table: pa.Table, derivation: Any) -> list[_Output]:
+    roles = source_roles(derivation, "a table")
+    fields = _scan_table(table, roles)
     if not fields:
-        raise ValueError(f"no field of {variable!r} found in the table")
-    return _plan(fields, interval, cumulative, on_gap)
+        raise ValueError(f"no field of {_listed(roles)} found in the table")
+    return _plan(fields, derivation.interval, derivation.cumulative, derivation.on_gap, derivation.midrange)
+
+
+def source_roles(derivation: Any, what: str) -> Roles:
+    """The roles of the variables of a table or Parquet source, which must be named."""
+    if derivation.variables is None and not derivation.midrange:
+        raise ValueError(
+            f"{what} does not say which of its fields are accumulated / averaged: name them with variable="
+        )
+    return derivation.table_roles()
+
+
+def _listed(roles: Roles) -> str:
+    names = sorted(roles)
+    return repr(names[0]) if len(names) == 1 else repr(names)
 
 
 def _output_tables(
@@ -725,11 +864,6 @@ def _dispatch(
     derivation: Any,
     *,
     statistic: str,
-    interval: int | None,
-    cumulative: bool,
-    rate: bool,
-    on_gap: OnGap,
-    clip_negative: ClipNegative,
     search: Any,
     max_workers: int | None,
     with_locations: bool | None,
@@ -738,11 +872,18 @@ def _dispatch(
 ) -> pa.Table:
     from . import _parquet_windows
 
+    parts = derivation.expand()
+    in_memory = _is_table(source) or _parquet_windows.parquet_files(source) is not None
+    if len(parts) > 1 and in_memory:  # method="both" (readers expand it in with_derived, reading each file once)
+        tables = [
+            _dispatch(source, variable, part, statistic=statistic, search=search, max_workers=max_workers,
+                      with_locations=with_locations, names=names, longitudes=longitudes)  # fmt: skip
+            for part in parts
+        ]
+        return _concat(tables)
     files = _parquet_windows.parquet_files(source)
     if files is not None:
-        return _parquet_windows.parquet_windows(
-            files, variable, statistic, interval, cumulative, on_gap, rate, clip_negative
-        )
+        return _parquet_windows.parquet_windows(files, derivation)
     if not _is_table(source):
         result = _reader_windows(source, derivation, search, max_workers, with_locations, names, longitudes)
         if result.num_columns == 0:
@@ -751,7 +892,7 @@ def _dispatch(
         return result
     from ._reader import _to_table
 
-    return _table_windows(_to_table(source), variable, statistic, interval, cumulative, on_gap, rate, clip_negative)
+    return _table_windows(_to_table(source), derivation)
 
 
 def _dispatch_fields(
@@ -760,11 +901,6 @@ def _dispatch_fields(
     derivation: Any,
     *,
     statistic: str,
-    interval: int | None,
-    cumulative: bool,
-    rate: bool,
-    on_gap: OnGap,
-    clip_negative: ClipNegative,
     search: Any,
     max_workers: int | None,
     with_locations: bool | None,
@@ -775,17 +911,25 @@ def _dispatch_fields(
     are planned file by file as the iteration reaches them."""
     from . import _parquet_windows
 
+    parts = derivation.expand()
+    in_memory = _is_table(source) or _parquet_windows.parquet_files(source) is not None
+    if len(parts) > 1 and in_memory:  # method="both" (readers expand it in with_derived, reading each file once)
+        streams = [
+            _dispatch_fields(source, variable, part, statistic=statistic, search=search, max_workers=max_workers,
+                             with_locations=with_locations, names=names, longitudes=longitudes)  # fmt: skip
+            for part in parts
+        ]
+        return (table for stream in streams for table in stream)
     files = _parquet_windows.parquet_files(source)
     if files is not None:
-        return _parquet_windows.parquet_window_tables(
-            files, variable, statistic, interval, cumulative, on_gap, rate, clip_negative
-        )
+        return _parquet_windows.parquet_window_tables(files, derivation)
     if _is_table(source):
         from ._reader import _to_table
 
         table = _to_table(source)
-        outputs = _table_outputs(table, variable, statistic, interval, cumulative, on_gap)
-        return _output_tables(outputs, lambda f, whole: table.slice(*f.locator), rate, clip_negative)
+        outputs = _table_outputs(table, derivation)
+        read = lambda f, whole: table.slice(*f.locator)  # noqa: E731
+        return _output_tables(outputs, read, derivation.rate, derivation.clip_negative)
     readers = _source_readers(source)
     naming, lons = _names.resolve(names), _longitudes.resolve(longitudes)
     return _reader_fields(readers, variable, statistic, derivation, search, max_workers, with_locations, naming, lons)
@@ -880,8 +1024,7 @@ def deaccumulate(
         clip_negative=clip_negative,
     )  # fmt: skip
     return _dispatch(
-        source, variable, derivation, statistic="accum", interval=interval, cumulative=cumulative, rate=rate,
-        on_gap=on_gap, clip_negative=clip_negative, search=search, max_workers=max_workers,
+        source, variable, derivation, statistic="accum", search=search, max_workers=max_workers,
         with_locations=with_locations, names=names, longitudes=longitudes,
     )  # fmt: skip
 
@@ -892,6 +1035,8 @@ def time_mean(
     *,
     interval: int | None = None,
     cumulative: bool = False,
+    method: Literal["time", "midrange", "both"] = "time",
+    extremes: tuple[str, str] | Iterable[tuple[str, str]] | None = None,
     on_gap: OnGap = "raise",
     search: Any = None,
     max_workers: int | None = None,
@@ -900,26 +1045,37 @@ def time_mean(
     longitudes: _longitudes.Longitudes | None = None,
 ) -> pa.Table:
     """
-    Time-weighted means of averaged fields (``step_type`` ``avg``: GFS fluxes and cloud cover ...) over consecutive
-    windows, as one table: ``with_derived(averaged(...), original="drop")`` collected.
+    Means over consecutive windows, as one table: ``with_derived(averaged(...), original="drop")`` collected.
 
-    GFS stores 6 hour buckets of means (``6-9``, ``6-12``), so the mean over 9-12 h is
-    ``(6 * avg(6-12) - 3 * avg(6-9)) / 3``.
+    - Fields stored as averages (``step_type`` ``avg``: GFS fluxes and cloud cover ...): GFS stores 6 hour buckets of
+      means (``6-9``, ``6-12``), so the mean over 9-12 h is ``(6 * avg(6-12) - 3 * avg(6-9)) / 3``.
+    - Instantaneous fields of a named variable: the time mean by the trapezoidal rule (``2t`` -> ``avg_2t``).
+    - ``method="midrange"``: ``(max + min) / 2`` of its max and min fields (``mx2t*`` / ``mn2t*``, ``tmax`` /
+      ``tmin``) -> ``midrange_2t``; ``method="both"``: both.
 
     Parameters
     ----------
     {source}
     variable : str or iterable of str, optional
-        The variables; by default every field whose ``step_type`` is ``avg``.
+        The variables; by default every field whose ``step_type`` is ``avg``. In a table or Parquet dataset an
+        instantaneous field is one whose ``startStep`` is its ``step``.
+    method, extremes
+        As for `gribtoarrow.averaged`: ``"time"`` (the default), ``"midrange"`` or ``"both"``.
     interval, cumulative, on_gap, search, max_workers, with_locations, names, longitudes
         As for `deaccumulate`; ``cumulative=True`` gives the mean from the start to each step.
+
+    Examples
+    --------
+    >>> daily = gribtoarrow.time_mean("ecmwf.grib2", "2t", interval=24)                    # avg_2t
+    >>> both = gribtoarrow.time_mean("ecmwf.grib2", "2t", interval=24, method="both")      # and midrange_2t
     """
     from ._derived import averaged
 
-    derivation = averaged(variable, interval=interval, cumulative=cumulative, on_gap=on_gap)
+    derivation = averaged(
+        variable, interval=interval, cumulative=cumulative, method=method, extremes=extremes, on_gap=on_gap
+    )
     return _dispatch(
-        source, variable, derivation, statistic="avg", interval=interval, cumulative=cumulative, rate=False,
-        on_gap=on_gap, clip_negative=False, search=search, max_workers=max_workers, with_locations=with_locations,
+        source, variable, derivation, statistic="avg", search=search, max_workers=max_workers, with_locations=with_locations,
         names=names, longitudes=longitudes,
     )  # fmt: skip
 
@@ -959,8 +1115,7 @@ def time_extremes(
 
     derivation = _extremes(source, variable, interval, cumulative, statistic, on_gap)
     return _dispatch(
-        source, variable, derivation, statistic=statistic or "max", interval=interval, cumulative=cumulative,
-        rate=False, on_gap=on_gap, clip_negative=False, search=search, max_workers=max_workers,
+        source, variable, derivation, statistic=statistic or "max", search=search, max_workers=max_workers,
         with_locations=with_locations, names=names, longitudes=longitudes,
     )  # fmt: skip
 
@@ -1029,8 +1184,7 @@ def deaccumulate_fields(
         clip_negative=clip_negative,
     )  # fmt: skip
     return _dispatch_fields(
-        source, variable, derivation, statistic="accum", interval=interval, cumulative=cumulative, rate=rate,
-        on_gap=on_gap, clip_negative=clip_negative, search=search, max_workers=max_workers,
+        source, variable, derivation, statistic="accum", search=search, max_workers=max_workers,
         with_locations=with_locations, names=names, longitudes=longitudes,
     )  # fmt: skip
 
@@ -1041,6 +1195,8 @@ def time_mean_fields(
     *,
     interval: int | None = None,
     cumulative: bool = False,
+    method: Literal["time", "midrange", "both"] = "time",
+    extremes: tuple[str, str] | Iterable[tuple[str, str]] | None = None,
     on_gap: OnGap = "raise",
     search: Any = None,
     max_workers: int | None = None,
@@ -1054,10 +1210,11 @@ def time_mean_fields(
     """
     from ._derived import averaged
 
-    derivation = averaged(variable, interval=interval, cumulative=cumulative, on_gap=on_gap)
+    derivation = averaged(
+        variable, interval=interval, cumulative=cumulative, method=method, extremes=extremes, on_gap=on_gap
+    )
     return _dispatch_fields(
-        source, variable, derivation, statistic="avg", interval=interval, cumulative=cumulative, rate=False,
-        on_gap=on_gap, clip_negative=False, search=search, max_workers=max_workers, with_locations=with_locations,
+        source, variable, derivation, statistic="avg", search=search, max_workers=max_workers, with_locations=with_locations,
         names=names, longitudes=longitudes,
     )  # fmt: skip
 
@@ -1082,8 +1239,7 @@ def time_extremes_fields(
     """
     derivation = _extremes(source, variable, interval, cumulative, statistic, on_gap)
     return _dispatch_fields(
-        source, variable, derivation, statistic=statistic or "max", interval=interval, cumulative=cumulative,
-        rate=False, on_gap=on_gap, clip_negative=False, search=search, max_workers=max_workers,
+        source, variable, derivation, statistic=statistic or "max", search=search, max_workers=max_workers,
         with_locations=with_locations, names=names, longitudes=longitudes,
     )  # fmt: skip
 

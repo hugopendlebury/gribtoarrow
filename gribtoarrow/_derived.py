@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 pc: Any = _pc
 
 Original = Literal["retain", "drop"]
+Method = Literal["time", "midrange", "both"]
+_Method = Literal["time", "midrange", "both", "extremes", "accum"]
 Search = Literal["directory", "file"] | str | os.PathLike[str] | Iterable[str | os.PathLike[str]]
 ZarrWindow = Literal["since_start", "per_step"] | str
 
@@ -70,8 +72,17 @@ class Derivation:
     param_id: int | None = None
     units: str | None = None
     window: ZarrWindow | None = None
+    method: _Method = "accum"
+    #: midrange: (variable, max variable, min variable) of each pair
+    extremes: tuple[tuple[str, str, str], ...] = ()
+
+    @property
+    def midrange(self) -> bool:
+        return self.method == "midrange"
 
     def selects(self, variable: str, step_type: str | None) -> bool:
+        if self.midrange:
+            return any(variable in (high, low) for _, high, low in self.extremes)
         if self.variables is not None and variable not in self.variables:
             return False
         if step_type is None and self.window is not None and self.variables is not None:
@@ -83,6 +94,28 @@ class Derivation:
     def statistic_of(self, step_type: str | None) -> str:
         return self.statistics[0] if self.step_type is not None or step_type not in self.statistics else step_type
 
+    def role(self, variable: str, step_type: str | None) -> tuple[str, str]:
+        """The variable and statistic a selected field is planned under: a midrange plans the max and min fields of a
+        pair under the instantaneous variable (``tmax`` is ``2t``, max)."""
+        for base, high, low in self.extremes:
+            if variable == high:
+                return base, "max"
+            if variable == low:
+                return base, "min"
+        return variable, self.statistic_of(step_type)
+
+    def table_roles(self) -> dict[str, tuple[str, str]]:
+        """``role`` of the variables of a table or Parquet source, which stores no step type: accumulated, averaged
+        (an instantaneous field there has ``startStep == step``), max or min as the derivation says."""
+        if self.midrange:
+            return {name: self.role(name, None) for _, high, low in self.extremes for name in (high, low)}
+        return {name: (name, self.statistics[0]) for name in self.variables or ()}
+
+    def expand(self) -> tuple[Derivation, ...]:
+        """``method="both"`` is a time mean and a midrange."""
+        if self.method != "both":
+            return (self,)
+        return (_time_mean(self), _midrange(self))
     @property
     def renames(self) -> bool:
         return self.short_name is not None or self.param_id is not None or self.units is not None
@@ -170,6 +203,8 @@ def averaged(
     *,
     interval: int | None = None,
     cumulative: bool = False,
+    method: Method = "time",
+    extremes: tuple[str, str] | Iterable[tuple[str, str]] | None = None,
     on_gap: OnGap = "raise",
     short_name: str | None = None,
     param_id: int | None = None,
@@ -177,17 +212,96 @@ def averaged(
     window: ZarrWindow | None = None,
 ) -> Derivation:
     """
-    Derived fields holding the time-weighted mean of averaged variables (``step_type`` ``avg``: GFS fluxes and cloud
-    cover ...) over each window, for ``reader.with_derived``.
+    Derived fields holding the mean of variables over each window, for ``reader.with_derived``.
 
-    Works like `deaccumulated` on ``mean * window length``: the GFS mean over 9-12 h is
-    ``(6 * avg(6-12) - 3 * avg(6-9)) / 3``. The arguments are those of `deaccumulated`.
+    Parameters
+    ----------
+    variable : str or iterable of str, optional
+        The variables (``shortName``); by default every field whose ``step_type`` is ``avg``. Required for
+        ``method="midrange"`` and to average instantaneous fields.
+    interval, cumulative
+        As for `deaccumulated`: windows of ``interval`` steps (``interval=24``: daily means of an hourly ``2t`` from
+        a 00 UTC run, UTC days), or from the start to each step. By default the windows between consecutive steps.
+    method : "time", "midrange" or "both", default "time"
+        ``"time"``: the time-weighted mean.
+
+        - Fields stored as averages (``step_type`` ``avg``: GFS fluxes and cloud cover ...) are combined like
+          `deaccumulated` on ``mean * window length``: the GFS mean over 9-12 h is ``(6 * avg(6-12) - 3 * avg(6-9))
+          / 3``.
+        - Instantaneous fields of a named variable (``2t`` every hour) are averaged by the trapezoidal rule: each
+          time between two steps counts the mean of their values, so uneven steps (hourly, then 3 hourly) weigh by
+          the time they cover. A window needs a field at its start and at its end; a missing step inside it is
+          bridged linearly. The result is ecCodes' time-mean parameter where there is one (``2t`` -> ``avg_2t``,
+          228004; see ``gribtoarrow/_means.py``), in the same units, ``step_type`` ``avg``.
+
+        ``"midrange"``: ``(max + min) / 2`` of the variable's max and min fields over each window (for ``2t``: ECMWF
+        ``mx2t*`` / ``mn2t*``, NCEP ``tmax`` / ``tmin``), each combined as by `combined_extremes`. The convention of
+        many climate records and of degree days, and the only mean a source holding only max / min fields gives;
+        it is not the time mean (by how much depends on the shape of the day). Named ``midrange_<variable>``
+        (``midrange_2t``), in the units of the source, ``step_type`` ``midrange``; no ecCodes parameter is this, so
+        ``parameterId`` is null.
+
+        ``"both"``: both, as two derived fields per window (told apart by their ``shortName``).
+    extremes : (max, min) or iterable of them, optional
+        The max and min variables of a midrange, for a variable not built in (one variable only).
+    on_gap, short_name, param_id, units, window
+        As for `deaccumulated`.
     """
     _check(interval, on_gap, window)
-    return Derivation(
-        ("avg",), _variables(variable), interval, cumulative, False, None, on_gap, False, short_name, param_id, units,
-        window,
-    )
+    if method not in ("time", "midrange", "both"):
+        raise ValueError(f"method must be 'time', 'midrange' or 'both', not {method!r}")
+    names = _variables(variable)
+    pairs = _pairs(names, extremes) if method != "time" else ()
+    statistics = ("avg", "instant") if names is not None else ("avg",)
+    derivation = Derivation(
+        statistics, names, interval, cumulative, False, None, on_gap, False, short_name, param_id, units, window,
+        method, pairs,
+    )  # fmt: skip
+    return _midrange(derivation) if method == "midrange" else derivation
+
+
+def _pairs(
+    names: frozenset[str] | None, extremes: tuple[str, str] | Iterable[tuple[str, str]] | None
+) -> tuple[tuple[str, str, str], ...]:
+    """(variable, max, min) of the midranges of ``names``."""
+    from . import _means
+
+    if not names:
+        raise ValueError("a midrange needs the variable: averaged('2t', method='midrange')")
+    if extremes is not None:
+        listed = list(extremes)
+        given = [tuple(listed)] if len(listed) == 2 and all(isinstance(e, str) for e in listed) else listed
+        if len(names) != 1:
+            raise ValueError("extremes= gives the max and min variables of one variable: name only one")
+        if not given or any(
+            not isinstance(pair, (tuple, list)) or len(pair) != 2 or not all(isinstance(v, str) for v in pair)
+            for pair in given
+        ):
+            raise ValueError(f"extremes must be a (max, min) pair of variable names or a list of them, not {extremes!r}")
+        (name,) = names
+        return tuple((name, str(pair[0]), str(pair[1])) for pair in given)  # type: ignore[index]
+    pairs: list[tuple[str, str, str]] = []
+    for name in sorted(names):
+        known = _means.EXTREMES.get(name)
+        if known is None:
+            raise ValueError(
+                f"no max / min variables of {name!r} are built in (only {', '.join(sorted(_means.EXTREMES))}): pass "
+                "extremes=(max variable, min variable)"
+            )
+        pairs.extend((name, high, low) for high, low in known)
+    return tuple(pairs)
+
+
+def _time_mean(derivation: Derivation) -> Derivation:
+    import dataclasses
+
+    return dataclasses.replace(derivation, method="time", extremes=())
+
+
+def _midrange(derivation: Derivation) -> Derivation:
+    import dataclasses
+
+    return dataclasses.replace(derivation, statistics=("max", "min"), method="midrange")
 
 
 def combined_extremes(
@@ -221,6 +335,7 @@ def combined_extremes(
     statistics = ("max", "min") if statistic is None else (statistic,)
     return Derivation(
         statistics, _variables(variable), interval, cumulative, False, None, on_gap, False, short_name, param_id, units,
+        method="extremes",
     )
 
 
@@ -242,7 +357,8 @@ def configure(derivations: tuple[Derivation, ...], original: str, search: Search
             )
     if original not in ("retain", "drop"):
         raise ValueError(f"original must be 'retain' or 'drop', not {original!r}")
-    return _Config(tuple(derivations), original, search)  # type: ignore[arg-type]
+    expanded = tuple(e for d in derivations for e in d.expand())
+    return _Config(expanded, original, search)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -520,20 +636,28 @@ def _zarr_param_id(field: Any) -> Any:
 
 
 def _field(derivation: Derivation, header: _Header, source: int, label: str) -> _Field | None:
-    window = _window(derivation, header.start_step, header.step, header.step_type, label)
+    variable, statistic = derivation.role(header.variable, header.step_type)
+    if statistic == "instant":
+        window = None if header.step is None else (header.step, header.step)
+    else:
+        window = _window(derivation, header.start_step, header.step, header.step_type, label)
     if window is None:
         return None
     if header.step_units not in _UNIT_HOURS:
         raise ValueError(f"{label}: step units {header.step_units!r} are not supported")
-    statistic = derivation.statistic_of(header.step_type)
     series = (
-        header.variable, header.level, header.level_type, header.member, header.grid_id, header.reference_time,
+        variable, header.level, header.level_type, header.member, header.grid_id, header.reference_time,
         header.step_units, statistic,
     )  # fmt: skip
     return _Field(
-        series, header.variable, statistic, window[0], window[1], _UNIT_HOURS[header.step_units],
+        series, variable, statistic, window[0], window[1], _UNIT_HOURS[header.step_units],
         header.reference_time, source, (header.offset, header.message_id), header.message_id, header.param_id,
     )  # fmt: skip
+
+
+def _order(field: _Field) -> int:
+    """The position of a field of this reader in its iteration."""
+    return field.message_id if isinstance(field.message_id, int) else -1
 
 
 @dataclass(frozen=True, eq=False)
@@ -551,16 +675,17 @@ def _plan(
     searched: int,
 ) -> list[_Planned]:
     """The windows ending on a field of this reader, planned over its fields and those found elsewhere."""
+    midrange = derivation.midrange
     series_own: dict[tuple[Any, ...], list[_Field]] = collections.defaultdict(list)
     for field in own:
-        if field.end > field.start:
-            series_own[field.series].append(field)
+        if _windows.plans(field):
+            series_own[_windows.group_key(field, midrange)].append(field)
     windows_own = {(f.series, f.start, f.end) for f in own}
     chosen: dict[tuple[Any, ...], _Field] = {}
     ambiguous: dict[tuple[Any, ...], list[int]] = {}
     for field in others:
         key = (field.series, field.start, field.end)
-        if field.series not in series_own or key in windows_own or field.end <= field.start:
+        if _windows.group_key(field, midrange) not in series_own or key in windows_own or not _windows.plans(field):
             continue
         if key in chosen:
             ambiguous.setdefault(key, [chosen[key].source]).append(field.source)
@@ -568,16 +693,18 @@ def _plan(
         chosen[key] = field
     planned: list[_Planned] = []
     for series, fields in series_own.items():
-        everything = fields + [f for f in chosen.values() if f.series == series]
-        ends = {}
+        everything = fields + [f for f in chosen.values() if _windows.group_key(f, midrange) == series]
+        ends: dict[int, _Field] = {}
         for f in fields:
-            ends.setdefault(f.end, f)
-        for output in _windows._plan_series(everything, derivation.interval, derivation.cumulative):
+            if f.end not in ends or _order(f) > _order(ends[f.end]):
+                ends[f.end] = f
+        plan = _windows.plan_group(everything, derivation.interval, derivation.cumulative, midrange)
+        for output in plan:
             trigger = ends.get(output.end)
             if trigger is None:
                 continue  # the window ends in another file: it is that file's
             in_terms = [f for f, _ in output.terms if f.end == output.end and f.source == 0]
-            trigger = in_terms[0] if in_terms else trigger
+            trigger = max(in_terms, key=_order) if in_terms else trigger  # after the last of them in the file
             for field, _ in output.terms:
                 sources = ambiguous.get((field.series, field.start, field.end))
                 if sources:
@@ -706,16 +833,18 @@ class DerivedState:
     def _zarr_field(self, derivation: Derivation, field: Any, source: int) -> _Field | None:
         label = repr(field.variable)
         step_type = field.step_type if field.step_type is not None else derivation.statistics[0]
-        window = _window(derivation, field.start_step, field.step, step_type, label)
+        variable, statistic = derivation.role(field.variable, step_type)
+        if statistic == "instant":
+            window = None if field.step is None else (field.step, field.step)
+        else:
+            window = _window(derivation, field.start_step, field.step, step_type, label)
         if window is None:
             return None
-        statistic = derivation.statistic_of(step_type)
         series = (
-            field.variable, field.level, field.level_type, field.member, field.grid_id, field.reference_time, "h",
-            statistic,
+            variable, field.level, field.level_type, field.member, field.grid_id, field.reference_time, "h", statistic,
         )  # fmt: skip
         return _Field(
-            series, field.variable, statistic, window[0], window[1], 1.0, field.reference_time, source, field,
+            series, variable, statistic, window[0], window[1], 1.0, field.reference_time, source, field,
             field.field_id, _zarr_param_id(field),
         )  # fmt: skip
 
@@ -814,9 +943,23 @@ class DerivedField:
         return _windows.rate_of(self._output) if self._derivation.rate else None
 
     @property
+    def _renamed(self) -> tuple[str, int | None] | None:
+        """The shortName and paramId this field takes by default instead of its source's (a rate, a time mean of an
+        instantaneous variable, a midrange), or None."""
+        return _windows.renamed(self._output, self._derivation.rate)
+
+    @property
+    def _param_id(self) -> tuple[bool, int | None]:
+        """(whether the paramId is not the source's, the paramId)."""
+        if self._derivation.param_id is not None:
+            return True, self._derivation.param_id
+        known = self._renamed
+        return (True, known[1]) if known is not None else (False, None)
+
+    @property
     def variable(self) -> str:
-        known = self._rate
-        return self._derivation.short_name or (known.short_name if known else self._trigger.variable)
+        known = self._renamed
+        return self._derivation.short_name or (known[0] if known else self._trigger.variable)
 
     @property
     def level(self) -> float | None:
@@ -885,11 +1028,11 @@ class DerivedField:
             "stepRange": f"{output.start}-{output.end}",
             "stepType": self.step_type,
         }
-        known = self._rate
-        if derivation.short_name is not None or known is not None:
+        if derivation.short_name is not None or self._renamed is not None:
             overrides["shortName"] = self.variable
-        if derivation.param_id is not None or known is not None:
-            overrides["paramId"] = derivation.param_id if derivation.param_id is not None else known.param_id
+        changed, param_id = self._param_id
+        if changed:
+            overrides["paramId"] = param_id
         if derivation.units is not None or derivation.rate:
             overrides["units"] = self.units
         if name in overrides:
@@ -1066,12 +1209,11 @@ def _identity(table: pa.Table, field: DerivedField) -> pa.Table:
     put("startStep", field.start_step, pa.int64())
     if field.reference_time is not None:
         put("datetime", field.valid_time, pa.timestamp("us"))
-    known = field._rate
-    if field._derivation.short_name is not None or known is not None:
+    if field._derivation.short_name is not None or field._renamed is not None:
         put("shortName", field.variable, pa.string())
-    if field._derivation.param_id is not None or known is not None:
-        put("parameterId", field._derivation.param_id if field._derivation.param_id is not None else known.param_id,
-            pa.int32())  # fmt: skip
+    changed, param_id = field._param_id
+    if changed:
+        put("parameterId", param_id, pa.int32())
     return table
 
 
