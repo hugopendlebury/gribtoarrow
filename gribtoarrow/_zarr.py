@@ -2117,8 +2117,18 @@ class ZarrReader(_BaseReader[ZarrField]):
         cache = self._source.cache
         return {"bytes": cache.nbytes, "entries": len(cache), "hits": cache.hits, "misses": cache.misses}
 
-    def __repr__(self) -> str:
+    def _plain_repr(self) -> str:
         return f"<ZarrReader {self.store!r} v{self.zarr_format}, {len(self._vars)} variables>"
+
+    # the summary: the first line is the one-line form, then the sections which apply to a store (no editions, centres)
+    _summary_hide = ("editions", "centres")
+    _summary_noun = "field"
+
+    def _source_name(self) -> str:
+        return self._plain_repr()
+
+    def _enumerate_for_summary(self) -> Iterator[ZarrField]:
+        return self._enumerate()
 
 
 _ALL: Any = object()

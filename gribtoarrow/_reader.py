@@ -47,6 +47,7 @@ from ._core import (
 from ._longitudes import Longitudes
 from ._names import ColumnNames
 from ._remote import ByteRange, RangeSource, fetch_ranges
+from ._summary import Summary, TooManyMessages, summarize_reader
 from .index import Where, read_index, select_rows
 
 if TYPE_CHECKING:
@@ -1273,6 +1274,48 @@ def _recorded(method: _M) -> _M:
     return cast(_M, wrapper)
 
 
+
+class _ReaderPass(Iterator[_F]):
+    """One pass over a reader's fields, from `_BaseReader.__iter__`; it is its own iterator."""
+
+    __slots__ = ("_reader", "generation", "_state")
+
+    def __init__(self, reader: _BaseReader[_F], generation: int, state: Any) -> None:
+        self._reader: _BaseReader[_F] | None = reader
+        self.generation = generation
+        self._state = state  # the plan of with_derived, or None
+
+    def __iter__(self) -> _ReaderPass[_F]:
+        return self
+
+    def __next__(self) -> _F:
+        reader = self._reader
+        if reader is None:
+            raise StopIteration
+        if reader._pass_generation != self.generation:
+            raise RuntimeError(
+                "this pass of the reader was abandoned: a later iter(reader) (a for loop, list(), to_table() ...) "
+                "rewound the reader"
+            )
+        state = self._state
+        while True:
+            if state is not None and state.queue:
+                field = state.queue.popleft()
+            else:
+                try:
+                    field = reader._next_field()
+                except StopIteration:
+                    # The derived state refers to the reader (and to the readers of other files): keeping it after
+                    # the iteration would make a cycle, freed only when the garbage collector runs, which holds the
+                    # grids of every finished reader meanwhile. Derived fields already yielded keep it alive.
+                    self._state = None
+                    self._reader = None
+                    raise
+                if state is not None and not state.after(field):
+                    continue  # original="drop": the derived fields (queued) take its place
+            if all(predicate(field) for predicate in reader._predicates):
+                return field
+
 class _BaseReader(Generic[_F]):
     """
     What is not specific to one file format: iteration with ``where`` filtering, the parallel `map`, `to_table`
@@ -1315,11 +1358,94 @@ class _BaseReader(Generic[_F]):
         self._location_zones = None
         self._conversions = {}
         self._predicates = []
-        # with_derived: the derivations, and the plan of the current iteration
+        # with_derived: the derivations (the plan of an iteration is held by its pass)
         self._derived: Any = None
-        self._derived_state: Any = None
+        # passes: each iter() starts one; only the latest may advance. The pass next(reader) uses (deprecated).
+        self._pass_generation = 0
+        self._current_pass: _ReaderPass[_F] | None = None
         # the configuring calls, replayed on the readers of other files that derived fields read from
         self._replay: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    # ---- summary -----------------------------------------------------------------------------------------------
+
+    #: sections of the summary which do not apply to the format
+    _summary_hide: tuple[str, ...] = ()
+    _summary_noun: str = "message"
+    #: `repr` scans at most this many messages; a bigger file shows a note until `summary` is called
+    _SUMMARY_REPR_LIMIT = 100_000
+
+    def _source_name(self) -> str:
+        return type(self).__name__
+
+    def _summary_title(self) -> str:
+        return self._source_name()
+
+    def _summary_fields(self) -> Iterator[_F]:
+        """The fields the summary reads, those kept by ``where``."""
+        predicates = list(self._predicates)
+        return (f for f in self._enumerate_for_summary() if all(p(f) for p in predicates))
+
+    def _enumerate_for_summary(self) -> Iterator[_F]:
+        """Every field of the format, in a way that leaves an iteration in progress alone."""
+        raise NotImplementedError
+
+    def _cheap_to_scan(self) -> bool:
+        """Whether `repr` may scan the headers (it must have no side effect on the reader)."""
+        return True
+
+    def summary(self) -> Summary:
+        """
+        A header-only summary of the messages kept by ``where``: parameters, levels, times, grids and diagnostics
+        about oddities (mixed editions or grids, duplicates, accumulations next to rates ...). No values are decoded.
+
+        Cached until ``where`` is called again. ``print(reader.summary())`` shows the text report; ``.diagnostics``
+        lists every diagnostic, ``.to_tables()`` gives Arrow tables.
+
+        For a file, its headers are read through a second reader, so an iteration in progress is not touched. A
+        reader over memory (``from_bytes``, ``from_url``) has no second handle: the scan rewinds it, so this raises
+        RuntimeError while it is being iterated.
+        """
+        return self._summary_cached(None)
+
+    def _summary_cached(self, limit: int | None) -> Summary:
+        key = tuple(id(p) for p in self._predicates)
+        cached = getattr(self, "_summary_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        result = summarize_reader(self, limit=limit)
+        self._summary_cache = (key, result)
+        return result
+
+    def _summary_or_none(self) -> Summary | None:
+        """The summary for `repr`: None where scanning is not cheap or not safe (a big file, a reader in memory)."""
+        if not self._cheap_to_scan():
+            return None
+        # a file found too big is remembered (per where state and limit): only the first repr reads the headers
+        key = (tuple(id(p) for p in self._predicates), self._SUMMARY_REPR_LIMIT)
+        if getattr(self, "_summary_too_big", None) == key:
+            return None
+        try:
+            return self._summary_cached(self._SUMMARY_REPR_LIMIT)
+        except TooManyMessages:
+            self._summary_too_big = key
+            return None
+
+    def __repr__(self) -> str:
+        try:
+            summary = self._summary_or_none()
+        except Exception:
+            summary = None
+        return self._plain_repr() if summary is None else str(summary)
+
+    def _plain_repr(self) -> str:
+        return f"<{self._source_name()}; call .summary() to list its contents>"
+
+    def _repr_html_(self) -> str | None:
+        try:
+            summary = self._summary_or_none()
+            return None if summary is None else summary._repr_html_()
+        except Exception:
+            return None
 
     # hooks of the formats
 
@@ -1776,29 +1902,35 @@ class _BaseReader(Generic[_F]):
             self._predicates.append(_predicate(self, name, wanted))
         return self
 
-    def __iter__(self: _R) -> _R:
+    def __iter__(self) -> _ReaderPass[_F]:
+        """A new pass over the fields, from the first one.
+
+        Every ``iter(reader)`` (a ``for`` loop, ``list(reader)``, ``to_table`` ...) rewinds the reader and starts a
+        new pass, which is its own iterator: ``it = iter(reader); next(it); for f in it`` carries on after the first
+        field. A pass started before a later one is abandoned: advancing it raises RuntimeError.
+        """
+        self._pass_generation += 1
         self._start_iteration()
-        self._derived_state = self._prepare_derived()
-        return self
+        return _ReaderPass(self, self._pass_generation, self._prepare_derived())
 
     def __next__(self) -> _F:
-        state = self._derived_state
-        while True:
-            if state is not None and state.queue:
-                field = state.queue.popleft()
-            else:
-                try:
-                    field = self._next_field()
-                except StopIteration:
-                    # The derived state refers to this reader (and to the readers of other files): keeping it after
-                    # the iteration would make a cycle, freed only when the garbage collector runs, which holds the
-                    # grids of every finished reader meanwhile. Derived fields already yielded keep it alive.
-                    self._derived_state = None
-                    raise
-                if state is not None and not state.after(field):
-                    continue  # original="drop": the derived fields (queued) take its place
-            if all(predicate(field) for predicate in self._predicates):
-                return field
+        """Deprecated: ``next(reader)`` continues the reader's current pass, or starts one.
+
+        Use ``next(iter(reader))``, or keep the pass: ``it = iter(reader)`` then ``next(it)``.
+        """
+        warnings.warn(
+            "next(reader) is deprecated: iterate a pass of the reader instead, it = iter(reader); next(it)",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        current = self._current_pass
+        if current is None or current.generation != self._pass_generation:
+            current = self._current_pass = self.__iter__()
+        try:
+            return next(current)
+        except StopIteration:
+            self._current_pass = None  # the pass refers to this reader: don't keep a cycle
+            raise
 
     def map(
         self,
@@ -2200,12 +2332,47 @@ class GribReader(_BaseReader[GribMessage]):
 
     def _start_iteration(self) -> None:
         self._core.startIteration()
+        self._iterating = True
 
     def _next_field(self) -> GribMessage:
         message = self._core.next()
         if message is None:
+            self._iterating = False
             raise StopIteration
         return GribMessage(message, self)
+
+    # the summary
+
+    _iterating = False
+
+    def _source_name(self) -> str:
+        path = self._core.getFilePath()
+        return f"GribReader({path!r})" if path and path != "<memory>" else "GribReader(<memory>)"
+
+    def _file_path(self) -> str | None:
+        path = self._core.getFilePath()
+        return path if path and path != "<memory>" and os.path.isfile(path) else None
+
+    def _cheap_to_scan(self) -> bool:
+        return self._file_path() is not None
+
+    def _enumerate_for_summary(self) -> Iterator[GribMessage]:
+        path = self._file_path()
+        if path is not None:
+            # a second reader of the file: this one's iteration (a partial one, or a consumed one) is not touched
+            yield from GribReader(path)
+            return
+        if self._iterating:
+            raise RuntimeError("summary() of a reader over memory cannot run while it is being iterated")
+        # a reader over memory has no second handle: the scan is a pass of this one, which rewinds it (a pass
+        # started before it is abandoned)
+        self._pass_generation += 1
+        self._start_iteration()
+        while True:
+            try:
+                yield self._next_field()
+            except StopIteration:
+                return
 
     def _format_field_table(self, field: GribMessage, with_locations: bool) -> pa.Table:
         return _message_table(field, with_locations)

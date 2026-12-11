@@ -37,7 +37,7 @@ from ._derived import (
 )
 from ._longitudes import get_longitudes, longitudes, set_longitudes
 from ._names import column_names, get_column_names, set_column_names
-from ._open import open
+from ._open import open, summarize
 from ._parquet import ParquetResult
 from ._precip import (
     PRECIP_TYPES,
@@ -50,6 +50,7 @@ from ._precip import (
 from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
 from ._settings import Setting, get_defaults, set_defaults, settings
+from ._summary import Summary
 from ._thermo import (
     apparent_temperature,
     apparent_temperature_fields,
@@ -109,6 +110,7 @@ __all__ = [
     "NoSuchLocationsFileException",
     "ParquetResult",
     "RangeRequestError",
+    "Summary",
     "UnableToCreateArrowTableReaderException",
     "ZarrField",
     "ZarrReader",
@@ -129,6 +131,7 @@ __all__ = [
     "Setting",
     "set_longitudes",
     "shapes",
+    "summarize",
     "timezones",
     "rotate_wind",
     "wind",

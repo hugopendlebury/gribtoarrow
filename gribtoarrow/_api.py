@@ -118,9 +118,7 @@ class Field(Protocol):
 class FieldReader(Protocol[_F_co]):
     """A source of `Field`s. ``_F_co`` is the concrete field type, so ``map`` callbacks see the real class."""
 
-    def __iter__(self: _R) -> _R: ...
-
-    def __next__(self) -> _F_co: ...
+    def __iter__(self) -> Iterator[_F_co]: ...
 
     def with_locations(
         self: _R,

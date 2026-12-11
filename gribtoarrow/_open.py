@@ -14,6 +14,7 @@ from ._longitudes import Longitudes
 from ._names import ColumnNames
 from ._reader import GribReader
 from ._stores import _anonymous_https_url
+from ._summary import Summary
 from ._zarr import ZarrReader
 
 _FORMATS = ("grib", "zarr")
@@ -145,3 +146,18 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
         )
     _no_kwargs(kwargs, "a local GRIB file")
     return GribReader(location, longitudes=longitudes, names=names)
+
+
+def summarize(source: Any, **kwargs: Any) -> Summary:
+    """
+    A header-only `Summary` of GRIB data or a Zarr store: parameters, levels, times, grids and diagnostics.
+
+    Parameters
+    ----------
+    source
+        A path or URL (see `open`), bytes, or a reader (its ``where`` filters apply).
+    **kwargs
+        Passed to `open` when ``source`` is not a reader.
+    """
+    reader = source if hasattr(source, "summary") else open(source, **kwargs)
+    return reader.summary()
