@@ -929,8 +929,8 @@ def _stream(
     names: _names.ColumnNames | None,
     longitudes: _longitudes.Longitudes | None,
 ) -> Iterator[pa.Table]:
-    naming = _names.resolve(names)
-    lons = _longitudes.resolve(longitudes)
+    naming = _names.resolve(names, reader)
+    lons = _longitudes.resolve(longitudes, reader)
     groups = _pair_fields(
         reader,
         plan.variables,

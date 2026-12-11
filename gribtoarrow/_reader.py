@@ -7,6 +7,7 @@ Arrow data through the Arrow PyCapsule protocol. This module uses only pyarrow's
 
 from __future__ import annotations
 
+import contextvars
 import datetime
 import functools
 import math
@@ -31,7 +32,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
-from . import _coords, _core, _gridio, _longitudes, _names
+from . import _coords, _core, _gridio, _longitudes, _names, _settings
 from . import geometry as _geometry
 from . import grid as _grid
 from . import h3 as _h3
@@ -553,7 +554,11 @@ class GribMessage:
             Three columns: the value, the latitude and the longitude of every grid point (``Values``,
             ``Latitudes``, ``Longitudes``; ``value``, ``latitude``, ``longitude`` with ``names="v1"``).
         """
-        return _names.apply(_to_table(self._core.getData()), _names.resolve(names), _longitudes.resolve(longitudes))
+        return _names.apply(
+            _to_table(self._core.getData()),
+            _names.resolve(names, self._reader),
+            _longitudes.resolve(longitudes, self._reader),
+        )
 
     def _h3_grid(self) -> tuple[pa.Array, pa.Array, tuple[int, int] | None]:
         """The points of the whole grid and its 2-D layout (None for reduced / unstructured grids), for
@@ -658,7 +663,7 @@ class GribMessage:
         """Arrow PyCapsule protocol: the same data as `get_data`, with the column names of
         `gribtoarrow.set_column_names` and the longitudes of `gribtoarrow.set_longitudes` (there is no per-call
         argument on a protocol method)."""
-        if _names.get_column_names() == "legacy" and _longitudes.get_longitudes() == "file":
+        if _names.resolve(None, self._reader) == "legacy" and _longitudes.resolve(None, self._reader) == "file":
             return self._core.getData().__arrow_c_stream__(requested_schema)
         return self.get_data().__arrow_c_stream__(requested_schema)
 
@@ -679,7 +684,9 @@ class GribMessage:
         ``nearestlongitude`` is in [-180, 180) unless ``longitudes`` (or `gribtoarrow.set_longitudes`) says
         otherwise; ``"both"`` adds ``nearestfilelongitude`` (``file_longitude`` with ``names="v1"``) after it.
         """
-        return _names.apply(self._data_with_locations(), _names.resolve(names), _longitudes.resolve(longitudes))
+        return _names.apply(
+            self._data_with_locations(), _names.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+        )
 
     def _data_with_locations(self) -> pa.Table:
         reader = self._reader
@@ -736,7 +743,9 @@ class GribMessage:
             ``longitude`` is in [-180, 180) unless ``longitudes`` (or `gribtoarrow.set_longitudes`) says otherwise;
             ``"both"`` adds ``file_longitude`` after it.
         """
-        return _names.apply(self._data_in_shapes(), _names.resolve(names), _longitudes.resolve(longitudes))
+        return _names.apply(
+            self._data_in_shapes(), _names.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+        )
 
     def _data_in_shapes(self) -> pa.Table:
         reader = self._reader
@@ -1291,7 +1300,9 @@ class _BaseReader(Generic[_F]):
     #: whether ``geometry="polygon"`` (the cells of a whole grid) is available: GRIB messages know their grid layout
     _cell_polygons: bool = False
 
-    def _init_state(self) -> None:
+    def _init_state(self, longitudes: Longitudes | None = None, names: ColumnNames | None = None) -> None:
+        #: the reader's own settings (see `_settings`): only those given. Readers made from this one copy it.
+        self._own_settings: dict[str, Any] = _settings.reader_settings(longitudes, names)
         self._cells: dict[tuple[str, str, int], pa.Array] = {}
         # map() builds the cell table of several messages at once: the cache is read and changed under this lock
         self._cells_lock = threading.Lock()
@@ -1336,6 +1347,7 @@ class _BaseReader(Generic[_F]):
 
     def _replay_into(self, other: Any) -> None:
         """Configures ``other`` (a reader of another file) with this reader's locations, shapes and conversions."""
+        other._own_settings = dict(self._own_settings)
         for name, args, kwargs in self._replay:
             getattr(other, name)(*args, **kwargs)
 
@@ -1808,12 +1820,13 @@ class _BaseReader(Generic[_F]):
         func : callable
             Called with each `GribMessage`, in a worker thread. It must not iterate this reader.
         max_workers : int, optional
-            Number of threads. Defaults to the number of CPUs, at most 32.
+            Number of threads. Defaults to the ``max_workers`` setting (see `gribtoarrow.set_defaults`), else the number
+            of CPUs, at most 32.
         ordered : bool, default True
             Yield the results in file order. If False they are yielded as they complete.
         prefetch : int, optional
             Maximum number of messages being processed (or waiting to be consumed) at any time, which bounds the
-            memory used. Defaults to 2 * ``max_workers``.
+            memory used. Defaults to the ``prefetch`` setting, else 2 * ``max_workers``.
 
         Returns
         -------
@@ -1827,12 +1840,16 @@ class _BaseReader(Generic[_F]):
         Arguments are validated immediately, the file is read when the iterator is first advanced.
         Only one `map` / iteration of a reader may run at a time.
         """
-        workers = _default_workers() if max_workers is None else max_workers
-        if workers < 1:
+        if max_workers is not None and max_workers < 1:
             raise ValueError("max_workers must be at least 1")
-        window = 2 * workers if prefetch is None else prefetch
-        if window < 1:
+        if prefetch is not None and prefetch < 1:
             raise ValueError("prefetch must be at least 1")
+        workers = _settings.resolve("max_workers", max_workers, self)
+        if workers is None:
+            workers = _default_workers()
+        window = _settings.resolve("prefetch", prefetch, self)
+        if window is None:
+            window = 2 * workers
         return self._map(func, workers, ordered, window)
 
     def _map(self, func: Callable[[_F], _T], workers: int, ordered: bool, window: int) -> Iterator[_T]:
@@ -1848,7 +1865,8 @@ class _BaseReader(Generic[_F]):
                     except StopIteration:
                         exhausted = True
                         break
-                    pending.append(executor.submit(func, message))
+                    # the workers run in a copy of this thread's context: they see its `settings(...)` block
+                    pending.append(executor.submit(contextvars.copy_context().run, func, message))
                 if not pending:
                     return
                 if ordered:
@@ -1918,7 +1936,7 @@ class _BaseReader(Generic[_F]):
         Parameters
         ----------
         max_workers : int, optional
-            Number of decoding threads, see `map`. Defaults to the number of CPUs, at most 32.
+            Number of decoding threads, see `map` (the ``max_workers`` setting, else the number of CPUs, at most 32).
         with_locations : bool, optional
             Use `GribMessage.get_data_with_locations` instead of `GribMessage.get_data`. Defaults to True if
             locations were set on the reader.
@@ -1971,8 +1989,8 @@ class _BaseReader(Generic[_F]):
             _geometry._check_encoding(geometry, polygons=self._cell_polygons)
         _geometry._check_point(geometry_point)
         h3_resolution = _h3._check_reader_resolution(h3_resolution)
-        names = _names.resolve(names)
-        lons = _longitudes.resolve(longitudes)
+        names = _names.resolve(names, self)
+        lons = _longitudes.resolve(longitudes, self)
         use_locations = self._selects_points() if with_locations is None else with_locations
 
         def build(message: _F) -> pa.Table:
@@ -2021,7 +2039,7 @@ class _BaseReader(Generic[_F]):
         path : str or os.PathLike
             The dataset directory (the default) or, with ``single_file=True``, the file to write.
         max_workers : int, optional
-            Number of threads, see `map`. Defaults to the number of CPUs, at most 32.
+            Number of threads, see `map` (the ``max_workers`` setting, else the number of CPUs, at most 32).
         partition_by : sequence of str, optional
             GRIB keys (as read by `GribMessage.try_get_key`, e.g. ``["shortName", "typeOfLevel"]``) to partition
             by, hive style: ``shortName=t/typeOfLevel=surface/part-00000003.parquet``. One file per message.
@@ -2056,7 +2074,7 @@ class _BaseReader(Generic[_F]):
             Start a new file in a thread once it holds this many rows (checked between messages, so a file can
             exceed it by up to one message). Not used for ``partition_by`` or ``single_file``.
         prefetch : int, optional
-            Passed to `map`: messages in flight at a time. Defaults to 2 * ``max_workers``.
+            Passed to `map`: messages in flight at a time (the ``prefetch`` setting, else 2 * ``max_workers``).
         geometry : {"point", "wkb", "polygon", "polygon_wkb"}, optional
             Write GeoParquet: a ``geometry`` column of points or, with ``"polygon"`` / ``"polygon_wkb"``, of grid cells
             (as in `to_table`) and the ``geo`` file metadata, so
@@ -2122,8 +2140,8 @@ class _BaseReader(Generic[_F]):
             geometry=geometry,
             geometry_point=geometry_point,
             h3_resolution=h3_resolution,
-            names=_names.resolve(names),
-            longitudes=_longitudes.resolve(longitudes),
+            names=_names.resolve(names, self),
+            longitudes=_longitudes.resolve(longitudes, self),
         )
 
 
@@ -2149,7 +2167,13 @@ class GribReader(_BaseReader[GribMessage]):
 
     _cell_polygons = True
 
-    def __init__(self, filepath: str | os.PathLike[str]) -> None:
+    def __init__(
+        self,
+        filepath: str | os.PathLike[str],
+        *,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
+    ) -> None:
         """
         Creates a new Grib reader.
 
@@ -2157,12 +2181,18 @@ class GribReader(_BaseReader[GribMessage]):
         ----------
         filepath : str or os.PathLike
             The full path of the grib file.
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitudes of everything this reader and its messages produce, unless a call says otherwise; by
+            default the ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value
+            (see `gribtoarrow.get_defaults`).
+        names : {"legacy", "v1"}, optional
+            The column names, as ``longitudes``.
         """
         self._core = _core.GribReader(os.fspath(filepath))
-        self._init_state()
+        self._init_state(longitudes, names)
 
-    def _init_state(self) -> None:
-        super()._init_state()
+    def _init_state(self, longitudes: Longitudes | None = None, names: ColumnNames | None = None) -> None:
+        super()._init_state(longitudes, names)
         # id of a cached nearest point lookup (from the core) -> pass through location columns
         self._passthrough: dict[int, pa.Table] = {}
         # from_url: the remote file and its index, where with_derived looks for the fields it lacks
@@ -2210,7 +2240,13 @@ class GribReader(_BaseReader[GribMessage]):
         return field.get_grib_message_id()
 
     @classmethod
-    def from_bytes(cls, data: bytes | bytearray | memoryview | Any) -> GribReader:
+    def from_bytes(
+        cls,
+        data: bytes | bytearray | memoryview | Any,
+        *,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
+    ) -> GribReader:
         """
         Creates a reader over GRIB data held in memory.
 
@@ -2218,6 +2254,12 @@ class GribReader(_BaseReader[GribMessage]):
         ----------
         data : bytes, bytearray, memoryview or any object supporting the buffer protocol
             One or several concatenated GRIB messages, GRIB1 and / or GRIB2.
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitudes of everything this reader and its messages produce, unless a call says otherwise; by
+            default the ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value
+            (see `gribtoarrow.get_defaults`).
+        names : {"legacy", "v1"}, optional
+            The column names, as ``longitudes``.
 
         Returns
         -------
@@ -2238,7 +2280,7 @@ class GribReader(_BaseReader[GribMessage]):
         """
         reader = cls.__new__(cls)
         reader._core = _core.GribReader(memoryview(data))
-        reader._init_state()
+        reader._init_state(longitudes, names)
         return reader
 
     @classmethod
@@ -2250,6 +2292,8 @@ class GribReader(_BaseReader[GribMessage]):
         max_workers: int = 8,
         timeout: float = 30.0,
         storage_options: dict[str, Any] | None = None,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
     ) -> GribReader:
         """
         Creates a reader over only the given byte ranges of a (remote) GRIB file.
@@ -2268,6 +2312,12 @@ class GribReader(_BaseReader[GribMessage]):
             Seconds, per HTTP request.
         storage_options : dict, optional
             Passed to ``fsspec`` for non http(s) URLs.
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitudes of everything this reader and its messages produce, unless a call says otherwise; by
+            default the ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value
+            (see `gribtoarrow.get_defaults`).
+        names : {"legacy", "v1"}, optional
+            The column names, as ``longitudes``.
 
         Returns
         -------
@@ -2280,7 +2330,7 @@ class GribReader(_BaseReader[GribMessage]):
             If a range can't be fetched (e.g. the server answers 200 instead of 206, or 404).
         """
         data = fetch_ranges(source, ranges, max_workers=max_workers, timeout=timeout, storage_options=storage_options)
-        return cls.from_bytes(data)
+        return cls.from_bytes(data, longitudes=longitudes, names=names)
 
     @classmethod
     def from_url(
@@ -2292,6 +2342,8 @@ class GribReader(_BaseReader[GribMessage]):
         max_workers: int = 8,
         timeout: float = 30.0,
         storage_options: dict[str, Any] | None = None,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
     ) -> GribReader:
         """
         Creates a reader over the messages of a remote GRIB file selected through its index, downloading only those.
@@ -2314,6 +2366,12 @@ class GribReader(_BaseReader[GribMessage]):
             Seconds, per HTTP request.
         storage_options : dict, optional
             Passed to ``fsspec`` for non http(s) URLs.
+        longitudes : {"normalised", "file", "both"}, optional
+            The longitudes of everything this reader and its messages produce, unless a call says otherwise; by
+            default the ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value
+            (see `gribtoarrow.get_defaults`).
+        names : {"legacy", "v1"}, optional
+            The column names, as ``longitudes``.
 
         Returns
         -------
@@ -2346,6 +2404,8 @@ class GribReader(_BaseReader[GribMessage]):
             max_workers=max_workers,
             timeout=timeout,
             storage_options=storage_options,
+            longitudes=longitudes,
+            names=names,
         )
         from ._derived import RemoteSource
 

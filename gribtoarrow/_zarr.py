@@ -916,7 +916,9 @@ class ZarrField:
         table = pa.table(
             {colnames.GRID_LATITUDE: grid.lat, colnames.GRID_LONGITUDE: grid.lon, colnames.GRID_VALUE: self._values()}
         )
-        return colnames.apply(table, colnames.resolve(names), _longitudes.resolve(longitudes))
+        return colnames.apply(
+            table, colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+        )
 
     def _h3_grid(self) -> tuple[pa.Array, pa.Array, tuple[int, int] | None]:
         """The points of the whole grid and its 2-D layout (None unless it is 2-D), for
@@ -1081,7 +1083,9 @@ class ZarrField:
             ``nearestlongitude`` are called ``latitude`` / ``longitude``; a pass through column with one of those names
             raises ``ValueError``. ``longitudes`` as in `get_data` (``"both"`` adds ``nearestfilelongitude``).
         """
-        return colnames.apply(self._data_with_locations(), colnames.resolve(names), _longitudes.resolve(longitudes))
+        return colnames.apply(
+            self._data_with_locations(), colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+        )
 
     def _data_with_locations(self) -> pa.Table:
         reader = self._reader
@@ -1125,7 +1129,9 @@ class ZarrField:
             ``names="v1"`` (the argument is accepted for consistency). ``longitudes`` as in `get_data` (``"both"``
             adds ``file_longitude``).
         """
-        return colnames.apply(self._data_in_shapes(), colnames.resolve(names), _longitudes.resolve(longitudes))
+        return colnames.apply(
+            self._data_in_shapes(), colnames.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+        )
 
     def _data_in_shapes(self) -> pa.Table:
         if self._reader._shapes is None:
@@ -1272,6 +1278,11 @@ class ZarrReader(_BaseReader[ZarrField]):
         points when they are at most this fraction of the blocks of the chunk, else the whole chunk. 0 never reads
         partially, 1 always does (where the codecs allow it). Sharded arrays read only the inner chunks needed in any
         case. Default 0.5.
+    longitudes : {"normalised", "file", "both"}, optional
+        The longitudes of everything this reader and its fields produce, unless a call says otherwise; by default the
+        ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value.
+    names : {"legacy", "v1"}, optional
+        The column names, as ``longitudes``.
 
     Notes
     -----
@@ -1300,10 +1311,12 @@ class ZarrReader(_BaseReader[ZarrField]):
         cache_bytes: int = _DEFAULT_CACHE_BYTES,
         max_workers: int = 16,
         partial_threshold: float = DEFAULT_PARTIAL_THRESHOLD,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
     ) -> None:
         if not 0.0 <= partial_threshold <= 1.0:
             raise ValueError("partial_threshold must be between 0 and 1")
-        self._init_state()
+        self._init_state(longitudes, names)
         if isinstance(source, (str, os.PathLike)):
             self.store: Store = open_store(source, storage_options)
             if hasattr(self.store, "max_workers"):
@@ -1983,7 +1996,9 @@ class ZarrReader(_BaseReader[ZarrField]):
             local_time=local_time,
             invalid_lat=invalid_lat,
         ).where(**selection)
-        return clone._extract(geometry, geometry_point, colnames.resolve(names), _longitudes.resolve(longitudes))
+        return clone._extract(
+            geometry, geometry_point, colnames.resolve(names, self), _longitudes.resolve(longitudes, self)
+        )
 
     def extract_shapes(
         self,
@@ -2024,7 +2039,9 @@ class ZarrReader(_BaseReader[ZarrField]):
         clone._locations = None
         clone._location_lat = clone._location_lon = None
         clone.with_shapes(shapes, label=label, properties=properties, if_empty=if_empty, cells=cells).where(**selection)
-        return clone._extract(geometry, names=colnames.resolve(names), longitudes=_longitudes.resolve(longitudes))
+        return clone._extract(
+            geometry, names=colnames.resolve(names, self), longitudes=_longitudes.resolve(longitudes, self)
+        )
 
     def _clone(self, variables: str | Sequence[str] | None) -> ZarrReader:
         """A copy of the reader with its own selection state (and only ``variables``), for `extract_points` /
