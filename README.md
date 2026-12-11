@@ -1370,7 +1370,10 @@ above: one `ParquetWriter`, zstd 3, decode in the same thread.
 
 ### Summary of a file
 
-<!-- summary-screenshot -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/docs/images/grib_summary_dark.png">
+  <img alt="Terminal output of gribtoarrow summary tests/multi_version_multi_grids.grib: 12 messages, GRIB editions 1 and 2, centre ecmf; parameters 10u and tprate on the surface; reference time 2024-03-15, step 3 h, members 1 and 2; four regular_ll grids G1 to G4 with their sizes and lat/lon ranges; and three warnings in amber: mixed GRIB editions, four different grids, and four messages that repeat the identity of another." src="https://raw.githubusercontent.com/hugopendlebury/gribtoarrow/main/docs/images/grib_summary.png">
+</picture>
 
 Before reading values, see what a file holds. `repr` of a reader (what a notebook or the REPL shows) reads the headers only, no
 values, and lists the parameters, levels, times and grids, followed by diagnostics about anything that is likely to surprise you:
