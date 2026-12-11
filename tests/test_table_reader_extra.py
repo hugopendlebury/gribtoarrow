@@ -45,9 +45,15 @@ def locations(n=20):
 
 
 def canonical(table: pa.Table) -> pa.Table:
-    """The rows in a fixed order: the order of the fields of a directory may differ from the table it came from."""
+    """The rows in a fixed order, dictionary columns as their values: the files of a directory may be listed in another
+    order than the table they came from (Linux), which changes the order of the fields and so the order of the entries
+    of a dictionary (``shortName``) but not the values. ``Table.equals`` compares dictionaries entry by entry."""
     names = ("message_id", "name", "Latitudes", "Longitudes", "latitude", "longitude")
-    return table.sort_by([(name, "ascending") for name in names if name in table.column_names])
+    table = table.sort_by([(name, "ascending") for name in names if name in table.column_names])
+    return pa.table(
+        [c.cast(c.type.value_type) if pa.types.is_dictionary(c.type) else c for c in table.columns],
+        names=table.column_names,
+    )
 
 
 # the columns the table can not know: modelNo and forecast_date (GRIB has them), distance (on the radius of the table)
