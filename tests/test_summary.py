@@ -436,7 +436,7 @@ def test_warnings_property_keeps_only_warnings():
 def test_repr_of_a_grib_reader_starts_with_its_class_and_path():
     text = repr(gribtoarrow.open(MULTI))
 
-    assert text.startswith(f"GribReader('{MULTI}'): 12 messages")
+    assert text.startswith(f"GribReader({MULTI!r}): 12 messages")
     assert "Diagnostics:" in text
 
 
@@ -599,7 +599,7 @@ def test_summarize_accepts_a_reader_and_applies_its_filters():
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-def test_summarize_needs_no_optional_packages():
+def test_summarize_needs_no_optional_packages(tmp_path):
     code = (
         "import sys\n"
         "sys.modules['textual'] = None\n"
@@ -612,7 +612,8 @@ def test_summarize_needs_no_optional_packages():
         capture_output=True,
         text=True,
         check=False,
-        cwd=TESTS.parent,
+        # run away from the source tree so the installed package is imported, not ./gribtoarrow
+        cwd=tmp_path,
     )
 
     assert result.returncode == 0, result.stderr
