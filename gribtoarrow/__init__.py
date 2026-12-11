@@ -39,6 +39,14 @@ from ._longitudes import get_longitudes, longitudes, set_longitudes
 from ._names import column_names, get_column_names, set_column_names
 from ._open import open
 from ._parquet import ParquetResult
+from ._precip import (
+    PRECIP_TYPES,
+    precip_type,
+    precip_type_fields,
+    snow_depth,
+    snow_depth_fields,
+    snow_to_liquid_ratio,
+)
 from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
 from ._wind import rotate_wind, wind, wind_fields, wind_from_components
@@ -94,6 +102,12 @@ __all__ = [
     "wind",
     "wind_fields",
     "wind_from_components",
+    "PRECIP_TYPES",
+    "precip_type",
+    "precip_type_fields",
+    "snow_depth",
+    "snow_depth_fields",
+    "snow_to_liquid_ratio",
     "Derivation",
     "DerivedField",
     "averaged",
