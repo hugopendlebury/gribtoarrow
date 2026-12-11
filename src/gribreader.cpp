@@ -115,10 +115,6 @@ void GribReader::withEnabledStationFiltering(bool enableFiltering) {
     this->filteringEnabled = enableFiltering;
 }
 
-void GribReader::withRepeatableIterator(bool repeatable) {
-    this->isRepeatable = repeatable;
-}
-
 std::unique_ptr<GribMessage> GribReader::readMessage(bool failIfNoMessage) {
     int err = 0;
     codes_handle* h = codes_handle_new_from_file(0, fin, PRODUCT_GRIB, &err);
@@ -159,12 +155,19 @@ std::unique_ptr<GribMessage> GribReader::messageAt(long offset, long messageId) 
 
 void GribReader::startIteration() {
     std::lock_guard<std::mutex> lock(iterationMutex);
-    if (isRepeatable) {
+    // Every pass starts at the first message. The first pass has nothing to rewind (so a source which can't seek,
+    // e.g. a pipe, can still be read once); a later pass over a source which can't seek must fail loudly.
+    if (hasStarted) {
         pendingMessage.reset();
-        fseek(fin, 0, SEEK_SET);
+        if (fseek(fin, 0, SEEK_SET) != 0) {
+            std::ostringstream oss;
+            oss << "Unable to rewind " << filepath << " to iterate it again: the source is not seekable";
+            throw GribException(oss.str());
+        }
         isExhausted = false;
         nextMessageId = 0;
     }
+    hasStarted = true;
     if (!isExhausted && !pendingMessage) {
         // The first message must exist, this reports files which aren't grib (e.g. compressed) early
         if (nextMessageId == 0) {

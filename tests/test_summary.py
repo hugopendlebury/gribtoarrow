@@ -557,7 +557,7 @@ def test_in_memory_reader_has_a_plain_repr_and_a_working_summary():
     assert reader._repr_html_() is None
 
     assert reader.summary().n_messages == 510
-    # the scan rewinds the in-memory reader, which stays repeatable: a full iteration still follows
+    # the scan is a pass of the in-memory reader: a full iteration still follows
     assert sum(1 for _ in reader) == 510
 
 

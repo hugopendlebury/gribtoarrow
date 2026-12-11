@@ -53,7 +53,7 @@ std::shared_ptr<std::vector<double>> normalisedGridLongitudes(const void* data, 
 size_t gridGeometryBudget();
 void setGridGeometryBudget(size_t bytes);
 
-// Thread safety: once configured (setLocations, withEnabledStationFiltering, withRepeatableIterator), any number
+// Thread safety: once configured (setLocations, withEnabledStationFiltering), any number
 // of threads may use the messages of one reader at the same time (decode, nearest point search ...). The
 // location cache is shared and synchronised. Iteration (startIteration / next) advances a single FILE* so it is
 // serialised by a mutex: it is safe but there is no parallelism in it. Configuration must not change while
@@ -100,11 +100,11 @@ public:
     void setShapes(std::shared_ptr<const shapeselect::ShapeOptions> options);
     bool hasShapes() const;
     const shapeselect::ShapeOptions& shapeOptions() const;
-    void withRepeatableIterator(bool repeatable);
     void withEnabledStationFiltering(bool enableFiltering);
 
-    // Prepares iteration: rewinds the file if the iterator is repeatable and reads
-    // the first message (throws GribException if the file holds no readable grib messages).
+    // Prepares iteration: every pass restarts at the first message (a later pass throws GribException if the
+    // source can't seek, e.g. a pipe) and reads the first message (throws GribException if the file holds no
+    // readable grib messages).
     void startIteration();
 
     // Returns the next message, owned by the caller, or nullptr when there are no more messages.
@@ -153,7 +153,7 @@ public:
         // Owned copy of the bytes when reading from memory, `fin` is an fmemopen of it (unused on Windows). Declared before
         // use in the destructor, which closes `fin` first.
         std::vector<unsigned char> memory;
-        bool isRepeatable = false;
+        bool hasStarted = false;
         bool filteringEnabled = true;
         bool isExhausted  = false;
         bool locationsSet = false;

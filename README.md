@@ -528,8 +528,9 @@ reader.to_parquet("out/")         # the messages and the derived fields together
 
 gta.open("ecmwf.grib2").with_derived(
     gta.deaccumulated("tp", interval=6),                       # 0-6, 6-12 ...
-    gta.deaccumulated("tp", rate=True, short_name="tprate"),   # per hour, renamed
+    gta.deaccumulated("tp", rate=True),                        # avg_tprate, kg m**-2 s**-1
     gta.averaged("tcc"),                                       # time-weighted means of avg fields
+    gta.averaged("2t", interval=24, method="both"),            # daily avg_2t and midrange_2t (below)
     gta.combined_extremes("mx2t", interval=24),                # max of the max fields in each day
     original="drop",                                           # yield the derived fields in place of their inputs
 ).to_table()
@@ -578,8 +579,19 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
     `message_id`.
   - With `original="retain"` (the default), a window which is a message of the file (a GFS `0-3`) is yielded once, as
     the message.
-  - They keep the `shortName` / `paramId` of the source, since the window says what they are. `short_name=`,
-    `param_id=` and `units=` change them (e.g. `tprate`, 260048, for a rate).
+  - They keep the `shortName` / `paramId` of the source, since the window says what they are, except rates (below).
+    `short_name=`, `param_id=` and `units=` change them.
+- **Rates.** `rate=True` divides each amount by its window. For the common accumulations it gives ecCodes'
+  time-mean rate parameter, in that parameter's units: `tp` gives `avg_tprate` (235055) in kg m**-2 s**-1 (mm/s:
+  a `tp` in m is x 1000), `ssrd` gives `avg_sdswrf` (235035) in W m**-2, `ewss` gives `avg_iews` in N m**-2. Their
+  `stepType` is `avg`, as ecCodes has it.
+  - **Which variables.** 43 accumulations: ECMWF water amounts in m (`tp`, `cp`, `lsp`, `sf`, `ro`, `e` ...), NCEP
+    ones in kg m**-2 (`tp`, `acpcp`, `ncpcp` ...), energy in J m**-2 (`ssrd`, `strd`, `ssr`, `slhf`, `sshf`,
+    `tisr` ...) and stresses. They are matched by `paramId`, which fixes the units, and listed in
+    `gribtoarrow/_rates.py`. A test checks each name, unit and step type against the ecCodes the package is built
+    with.
+  - **Other variables** keep their name and give their units per hour (`X h**-1`).
+  - **Names.** `short_name=` / `param_id=` / `units=` rename a rate but don't change its values.
   - `to_numpy_grid()`, `to_xarray()` and `to_geotiff()` work as for a message, laid out on the end field's grid. The
     window is in the attrs (`GRIB_startStep`, `GRIB_stepType`) and the GeoTIFF band tags, for messages too.
 - **Missing points.** A point missing in any field of a window (a bitmap, e.g. a land / sea mask) is missing in the
@@ -592,6 +604,44 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
 - **Means and extremes.** `averaged` works on `mean x window length`, so the GFS mean over 9-12 h is
   `(6 * avg(6-12) - 3 * avg(6-9)) / 3`. A max / min window can only be combined from the windows inside it, so
   `combined_extremes` needs `interval=` or `cumulative=True`.
+- **Mean temperature (and other instantaneous variables).** `averaged` / `time_mean` give two kinds of mean;
+  `method=` picks one or both:
+
+  ```python
+  daily = gta.time_mean("ecmwf.grib2", "2t", interval=24)                      # avg_2t: the time mean
+  gfs = [f"gfs.t00z.pgrb2.0p25.f{step:03d}" for step in range(0, 25, 3)]
+  daily = gta.time_mean(gfs, "2t", interval=24, method="midrange")              # midrange_2t: (max + min) / 2
+  daily = gta.time_mean("ecmwf.grib2", "2t", interval=24, method="both")       # both, told apart by shortName
+  ```
+
+  - **`method="time"`** (the default) averages the instantaneous fields of a named variable (`2t` every hour) by
+    the trapezoidal rule: each time between two steps counts the mean of their values, so uneven steps (hourly,
+    then 3 hourly) weigh by the time they cover. The result is ecCodes' time-mean parameter where there is one
+    (`2t` gives `avg_2t`, 228004; 23 variables, listed in `gribtoarrow/_means.py` and checked against ecCodes), in the
+    same units, `stepType` `avg`. A window needs a field at its start and its end; a missing step inside it is
+    bridged linearly.
+  - **`method="midrange"`** gives `(max + min) / 2` of the variable's max and min fields over each window: for `2t`
+    ECMWF `mx2t`, `mx2t3`, `mx2t6`, `mx2t24` with their `mn2t*`, and NCEP `tmax` / `tmin`. `extremes=("max name",
+    "min name")` names them for another variable. Many climate records and degree-day calculations use this
+    convention, and it is the only mean a source holding only max / min fields gives. It is not the time mean,
+    though, and how far apart they are depends on the shape of the day's curve. It is named `midrange_<variable>`
+    with a null `parameterId` (no ecCodes parameter is a midrange), `stepType` `midrange`.
+  - **Days.** `interval=24` windows start at the run's start: UTC days for a 00 UTC run, not local days.
+- **Degree days.** `degree_days("2t", kind="heating" | "cooling" | "both", base=18.0, base_units="degC" | "degF" | "K",
+  method="time" | "midrange")` and `time_degree_days` / `time_degree_days_fields` turn each daily mean `T` into
+  `max(0, base - T)` (heating) or `max(0, T - base)` (cooling), for every kind of source:
+
+  ```python
+  hdd = gta.time_degree_days("ecmwf.grib2", "2t", kind="heating")                             # hdd_2t, base 18 degC
+  cdd = gta.time_degree_days(gfs, "2t", kind="cooling", base=65, base_units="degF", method="midrange")   # cdd_2t
+  ```
+
+  The windows must be exactly 24 hours (`interval=24` of hourly steps, the default), the mean is that of
+  `method=` as above, and the source must be in K (a table or Parquet dataset has no units and is taken as K). The
+  base is converted to K; `units` is `K day` (a K day is a degC day), or `degF day` for `base_units="degF"`, where the
+  result is multiplied by 9/5. No ecCodes parameter is a degree day, so the fields are named `hdd_<variable>` /
+  `cdd_<variable>` with a null `parameterId` and `stepType` `degree_days`. Degree days are per day: sum them for
+  longer periods, as the `max(0, ...)` means the mean over a week does not give the week's degree days.
 - **Zarr.** The other fields of a window are the same array at other lead times. When the store does not record where
   a window starts, `window="since_start"`, `"per_step"` or `"buckets:N"` says how it accumulates.
 - **Tables.** `deaccumulate(table, "tp")` takes a `to_table()` result with the `startStep` column (several files
@@ -637,6 +687,174 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
   - **Order.** Tables come in plan order (Parquet, table) or file order (readers).
 - **Run totals labelled instantaneous.** For files that store run totals as instantaneous fields,
   `step_type="instant"` takes them as accumulated from the start of the run.
+
+### Precipitation type and snowfall
+
+Producers encode the precipitation type in two ways. ECMWF has one code field, `ptype` (paramId 260015, codes of GRIB2
+code table 4.201: 0 none, 1 rain, 3 freezing rain, 5 snow, 6 wet snow, 7 mixture of rain and snow, 8 ice pellets, 11
+drizzle, 12 freezing drizzle). GFS, GEFS and HRRR have four flags, `crain`, `csnow`, `cfrzr` and `cicep`, which can be
+time averages over the window (`0-3` in GEFS) and so fractions. `gribtoarrow.precip_type` gives both on the scale of
+code table 4.201, pairing the flags as `wind` pairs u and v (same grid point, level, time, step and member):
+
+```python
+import gribtoarrow as gta
+
+types = gta.precip_type(gta.open("gep01.t00z.pgrb2a.0p50.f003"))      # columns ... precip_type, precip_type_name
+types = gta.precip_type(gta.open("ecmwf.grib2"))                      # from ptype
+types = gta.precip_type(reader.with_locations(stations), threshold=0.3, mixture=True)
+types = gta.precip_type(table)                                        # a to_table() result
+for part in gta.precip_type_fields(reader):                           # one table per time, e.g. for Parquet
+    ...
+```
+
+- **Flags to a type.** A flag is *set* where it is at least `threshold` (default 0.5: the type was there for at
+  least half of the window). When several are set the most severe wins: freezing rain (3), then ice pellets (8), then
+  snow (5), then rain (1); none set is 0, "No precipitation". A lower threshold lets the rarer, more severe types
+  win, and a higher one gives more 0s. With `mixture=True`, rain and snow set together (and nothing more severe)
+  give 7, "Mixture of rain and snow", instead of snow. Pass `None` for a flag the source does not have
+  (`ice_pellets=None`); the others must be there for every time. A null or NaN flag gives a null type.
+- **From a code field.** The code is rounded and kept, with its name; 255 (missing), null and NaN give null, and a
+  code outside the table keeps its number with a null name. Name another variable with `code=` (ECMWF's "most
+  severe in the last 3 hours" parameters have their own names). `encoding="auto"` picks `ptype` or the flags
+  whichever the source has and raises if it has both; `"code"` and `"flags"` choose.
+- **Only precipitation type.** The flags do not tell a dry point from missing precipitation, and the type is not
+  masked by the amount of precipitation: join the de-accumulated `tp` of the same window to mask it.
+- **Sources.** Readers (streamed with `precip_type_fields`: the memory is the unmatched flags, about three) and tables.
+  For Parquet, `pq.read_table` it (or `to_table`) first.
+
+Snowfall is a water equivalent: ECMWF `sf` is in m of water equivalent, accumulated from the start of the run, and NCEP
+snowfall in kg m**-2 (1 kg m**-2 is 1 mm of water), in buckets. De-accumulate it as any accumulation, and
+`snow_depth` multiplies the amount by a snow-to-liquid ratio, 10 by default:
+
+```python
+sf = gta.open("ecmwf.grib2").with_derived(gta.deaccumulated("sf", interval=1), original="drop")   # m, hourly
+depth = gta.snow_depth(sf)                                    # new snow in m: water equivalent x 10
+depth = gta.snow_depth(sf, ratio=15)                          # a fixed ratio
+depth = gta.snow_depth(sf, ratio="temperature")               # from 2t at the end of each window (see below)
+rate = gta.open("ecmwf.grib2").with_derived(gta.deaccumulated("sf", interval=1, rate=True))   # kg m**-2 s**-1
+ratio = gta.snow_to_liquid_ratio(t2m_kelvin)                  # just the maths
+```
+
+- **Units.** `deaccumulated("sf")` gives the amounts in the units of the source, and `with_conversions` does not apply
+  to derived fields, so `snow_depth` converts: it takes the units of a reader's field (`m of water equivalent`,
+  `kg m**-2`), of a table's `parameterId` (144: m; 228144: kg m**-2), or `water_units="m" | "kg m**-2" | "mm"`. The
+  result is always in metres of snow. `rate=True` gives ecCodes' time-mean rate in kg m**-2 s**-1; an amount in mm
+  is the amount of kg m**-2 as it is, or `1000 x` an ECMWF one in m.
+- **The ratio.** Fixed (`ratio=10.0`, the rule of thumb of 10 cm of snow per cm of water) or `ratio="temperature"`:
+  `1000 / (67.92 + 51.25 * exp(T / 2.59))` with `T` the air temperature in degC, at most 0 (Hedstrom and Pomeroy
+  1998, the density of fresh snow). That is 8.4 at 0 degC, 13.3 at -5, 14.5 at -10 and 14.7 below -20: wet snow is
+  denser than cold snow, but wind, humidity and the temperature aloft matter too. The temperature field (`2t`, set
+  `temperature=` for another, `temperature_units="degC"`) is paired with the snowfall by time, step and member (not
+  level: a snowfall is at the surface and the temperature at 2 m) and is the one at the *end* of the window, so use
+  short windows.
+- **Depth of new snow.** `snow_depth` is the depth of the snow that fell in the window, not the snow cover (`sde`),
+  which settles and melts. The column is `snow_depth`, in m, with the columns of `to_table`.
+- **Not included.** Snowfall from total precipitation times the snow fraction of the type fields, where a source has
+  no snowfall field, is not implemented: it needs the windows of `tp` and of the type to line up.
+
+### Humidity, temperature indices and potential temperature
+
+`relative_humidity`, `dewpoint`, `wind_chill`, `heat_index`, `apparent_temperature`, `potential_temperature` and
+`equivalent_potential_temperature` pair the fields they need as `wind` pairs u and v (same grid point, level, time, step
+and member) and return one column, `relative_humidity` in %, or the variable's name in K, with the columns of `to_table`:
+
+```python
+import gribtoarrow as gta
+
+rh = gta.relative_humidity(gta.open("ecmwf.grib2"))                        # from 2t and 2d
+rh = gta.relative_humidity(reader, "t", specific_humidity="q")             # t and q on pressure levels
+rh = gta.relative_humidity(reader, specific_humidity="2sh", pressure="sp") # 2 m q with the surface pressure
+td = gta.dewpoint(gta.open("gep01.t00z.pgrb2a.0p50.f003"))                 # from 2t and 2r
+td = gta.dewpoint(reader, "t", "r", phase="mixed")                         # pressure level r of ECMWF / NCEP
+td = gta.dewpoint(reader, specific_humidity="q")                           # from q and the level's pressure
+for part in gta.dewpoint_fields(reader, "t", "r", phase="mixed"):          # one table per level / time
+    ...
+es = gta.saturation_vapour_pressure(t_kelvin, phase="water")               # just the maths, in Pa
+wc = gta.wind_chill(reader)                                                # from 2t, 10u and 10v
+wc = gta.wind_chill(reader, wind_speed="10si")                             # from 2t and a wind speed field
+hi = gta.heat_index(reader)                                                # from 2t and 2r
+hi = gta.heat_index(reader, dewpoint="2d")                                 # from 2t and 2d
+for part in gta.wind_chill_fields(reader): ...                             # one table per time / step / member
+feels = gta.wind_chill_temperature(t_kelvin, speed_m_s)                    # the maths on arrays (K, m/s; K, %)
+feels = gta.heat_index_temperature(t_kelvin, rh_percent)
+at = gta.apparent_temperature(reader)                                      # Steadman, from 2t, 2r, 10u and 10v
+at = gta.apparent_temperature(reader, method="nws", dewpoint="2d", wind_speed="10si")
+theta = gta.potential_temperature(reader)                                  # from t and the level's pressure
+theta = gta.potential_temperature(reader, "2t", pressure="sp")             # or a pressure field
+theta_e = gta.equivalent_potential_temperature(reader, phase="mixed")      # from t and r (ECMWF / NCEP levels)
+theta_e = gta.equivalent_potential_temperature(reader, specific_humidity="q")   # or dewpoint="d"
+w = gta.mixing_ratio_from_specific_humidity(q)                             # arrays: kg/kg, and the inverse
+q = gta.specific_humidity_from_mixing_ratio(w)
+```
+
+- **Formula.** The saturation vapour pressure is the IFS's (Tetens' form with Buck's coefficients, ECMWF IFS
+  documentation Cy47r3 Part IV, 12.6.2): `611.21 * exp(a3 (T - 273.16) / (T - a4))` Pa, with `a3 = 17.502, a4 =
+  32.19 K` over water and `22.587, -0.7 K` over ice. Against Murphy and Koop (2005) it is within 0.2 % over water
+  from -20 to +40 degC (0.9 % for supercooled water at -40) and within 0.25 % over ice from -40 to 0 degC. `relative_humidity_from_dewpoint`, `dewpoint_from_relative_humidity` and
+  `vapour_pressure_from_specific_humidity` are the maths on arrays.
+- **Phase.** Relative humidity is relative to the saturation over water (`phase="water"`, the WMO definition and the
+  default), over ice (`"ice"`) or of the IFS's mixed phase (`"mixed"`: water above 0 degC, ice below -23 degC, a
+  quadratic blend between). ECMWF and NCEP compute their pressure level `r` with the mixed phase, so give
+  `phase="mixed"` to turn it into a dewpoint. The dewpoint itself is always over water.
+- **Specific humidity.** `specific_humidity="q"` uses `e = q p / (0.622 + 0.378 q)` (the IFS's `R_dry / R_vap`).
+  `pressure="level"` (the default) takes the pressure from the level of `isobaricInhPa` / `isobaricInPa` fields
+  (`pressure_units="hPa"` for a Zarr level coordinate with another name, e.g. ERA5's `level`). `pressure="sp"`
+  takes it from a field, paired by time, step and member but not level, since `sp` is at the surface and `2sh` at 2 m.
+- **Units.** Temperatures are in the units of a reader's fields (K for GRIB), or K for a table; `temperature_units=
+  "degC"` changes it. Relative humidity is in %, specific humidity in kg kg**-1 and a pressure field in Pa (or
+  `pressure_units="hPa"`).
+- **Values.** Relative humidity is not clipped to 100: a dewpoint a little above the temperature (interpolated data)
+  or saturation over ice gives more. A null or NaN input gives null, and so does a dewpoint of humidity 0 or less
+  (slightly negative `q` occurs in model output).
+- **Wind chill.** `wind_chill` is the JAG/TI index adopted by the NWS and Environment Canada in 2001 (Osczevski and
+  Bluestein, 2005, *Bull. Amer. Meteor. Soc.* 86, 1453): `13.12 + 0.6215 T - 11.37 V^0.16 + 0.3965 T V^0.16`, with `T` in
+  degC and `V` the 10 m wind in km/h (the formula assumes the wind at 10 m and the temperature at 2 m). It is defined
+  only for `T <= 10 degC` and `V > 4.8 km/h`: the column is null elsewhere. The speed is `sqrt(u^2 + v^2)`, so a
+  grid-relative wind needs no rotation; `wind_speed="10si"` takes a speed field instead (u and v are then not read). The
+  temperature is paired with the wind by time, step and member, not level (2 m and 10 m, or `surface`).
+- **Heat index.** `heat_index` is the NWS algorithm (Rothfusz, 1990, NWS SR 90-23, with the adjustments of
+  <https://www.wpc.ncep.noaa.gov/html/heatindex_equation.shtml>), computed in degF: the simple formula `0.5 (T + 61 +
+  1.2 (T - 68) + 0.094 RH)`, and where its mean with `T` is 80 degF or more, the Rothfusz regression, less `(13 - RH) / 4
+  * sqrt((17 - |T - 95|) / 17)` for `RH < 13 %` and `80 <= T <= 112 degF`, plus `(RH - 85) / 10 * (87 - T) / 5` for
+  `RH > 85 %` and `80 <= T <= 87 degF`. Unlike the wind chill it is never null for lack of a domain (below 80 degF the NWS
+  uses the simple formula, which is close to the temperature), but it is meant for warm conditions: do not read it for
+  cool weather. `dewpoint="2d"` gives the relative humidity from the dewpoint, over water, instead of reading `2r`.
+- **Apparent temperature.** `method="steadman"` (the default) is Steadman's index (1994, *Aust. Meteor. Mag.* 43, 1-16) in
+  the form of the Australian Bureau of Meteorology (shade, no radiation): `AT = Ta + 0.33 e - 0.70 ws - 4.00`, with `Ta`
+  in degC, `ws` the 10 m wind in m/s and `e = RH / 100 * es(Ta)` the water vapour pressure in hPa. It is defined for every
+  input. The BoM computes `es` as `6.105 exp(17.27 Ta / (237.7 + Ta))`; here it is the IFS's, which differs by less than
+  0.5 % from -10 to +40 degC, at most 0.12 K in `AT`. `method="nws"` is the NWS / NDFD apparent temperature: the wind
+  chill where `T <= 50 degF` and the wind is more than 3 mph, the heat index where `T >= 80 degF`, otherwise the air
+  temperature (so the wind chill domain is that of `wind_chill`: 10 degC, 4.8 km/h; between 4.8 km/h and 3 mph the NWS
+  gives the temperature). The temperature and humidity (2 m) are paired with the wind (10 m) by time, step and member, not
+  level. `dewpoint="2d"` replaces the relative humidity (the humidity over water), `wind_speed="10si"` replaces u and v.
+  The column is `apparent_temperature`, in K, null where an input is null or NaN. `apparent_temperature_from` is the maths on
+  arrays. MetPy's `apparent_temperature` is the NWS one.
+- **Mixing ratio.** `mixing_ratio_from_specific_humidity` (`w = q / (1 - q)`) and `specific_humidity_from_mixing_ratio`
+  (`q = w / (1 + w)`) are array functions in kg/kg; null for null or NaN, and for `q >= 1` (or `w <= -1`), which is not
+  physical. There is no table form: the equivalent potential temperature takes `specific_humidity=` directly.
+- **Potential temperature.** `potential_temperature` is `T (100000 / p)^kappa` with `kappa = R_dry / cp_dry = 2/7`
+  (the IFS's `cp_dry = 3.5 R_dry`) and a reference pressure of 1000 hPa. `pressure="level"` (the default) is the level of
+  `isobaricInhPa` / `isobaricInPa` fields, or name a pressure field, e.g. `"sp"` with `"2t"` (paired without the level,
+  as for the humidity). The column is `potential_temperature`, in K; null where the pressure is not positive.
+- **Equivalent potential temperature.** `equivalent_potential_temperature` is Bolton's (1980, *Mon. Wea. Rev.* 108,
+  1046-1053) equation 39, `T (1000 / p)^(0.2854 (1 - 0.28e-3 r)) exp((3.376 / T_L - 0.00254) r (1 + 0.81e-3 r))`, with `r`
+  the mixing ratio in g/kg, `p` in hPa and the temperature of the lifting condensation level `T_L = 1 / (1 / (Td - 56) + ln(T /
+  Td) / 800) + 56` (his equation 15). The humidity is one of the relative humidity (the default `"r"`, with `phase=`
+  as for `dewpoint`), `dewpoint=` or `specific_humidity=`, all turned into a vapour pressure `e` and a dewpoint
+  `Td` by the functions above, then `r = eps e / (p - e)`. Bolton's saturation vapour pressure is not used: the IFS's is,
+  which changes the result by less than 0.1 K for realistic soundings compared with MetPy, which uses Bolton's own
+  `es` and his equation 43 for the result; for hot saturated air at 500 hPa (300 K) it is 1 K. Bolton gives 0.3 K for
+  the accuracy of equation 39. The column is `equivalent_potential_temperature`, in K; null where an input is null or the
+  pressure is not above the vapour pressure. Dry air (a humidity of 0, or the slightly negative `q` of model output)
+  gives equation 39 with a mixing ratio of 0, `T (1000 / p)^0.2854`.
+- **Checked against MetPy** (dev only, not a dependency): the tests compare these functions with MetPy's when it is
+  installed and skip without it. The differences are those of the saturation vapour pressure formulas: the dewpoint
+  0.14 K, the relative humidity 0.2 % points, the equivalent potential temperature 0.07 K; the mixing ratio and the
+  potential temperature agree to rounding, and so do the wind chill, the heat index (away from the 80 degF switch,
+  where MetPy's differs by up to 0.7 K) and the NWS apparent temperature.
+- **Not included.** The `reader.with_derived(...)` form of these variables, and the ecCodes `shortName` / `paramId` on
+  the output, are to follow.
 
 ### Geometry for maps and GIS (GeoArrow, GeoParquet)
 
@@ -880,7 +1098,7 @@ The first non-null operation in a row is applied to every message with that `par
 ### Read GRIB from memory
 
 `GribReader.from_bytes` takes `bytes`, a `bytearray`, a `memoryview` or anything else with the buffer protocol: one or
-several concatenated GRIB1 / GRIB2 messages. It behaves exactly like a reader of a file (locations, conversions, repeatable
+several concatenated GRIB1 / GRIB2 messages. It behaves exactly like a reader of a file (locations, conversions, repeated
 iteration, Arrow export). The bytes are copied, so the source can be changed or freed straight away. Empty or non-GRIB
 bytes raise `GribException`.
 
@@ -1607,7 +1825,7 @@ eccodes handle alive for as long as you hold it. Fluent methods configure the re
     longitude of the grid point in [-180, 180) (`longitudes="file"`: as the file stores it, see "Output longitudes").
   - A value equal to the message's `missingValue` is returned as null only when the message has a bitmap.
 - **`with_conversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
-- **`with_repeatable_iterator()`** allows the reader to be iterated more than once.
+- Every reader can be iterated any number of times (each pass restarts at the first message); a source which cannot seek (e.g. a pipe) can be read once, a second pass raises `GribException`. `with_repeatable_iterator()` is deprecated and does nothing (it emits a `DeprecationWarning`; `repeatable=False` raises `ValueError`).
 
 Release wheels and `pip install` builds release the GIL while decoding, so threads scale, and the bundled eccodes is built with
 its thread support (`ENABLE_ECCODES_THREADS`). Thread safety:
@@ -1616,7 +1834,7 @@ its thread support (`ENABLE_ECCODES_THREADS`). Thread safety:
   cache is shared and built once per grid. `GribReader.map` and `to_table` do this for you (see "Parallel decoding").
 - **Iterating a reader is sequential**: `next()` advances one file position. Concurrent calls are serialised, not parallel, and
   would split the messages between the threads.
-- **Configure first**: call `with_locations`, `with_conversions`, `with_enabled_station_filtering` and `with_repeatable_iterator` before
+- **Configure first**: call `with_locations`, `with_conversions` and `with_enabled_station_filtering` before
   any thread starts decoding. Changing them meanwhile is not supported.
 - A message is not meant to be shared between threads while it is being decoded (though its getters are safe).
 - If you build against your own eccodes, it must be configured with `-DENABLE_ECCODES_THREADS=ON` (the default is OFF) for
@@ -1679,7 +1897,8 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
   applied before decoding: to the coordinates of a Zarr store, and to the message metadata for GRIB (`GribReader.where`, new). `sel`
   selects Zarr dimensions by coordinate value.
 - **Time windows:** fields have `start_step` and `step_type` (`instant`, `accum`, `avg`, `max`, `min`: ecCodes `startStep` / `stepType`, or CF `cell_methods` / cfgrib's `GRIB_stepType` on Zarr), and `GribMessage.get_step_range()` gives the `stepRange` (`0-6`). `to_table` / `to_parquet` have a new `startStep` column after `step`, so a `0-6` and a `5-6` accumulation with the same end step can be told apart, and `where(step_type="accum")` / `where(start_step=...)` select on them before decoding. `step` is the end of the window.
-- **De-accumulation:** `reader.with_derived(gta.deaccumulated("tp"))` yields the amount in each window next to the messages, whether the file has run totals (ECMWF), 6 hour buckets (GFS, finding the previous step's file in the same directory) or both (HRRR). It streams, decoding each derived field's inputs by byte offset only when asked, and never differences across a missing step (`on_gap=`). `averaged` and `combined_extremes` do the same for means and max / min. `deaccumulate`, `time_mean` and `time_extremes` collect the derived fields into a table. See "Accumulations, time means and extremes".
+- **De-accumulation:** `reader.with_derived(gta.deaccumulated("tp"))` yields the amount in each window next to the messages, whether the file has run totals (ECMWF), 6 hour buckets (GFS, finding the previous step's file in the same directory) or both (HRRR). It streams, decoding each derived field's inputs by byte offset only when asked, and never differences across a missing step (`on_gap=`). `averaged` and `combined_extremes` do the same for means and max / min. `deaccumulate`, `time_mean` and `time_extremes` collect the derived fields into a table. `time_mean(source, "2t", interval=24, method="time" | "midrange" | "both")` gives daily mean temperature as the time mean of the instantaneous fields (`avg_2t`), as `(max + min) / 2` of the max / min fields (`midrange_2t`), or both. See "Accumulations, time means and extremes". `degree_days` / `time_degree_days` turn the daily mean temperature into heating or cooling degree days (`hdd_2t`, `cdd_2t`) for any base in degC, degF or K.
+- **Derived thermodynamic variables:** `relative_humidity` / `dewpoint` (and their `*_fields` streaming forms) pair temperature with dewpoint, relative humidity or specific humidity (with the level's pressure or a pressure field), using the IFS's saturation vapour pressure over water, ice or the mixed phase. `wind_chill` (JAG/TI index of the NWS and Environment Canada, from 2t and 10u / 10v or a wind speed; null above 10 degC or at 4.8 km/h and less) and `heat_index` (NWS algorithm, from 2t with 2r or 2d) follow the same pattern, as do `apparent_temperature` (Steadman as the BoM, or the NWS: wind chill, heat index, else the temperature), `potential_temperature` and `equivalent_potential_temperature` (Bolton 1980), with the array functions `mixing_ratio_from_specific_humidity` and `specific_humidity_from_mixing_ratio`. See "Humidity, temperature indices and potential temperature".
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".

@@ -22,7 +22,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from . import _windows
-from ._windows import _TABLE_KEYS, ClipNegative, OnGap, _Field
+from ._windows import _TABLE_KEYS, ClipNegative, _Field
 
 
 def parquet_files(source: Any) -> list[str] | None:
@@ -154,8 +154,7 @@ def _merged(segments: list[_Segment]) -> list[tuple[_Locator, dict[str, Any]]]:
     ]
 
 
-def _scan(files: list[str], statistic: str, variable: Any) -> list[_Field]:
-    wanted = _windows._wanted(variable)
+def _scan(files: list[str], roles: _windows.Roles) -> list[_Field]:
     fields: list[_Field] = []
     for path in files:
         parquet = pq.ParquetFile(path)
@@ -164,7 +163,7 @@ def _scan(files: list[str], statistic: str, variable: Any) -> list[_Field]:
         finally:
             parquet.close()
         for locator, identity in _merged(segments):
-            field = _windows._table_field(identity, locator.count, locator, statistic, wanted)
+            field = _windows._table_field(identity, locator.count, locator, roles)
             if field is not None:
                 fields.append(field)
     return fields
@@ -230,30 +229,20 @@ def _term_columns(names: list[str]) -> list[str]:
     return [c for c in names if c in _windows._COORDINATE_COLUMNS or c in _windows._VALUE_COLUMNS]
 
 
-def parquet_windows(
-    files: list[str], variable: Any, statistic: str, interval: int | None, cumulative: bool, on_gap: OnGap,
-    rate: bool, clip_negative: ClipNegative,
-) -> pa.Table:  # fmt: skip
+def parquet_windows(files: list[str], derivation: Any) -> pa.Table:
     """The windows of the fields of ``files`` (a ``to_parquet`` dataset), read one field at a time."""
-    return _windows._concat(list(parquet_window_tables(files, variable, statistic, interval, cumulative, on_gap,
-                                                       rate, clip_negative)))  # fmt: skip
+    return _windows._concat(list(parquet_window_tables(files, derivation)))
 
 
-def parquet_window_tables(
-    files: list[str], variable: Any, statistic: str, interval: int | None, cumulative: bool, on_gap: OnGap,
-    rate: bool, clip_negative: ClipNegative,
-) -> Iterator[pa.Table]:  # fmt: skip
+def parquet_window_tables(files: list[str], derivation: Any) -> Iterator[pa.Table]:
     """The table of each window, in plan order: the fields are read when needed and forgotten after their last use.
     Gaps and other planning errors raise before the first table."""
-    if variable is None:
-        raise ValueError(
-            "a Parquet dataset does not say which of its fields are accumulated / averaged: name them with variable="
-        )
-    fields = _scan(files, statistic, variable)
+    roles = _windows.source_roles(derivation, "a Parquet dataset")
+    fields = _scan(files, roles)
     if not fields:
-        raise ValueError(f"no field of {variable!r} found in the Parquet dataset")
-    outputs = _windows._plan(fields, interval, cumulative, on_gap)
-    return _tables(outputs, _Reader(outputs), rate, clip_negative)
+        raise ValueError(f"no field of {_windows._listed(roles)} found in the Parquet dataset")
+    outputs = _windows._plan(fields, derivation.interval, derivation.cumulative, derivation.on_gap, derivation.midrange, derivation.degree)
+    return _tables(outputs, _Reader(outputs), derivation.rate, derivation.clip_negative)
 
 
 def _tables(outputs: list[_windows._Output], read: _Reader, rate: bool, clip_negative: ClipNegative) -> Iterator[pa.Table]:

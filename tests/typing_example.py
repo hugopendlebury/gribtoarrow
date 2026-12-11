@@ -13,7 +13,6 @@ def snake_case(path: str, locations: pa.Table) -> None:
         GribReader(path)
         .with_locations(locations)
         .with_enabled_station_filtering(True)
-        .with_repeatable_iterator()
     )
     for msg in reader:
         m: GribMessage = msg
@@ -31,7 +30,7 @@ def snake_case(path: str, locations: pa.Table) -> None:
 
 def camel_case(path: str, conversions: str) -> None:
     reader: GribReader = (
-        GribReader(path).withConversions(conversions).withRepeatableIterator(True)
+        GribReader(path).withConversions(conversions)
     )
     for msg in reader:
         table: pa.Table = msg.getData()

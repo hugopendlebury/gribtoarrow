@@ -8,7 +8,6 @@ READER_ALIASES = {
     "withEnabledStationFiltering": "with_enabled_station_filtering",
     "withLocations": "with_locations",
     "withConversions": "with_conversions",
-    "withRepeatableIterator": "with_repeatable_iterator",
 }
 
 MESSAGE_ALIASES = {
@@ -102,9 +101,20 @@ def test_old_reader_names_chain(resource):
         GribReader(path)
         .withLocations(locations)
         .withEnabledStationFiltering(True)
-        .withRepeatableIterator()
     )
     message = next(iter(reader))
     assert message.getDataWithLocations().equals(
         next(iter(GribReader(path).with_locations(locations))).get_data_with_locations()
     )
+
+
+def test_deprecated_repeatable_iterator(resource):
+    import pytest
+
+    reader = GribReader(str(resource / "multi_version_multi_grids.grib"))
+    with pytest.warns(DeprecationWarning, match="with_repeatable_iterator"):
+        assert reader.with_repeatable_iterator() is reader
+    with pytest.warns(DeprecationWarning):
+        assert reader.withRepeatableIterator(True) is reader
+    with pytest.warns(DeprecationWarning), pytest.raises(ValueError):
+        reader.with_repeatable_iterator(False)

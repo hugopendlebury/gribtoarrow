@@ -154,7 +154,7 @@ class TestFromUrl:
         reader = GribReader.from_url(server.base + "/gep.grib2")
         assert len(server.ranged("/gep.grib2")) == 1  # everything is adjacent (the last range is open ended)
         assert sum(1 for _ in reader) == 85
-        assert next(iter(reader.with_repeatable_iterator())).get_data().equals(next(iter(GribReader(path))).get_data())
+        assert next(iter(reader)).get_data().equals(next(iter(GribReader(path))).get_data())
 
     def test_explicit_index_url_and_path(self, gep, server, tmp_path):
         idx_file = tmp_path / "my.idx"

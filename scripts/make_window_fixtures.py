@@ -23,6 +23,16 @@ Outputs (written to tests/):
   windows_masked.grib2          ECMWF style tp 0-1 .. 0-6 with a bitmap: points 0 and 7 are missing at every step
                                 (a land / sea mask), point 3 only at step 4
 
+Means of 2 m temperature (run 2026-01-02 00 UTC, so that the files of the run above never take them as partners):
+
+  sample(s, p)      = 270 + ((7 s + 3 p) mod 17) / 2     K, the instantaneous 2t at step s
+  high(t, p)        = 275 + ((3 t + p) mod 11)            K, the maximum during hour t
+  low(t, p)         = 265 + ((5 t + 2 p) mod 9)           K, the minimum during hour t
+
+  windows_temperature_ecmwf.grib2  ECMWF style: 2t every hour to step 12, then every 3 hours to 24 (uneven steps),
+                                   and mx2t3 / mn2t3 over 0-3 .. 21-24
+  windows_temperature_gfs.grib2    NCEP style: 2t every 3 hours to 24, and tmax / tmin over 0-6 .. 18-24
+
 Requires the ecCodes CLI tools (codes_info, grib_filter) on PATH. Run from the repository root:
   python scripts/make_window_fixtures.py
 """
@@ -51,6 +61,41 @@ TMAX_NCEP = (
     'set centre = "kwbc"; set discipline = 0; set parameterCategory = 0; set parameterNumber = 4; '
     "set typeOfFirstFixedSurface = 103; set scaleFactorOfFirstFixedSurface = 0; set scaledValueOfFirstFixedSurface = 2;",
 )
+
+
+TMAX3_ECMWF = (2, 'set centre = "ecmf"; set paramId = 228026;')
+TMIN3_ECMWF = (3, 'set centre = "ecmf"; set paramId = 228027;')
+TMIN_NCEP = (
+    3,
+    'set centre = "kwbc"; set discipline = 0; set parameterCategory = 0; set parameterNumber = 5; '
+    "set typeOfFirstFixedSurface = 103; set scaleFactorOfFirstFixedSurface = 0; set scaledValueOfFirstFixedSurface = 2;",
+)
+T2_ECMWF = 'set centre = "ecmf"; set paramId = 167;'
+T2_NCEP = (
+    'set centre = "kwbc"; set discipline = 0; set parameterCategory = 0; set parameterNumber = 0; '
+    "set typeOfFirstFixedSurface = 103; set scaleFactorOfFirstFixedSurface = 0; set scaledValueOfFirstFixedSurface = 2;"
+)
+NEXT_DAY = "set dataDate = 20260102;\n"
+
+
+def sample(s: int, p: int) -> float:
+    return 270.0 + ((7 * s + 3 * p) % 17) / 2
+
+
+def high(t: int, p: int) -> float:
+    return 275.0 + ((3 * t + p) % 11)
+
+
+def low(t: int, p: int) -> float:
+    return 265.0 + ((5 * t + 2 * p) % 9)
+
+
+def highest(a: int, b: int) -> list[float]:
+    return [max(high(t, p) for t in range(a + 1, b + 1)) for p in range(POINTS)]
+
+
+def lowest(a: int, b: int) -> list[float]:
+    return [min(low(t, p) for t in range(a + 1, b + 1)) for p in range(POINTS)]
 
 
 def amount(t: int, p: int) -> float:
@@ -105,9 +150,10 @@ def statistical(
     )
 
 
-def instant(step: int, settings: str, values: list[float]) -> str:
+def instant(step: int, settings: str, values: list[float], run: str = "") -> str:
     return (
         GRID
+        + run
         + settings
         + "\nset productDefinitionTemplateNumber = 0;\n"
         + f"set stepUnits = 1; set forecastTime = {step};\n"
@@ -170,6 +216,23 @@ def main() -> None:
             for b in range(1, 7)
         ],
     )
+
+
+    samples = [instant(s, T2_ECMWF, [sample(s, p) for p in range(POINTS)], NEXT_DAY) for s in [*range(13), 15, 18, 21, 24]]
+    extremes = [
+        statistical(param, a, a + 3, values(a, a + 3), run=NEXT_DAY)
+        for a in range(0, 24, 3)
+        for param, values in ((TMAX3_ECMWF, highest), (TMIN3_ECMWF, lowest))
+    ]
+    write("windows_temperature_ecmwf.grib2", samples + extremes)
+
+    samples = [instant(s, T2_NCEP, [sample(s, p) for p in range(POINTS)], NEXT_DAY) for s in range(0, 25, 3)]
+    extremes = [
+        statistical(param, a, a + 6, values(a, a + 6), run=NEXT_DAY)
+        for a in range(0, 24, 6)
+        for param, values in ((TMAX_NCEP, highest), (TMIN_NCEP, lowest))
+    ]
+    write("windows_temperature_gfs.grib2", samples + extremes)
 
 
 if __name__ == "__main__":

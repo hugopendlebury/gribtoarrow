@@ -123,6 +123,9 @@ from gribtoarrow import (  # noqa: E402
     deaccumulate,
     deaccumulate_fields,
     deaccumulated,
+    degree_days,
+    time_degree_days,
+    time_degree_days_fields,
     time_extremes,
     time_extremes_fields,
     time_mean,
@@ -176,6 +179,10 @@ def gfs_dir(tmp_path):
     for step, path in GFS.items():
         shutil.copy(path, tmp_path / path.name)
     return tmp_path
+
+
+def gfs_files_in_tests(*steps):
+    return [str(GFS[s]) for s in steps]
 
 
 def gfs_files(folder, *steps):
@@ -282,19 +289,57 @@ def test_map_decodes_derived_fields_in_parallel():
             assert abs(total - expected[(start, step)]) < 1e-5
 
 
-def test_rate_and_renaming():
-    reader = GribReader(ECMWF).with_derived(
-        deaccumulated("tp", interval=3, rate=True, short_name="tprate", param_id=260048), original="drop"
-    )
+def test_rate_is_the_ecmwf_time_mean_rate():
+    # tp in m over a 3 h window -> avg_tprate (235055) in kg m**-2 s**-1: x 1000 / (3 x 3600)
+    reader = GribReader(ECMWF).with_derived(deaccumulated("tp", interval=3, rate=True), original="drop")
     table = reader.to_table()
-    found = windows(table, "tprate")
+    table = table.filter(table["derived"])  # (the file's 2t is kept)
+    found = windows(table, "avg_tprate")
+    assert sorted(found) == [(0, 3), (3, 6), (6, 9), (9, 12)]
     for (a, b), values in found.items():
-        assert_close(values, [v / 3 for v in accum(a, b, 1e-3)], tol=1e-6)
-    assert set(table.filter(table["derived"])["parameterId"].to_pylist()) == {260048}
+        assert_close(values, [v * 1000 / (3 * 3600) for v in accum(a, b, 1e-3)], tol=1e-9)
+    assert set(table["parameterId"].to_pylist()) == {235055}
     field = next(f for f in GribReader(ECMWF).with_derived(deaccumulated("tp", rate=True)) if isinstance(f, DerivedField))
-    assert field.units == "m h**-1"
+    assert (field.variable, field.units) == ("avg_tprate", "kg m**-2 s**-1")
+    assert [field.try_get_key(k) for k in ("shortName", "paramId", "units", "stepType")] == [
+        "avg_tprate", 235055, "kg m**-2 s**-1", "avg",
+    ]
+    assert field.step_type == "avg"
     assert field.try_get_key("stepRange") == f"{field.start_step}-{field.step}"
-    assert field.try_get_key("shortName") == "tp"
+    # the same from the table and Parquet functions
+    assert _rows(deaccumulate(GribReader(ECMWF), "tp", interval=3, rate=True)) == _rows(table.drop_columns(["derived"]))
+
+
+def test_rate_of_a_gfs_accumulation_in_kg_per_m2():
+    # NCEP tp is 228228 in kg m**-2: avg_tprate is per second, with no change of mass units
+    table = deaccumulate(gfs_files_in_tests(3, 6), "tp", rate=True)
+    assert set(table["shortName"].to_pylist()) == {"avg_tprate"} and set(table["parameterId"].to_pylist()) == {235055}
+    found = windows(table, "avg_tprate")
+    assert_close(found[(3, 6)], [v / (3 * 3600) for v in accum(3, 6)], tol=1e-9)
+
+
+def test_rate_of_an_unknown_accumulation_is_per_hour_and_keeps_its_name():
+    table = GribReader(ECMWF).to_table()
+    unknown = table.set_column(
+        table.column_names.index("parameterId"), "parameterId", pa.repeat(pa.scalar(999, pa.int32()), table.num_rows)
+    )
+    result = deaccumulate(unknown, "tp", interval=3, rate=True)
+    assert set(result["shortName"].to_pylist()) == {"tp"} and set(result["parameterId"].to_pylist()) == {999}
+    assert_close(windows(result)[(3, 6)], [v / 3 for v in accum(3, 6, 1e-3)], tol=1e-9)
+
+
+def test_rate_names_can_be_overridden():
+    reader = GribReader(ECMWF).with_derived(
+        deaccumulated("tp", interval=3, rate=True, short_name="tprate_mm", param_id=1, units="mm s**-1"),
+        original="drop",
+    )
+    field = next(f for f in reader if isinstance(f, DerivedField))
+    assert (field.variable, field.units, field.try_get_key("paramId")) == ("tprate_mm", "mm s**-1", 1)
+    table = reader.to_table()
+    table = table.filter(table["derived"])
+    assert set(table["shortName"].to_pylist()) == {"tprate_mm"} and set(table["parameterId"].to_pylist()) == {1}
+    # the values are still those of avg_tprate (kg m**-2 s**-1 is mm s**-1)
+    assert_close(windows(table, "tprate_mm")[(0, 3)], [v * 1000 / (3 * 3600) for v in accum(0, 3, 1e-3)], tol=1e-9)
 
 
 def test_cumulative_round_trip():
@@ -456,7 +501,7 @@ def test_run_totals_labelled_instantaneous():
 
 
 def test_the_reader_is_left_as_it_was():
-    reader = GribReader(ECMWF).with_repeatable_iterator()
+    reader = GribReader(ECMWF)
     deaccumulate(reader, "tp")
     assert reader._derived is None
     assert len(list(reader)) == 13
@@ -962,3 +1007,364 @@ def test_fields_generator_errors(tmp_path):
         time_extremes(tmp_path / "tp", "tp", interval=6)
     with pytest.raises(ValueError, match="statistic='max' or 'min'"):
         time_extremes_fields(tmp_path / "tp", "tp", interval=6)
+
+
+# -- means of 2 m temperature: the time mean of instantaneous fields, the midrange of max / min fields
+
+T2_ECMWF = TESTS / "windows_temperature_ecmwf.grib2"  # 2t hourly to 12 then 3 hourly to 24; mx2t3 / mn2t3
+T2_GFS = TESTS / "windows_temperature_gfs.grib2"  # 2t 3 hourly to 24; tmax / tmin over 0-6 .. 18-24
+T2_ECMWF_STEPS = [*range(13), 15, 18, 21, 24]
+
+
+def sample(s, p):
+    return 270.0 + ((7 * s + 3 * p) % 17) / 2
+
+
+def trapezoid(steps, a, b):
+    inside = [s for s in steps if a <= s <= b]
+    return [
+        sum((s1 - s0) * (sample(s0, p) + sample(s1, p)) / 2 for s0, s1 in zip(inside, inside[1:])) / (b - a)
+        for p in range(POINTS)
+    ]
+
+
+def midrange(a, b):
+    highest = [max(275.0 + ((3 * t + p) % 11) for t in range(a + 1, b + 1)) for p in range(POINTS)]
+    lowest = [min(265.0 + ((5 * t + 2 * p) % 9) for t in range(a + 1, b + 1)) for p in range(POINTS)]
+    return [(h + low) / 2 for h, low in zip(highest, lowest)]
+
+
+@pytest.mark.parametrize(("path", "steps"), [(T2_ECMWF, T2_ECMWF_STEPS), (T2_GFS, list(range(0, 25, 3)))])
+def test_time_mean_of_instantaneous_fields_is_the_trapezoid(path, steps):
+    daily = time_mean(path, "2t", interval=24)
+    assert set(daily["shortName"].to_pylist()) == {"avg_2t"}  # ecCodes' time mean of 2t
+    assert set(daily["parameterId"].to_pylist()) == {228004}
+    got = windows(daily)
+    assert list(got) == [(0, 24)]
+    assert_close(got[(0, 24)], trapezoid(steps, 0, 24))
+    # by default the windows between consecutive steps: the mean of their two values
+    each = windows(time_mean(path, "2t"))
+    assert list(each) == list(zip(steps, steps[1:]))
+    for a, b in each:
+        assert_close(each[(a, b)], trapezoid(steps, a, b))
+    # cumulative: from the start to each step
+    running = windows(time_mean(path, "2t", cumulative=True))
+    assert list(running) == [(0, b) for b in steps[1:]]
+    assert_close(running[(0, 15)], trapezoid(steps, 0, 15))
+
+
+def test_uneven_steps_weigh_by_the_time_they_cover():
+    got = windows(time_mean(T2_ECMWF, "2t", interval=12))
+    assert list(got) == [(0, 12), (12, 24)]
+    assert_close(got[(12, 24)], trapezoid(T2_ECMWF_STEPS, 12, 24))  # 3 hourly: 12, 15, ... 24
+    samples = [sum(sample(s, p) for s in (12, 15, 18, 21, 24)) / 5 for p in range(POINTS)]
+    assert any(abs(x - y) > 1e-3 for x, y in zip(got[(12, 24)], samples))  # not the plain mean of the samples
+
+
+@pytest.mark.parametrize("path", [T2_ECMWF, T2_GFS])
+def test_midrange_of_the_max_and_min_fields(path):
+    daily = time_mean(path, "2t", interval=24, method="midrange")
+    assert set(daily["shortName"].to_pylist()) == {"midrange_2t"}
+    assert daily["parameterId"].null_count == daily.num_rows  # no ecCodes parameter is a midrange
+    got = windows(daily)
+    assert list(got) == [(0, 24)]
+    assert_close(got[(0, 24)], midrange(0, 24))
+    halves = windows(time_mean(path, "2t", interval=12, method="midrange"))
+    assert list(halves) == [(0, 12), (12, 24)]
+    assert_close(halves[(12, 24)], midrange(12, 24))
+
+
+def test_midrange_without_interval_pairs_the_windows_as_stored():
+    got = windows(time_mean(T2_ECMWF, "2t", method="midrange"))
+    assert list(got) == [(a, a + 3) for a in range(0, 24, 3)]  # mx2t3 / mn2t3
+    assert_close(got[(9, 12)], midrange(9, 12))
+
+
+@pytest.mark.parametrize("path", [T2_ECMWF, T2_GFS])
+def test_both_means(path):
+    both = time_mean(path, "2t", interval=24, method="both")
+    assert sorted(set(both["shortName"].to_pylist())) == ["avg_2t", "midrange_2t"]
+    time = time_mean(path, "2t", interval=24)
+    mid = time_mean(path, "2t", interval=24, method="midrange")
+    assert _rows(both.filter(pc.equal(both["shortName"], "avg_2t"))) == _rows(time)
+    assert _rows(both.filter(pc.equal(both["shortName"], "midrange_2t"))) == _rows(mid)
+
+
+def test_both_means_on_a_reader_are_derived_fields():
+    reader = GribReader(T2_GFS).with_derived(averaged("2t", interval=24, method="both"), original="drop")
+    fields = list(reader)
+    assert [(f.variable, f.step_type, f.start_step, f.step) for f in fields] == [
+        ("avg_2t", "avg", 0, 24),
+        ("midrange_2t", "midrange", 0, 24),
+    ]
+    mean, mid = fields
+    assert mean.try_get_key("paramId") == 228004 and mean.try_get_key("shortName") == "avg_2t"
+    assert mid.try_get_key("paramId") is None and mid.try_get_key("stepType") == "midrange"
+    assert mean.units == mid.units == "K"
+    assert_close(mean.get_data()["Values"].to_pylist(), trapezoid(range(0, 25, 3), 0, 24))
+    assert_close(mid.get_data()["Values"].to_pylist(), midrange(0, 24))
+    # each window comes after the last of its fields in the file: the 24 h 2t, then tmin 18-24
+    retained = [f.variable for f in GribReader(T2_GFS).with_derived(averaged("2t", interval=24, method="both"))]
+    assert retained.index("avg_2t") == retained.index("2t", 8) + 1
+    assert retained[-1] == "midrange_2t" and retained[-2] == "tmin"
+
+
+@pytest.mark.parametrize("kind", ["table", "parquet", "fields"])
+def test_both_means_of_a_table_and_a_parquet_dataset(tmp_path, kind):
+    expected = time_mean(T2_ECMWF, "2t", interval=24, method="both")
+    if kind == "table":
+        source = GribReader(T2_ECMWF).to_table()
+    elif kind == "parquet":
+        GribReader(T2_ECMWF).to_parquet(tmp_path / "t2")
+        source = tmp_path / "t2"
+    else:
+        tables = list(time_mean_fields(T2_ECMWF, "2t", interval=24, method="both"))
+        assert len(tables) == 2
+        assert _rows(pa.concat_tables(tables)) == _rows(expected)
+        return
+    got = time_mean(source, "2t", interval=24, method="both")
+    for name in ("avg_2t", "midrange_2t"):
+        assert _rows(got.filter(pc.equal(got["shortName"], name))) == _rows(
+            expected.filter(pc.equal(expected["shortName"], name))
+        ), name
+
+
+def _copy_without(source, target, drop):
+    """``source`` without the messages ``drop(message)`` is true of (GRIB files are their messages end to end)."""
+    data = source.read_bytes()
+    kept = []
+    for m in GribReader(source):
+        if not drop(m):
+            offset = int(m.try_get_key("offset"))
+            kept.append(data[offset : offset + int(m.try_get_key("totalLength"))])
+    target.write_bytes(b"".join(kept))
+    return target
+
+
+def test_time_mean_gaps(tmp_path):
+    gapped = _copy_without(T2_GFS, tmp_path / "t2.grib2", lambda m: m.variable == "2t" and m.step == 12)
+    with pytest.raises(ValueError, match="windows missing"):
+        time_mean(gapped, "2t", interval=12)
+    nulls = windows(time_mean(gapped, "2t", interval=12, on_gap="null"))
+    assert nulls == {(12, 24): [None] * POINTS}  # (0-12 ends on the missing step: no field of the file ends it)
+    # a missing step inside a window is bridged: 9 to 15 by their mean
+    daily = windows(time_mean(gapped, "2t", interval=24))
+    assert_close(daily[(0, 24)], trapezoid([0, 3, 6, 9, 15, 18, 21, 24], 0, 24))
+
+
+def test_custom_extremes_and_errors():
+    got = time_mean(T2_ECMWF, "air", interval=24, method="midrange", extremes=("mx2t3", "mn2t3"))
+    assert set(got["shortName"].to_pylist()) == {"midrange_air"}
+    assert_close(windows(got)[(0, 24)], midrange(0, 24))
+    with pytest.raises(ValueError, match="needs the variable"):
+        averaged(method="midrange")
+    with pytest.raises(ValueError, match="no max / min variables of '2d'"):
+        averaged("2d", method="midrange")
+    with pytest.raises(ValueError, match="method must be"):
+        averaged("2t", method="mean")
+    with pytest.raises(ValueError, match="one variable"):
+        averaged(["2t", "2d"], method="midrange", extremes=("mx2t3", "mn2t3"))
+    with pytest.raises(ValueError, match="pair"):
+        averaged("2t", method="midrange", extremes=[("mx2t3",)])
+
+
+def test_both_means_of_one_file_per_step(tmp_path):
+    # as GFS publishes: f003 holds 2t at 3, f006 2t at 6 and tmax / tmin 0-6 ...
+    files = [
+        str(_copy_without(T2_GFS, tmp_path / f"t2.f{step:03d}", lambda m, step=step: m.step != step))
+        for step in range(0, 25, 3)
+    ]
+    for kwargs in ({"interval": 24}, {"interval": 12}, {}):
+        expected = time_mean(T2_GFS, "2t", method="both", **kwargs)
+        got = time_mean(files[::-1], "2t", method="both", **kwargs)  # in any order
+        for name in ("avg_2t", "midrange_2t"):
+            assert _rows(got.filter(pc.equal(got["shortName"], name))) == _rows(
+                expected.filter(pc.equal(expected["shortName"], name))
+            ), (name, kwargs)
+
+
+# -- degree days: max(0, base - T) / max(0, T - base) of the daily mean
+
+DAILY = {
+    "time": lambda path, steps: trapezoid(steps, 0, 24),
+    "midrange": lambda path, steps: midrange(0, 24),
+}
+BASE_C = 1.0  # 274.15 K: the daily means of the fixtures (about 270 to 279 K) are on both sides of it
+
+
+def expected_degree_days(path, method, kind, base_kelvin=BASE_C + 273.15, scale=1.0):
+    steps = T2_ECMWF_STEPS if path == T2_ECMWF else list(range(0, 25, 3))
+    mean = DAILY[method](path, steps)
+    if kind == "heating":
+        return [max(0.0, base_kelvin - t) * scale for t in mean]
+    return [max(0.0, t - base_kelvin) * scale for t in mean]
+
+
+@pytest.mark.parametrize("path", [T2_ECMWF, T2_GFS])
+@pytest.mark.parametrize(
+    ("method", "base"),
+    # the fixtures' time means vary around 274 K, but their midrange is 275 K at every point: so one base above and
+    # one below it, and the base 275 K itself, which gives exactly 0 both ways
+    [("time", BASE_C), ("midrange", 0.0), ("midrange", 3.0), ("midrange", 275.0 - 273.15)],
+)
+@pytest.mark.parametrize("kind", ["heating", "cooling"])
+def test_degree_days_by_hand(path, method, base, kind):
+    table = time_degree_days(path, "2t", kind=kind, base=base, method=method)
+    prefix = "hdd" if kind == "heating" else "cdd"
+    assert set(table["shortName"].to_pylist()) == {f"{prefix}_2t"}
+    assert table["parameterId"].null_count == table.num_rows  # no ecCodes parameter is a degree day
+    got = windows(table)
+    assert list(got) == [(0, 24)]
+    expected = expected_degree_days(path, method, kind, base_kelvin=base + 273.15)
+    assert_close(got[(0, 24)], expected)
+    if method == "time":
+        assert any(x == 0.0 for x in expected) and any(x > 0.0 for x in expected)  # both sides of the base
+    assert [x for x in got[(0, 24)] if x is not None and x < 0] == []  # clipped at exactly 0
+    assert sum(x == 0.0 for x in got[(0, 24)]) == sum(x == 0.0 for x in expected)
+
+
+def test_degree_days_default_base_is_18_degc():
+    got = windows(time_degree_days(T2_GFS, "2t"))[(0, 24)]  # heating, 291.15 K: above every mean
+    assert_close(got, [291.15 - t for t in trapezoid(range(0, 25, 3), 0, 24)])
+    assert all(x == 0.0 for x in windows(time_degree_days(T2_GFS, "2t", kind="cooling"))[(0, 24)])
+
+
+@pytest.mark.parametrize("kind", ["heating", "cooling"])
+def test_degree_days_base_units(kind):
+    kelvin = BASE_C + 273.15
+    c = windows(time_degree_days(T2_GFS, kind=kind, base=BASE_C))[(0, 24)]
+    k = windows(time_degree_days(T2_GFS, kind=kind, base=kelvin, base_units="K"))[(0, 24)]
+    assert_close(k, c)
+    fahrenheit = (BASE_C * 9 / 5) + 32
+    f = windows(time_degree_days(T2_GFS, kind=kind, base=fahrenheit, base_units="degF"))[(0, 24)]
+    assert_close(f, [x * 9 / 5 for x in c])  # degF days
+    assert_close(f, expected_degree_days(T2_GFS, "time", kind, scale=9 / 5))
+    assert any(x > 0 for x in f)
+    assert degree_days(base_units="degF").degree.units == "degF day"
+    assert degree_days(base_units="degC").degree.units == degree_days(base_units="K").degree.units == "K day"
+
+
+def test_degree_days_both_kinds():
+    both = time_degree_days(T2_ECMWF, kind="both", base=BASE_C)
+    assert sorted(set(both["shortName"].to_pylist())) == ["cdd_2t", "hdd_2t"]
+    for kind, name in (("heating", "hdd_2t"), ("cooling", "cdd_2t")):
+        single = time_degree_days(T2_ECMWF, kind=kind, base=BASE_C)
+        assert _rows(both.filter(pc.equal(both["shortName"], name))) == _rows(single)
+    hdd, cdd = (windows(both, n)[(0, 24)] for n in ("hdd_2t", "cdd_2t"))
+    assert all(h == 0.0 or c == 0.0 for h, c in zip(hdd, cdd))  # one of them is 0 at each point
+
+
+@pytest.mark.parametrize("path", [T2_ECMWF, T2_GFS])
+@pytest.mark.parametrize("method", ["time", "midrange"])
+def test_degree_days_on_a_reader(path, method):
+    reader = GribReader(path).with_derived(
+        degree_days("2t", kind="both", base=BASE_C, method=method), original="drop"
+    )
+    fields = [f for f in reader if getattr(f, "derived", False)]  # (the fields a method does not use are kept)
+    assert [(f.variable, f.step_type, f.units, f.start_step, f.step) for f in fields] == [
+        ("hdd_2t", "degree_days", "K day", 0, 24),
+        ("cdd_2t", "degree_days", "K day", 0, 24),
+    ]
+    hdd, cdd = fields
+    assert hdd.try_get_key("shortName") == "hdd_2t" and hdd.try_get_key("paramId") is None
+    assert hdd.try_get_key("stepType") == "degree_days" and hdd.try_get_key("units") == "K day"
+    assert_close(hdd.get_data()["Values"].to_pylist(), expected_degree_days(path, method, "heating"))
+    assert_close(cdd.get_data()["Values"].to_pylist(), expected_degree_days(path, method, "cooling"))
+    f = [
+        x
+        for x in GribReader(path).with_derived(degree_days(base=65, base_units="degF", method=method), original="drop")
+        if getattr(x, "derived", False)
+    ]
+    assert f[0].units == "degF day"
+    assert_close(
+        f[0].get_data()["Values"].to_pylist(),
+        expected_degree_days(path, method, "heating", base_kelvin=(65 - 32) * 5 / 9 + 273.15, scale=9 / 5),
+    )
+    reader = GribReader(path).with_derived(degree_days(short_name="h", units="X", method=method), original="drop")
+    renamed = next(f for f in reader if getattr(f, "derived", False))
+    assert (renamed.variable, renamed.units) == ("h", "X")
+
+
+@pytest.mark.parametrize("method", ["time", "midrange"])
+@pytest.mark.parametrize("path", [T2_ECMWF, T2_GFS])
+def test_degree_days_of_every_source_agree(tmp_path, path, method):
+    kwargs = {"kind": "both", "base": BASE_C, "method": method}
+    expected = time_degree_days(path, "2t", **kwargs)
+    GribReader(path).to_parquet(tmp_path / "t2")
+    for source in (GribReader(path).to_table(), tmp_path / "t2", GribReader(path), [path]):
+        got = time_degree_days(source, "2t", **kwargs)
+        assert _rows(got) == _rows(expected) or sorted(set(got["shortName"].to_pylist())) == ["cdd_2t", "hdd_2t"]
+        for name in ("hdd_2t", "cdd_2t"):
+            assert _rows(got.filter(pc.equal(got["shortName"], name))) == _rows(
+                expected.filter(pc.equal(expected["shortName"], name))
+            ), (name, type(source).__name__)
+    for source in (GribReader(path).to_table(), tmp_path / "t2", path):
+        streamed = list(time_degree_days_fields(source, "2t", **kwargs))
+        assert len(streamed) == 2
+        assert _rows(pa.concat_tables(streamed)) == _rows(expected)
+
+
+def test_degree_days_of_one_file_per_step(tmp_path):
+    files = [
+        str(_copy_without(T2_GFS, tmp_path / f"t2.f{step:03d}", lambda m, step=step: m.step != step))
+        for step in range(0, 25, 3)
+    ]
+    for method in ("time", "midrange"):
+        expected = time_degree_days(T2_GFS, "2t", kind="both", base=BASE_C, method=method)
+        got = time_degree_days(files[::-1], "2t", kind="both", base=BASE_C, method=method)  # in any order
+        for name in ("hdd_2t", "cdd_2t"):
+            assert _rows(got.filter(pc.equal(got["shortName"], name))) == _rows(
+                expected.filter(pc.equal(expected["shortName"], name))
+            ), (name, method)
+
+
+def test_degree_days_gaps_and_nulls(tmp_path):
+    # a step missing inside the day is bridged, as for the time mean
+    (tmp_path / "bridged").mkdir()
+    bridged = _copy_without(T2_GFS, tmp_path / "bridged" / "t2.grib2", lambda m: m.variable == "2t" and m.step == 12)
+    steps = [0, 3, 6, 9, 15, 18, 21, 24]
+    got = windows(time_degree_days(bridged, "2t", base=BASE_C, kind="both"), "hdd_2t")[(0, 24)]
+    assert_close(got, [max(0.0, BASE_C + 273.15 - t) for t in trapezoid(steps, 0, 24)])
+    # a missing max field: the day has no midrange, so no degree days (null, or an error)
+    (tmp_path / "gap").mkdir()  # (a reader also looks in the other files of its directory)
+    gapped = _copy_without(T2_GFS, tmp_path / "gap" / "gap.grib2", lambda m: m.variable == "tmax" and m.start_step == 6)
+    with pytest.raises(ValueError, match="missing"):
+        time_degree_days(gapped, "2t", method="midrange")
+    nulls = windows(time_degree_days(gapped, "2t", method="midrange", on_gap="null"))
+    assert nulls == {(0, 24): [None] * POINTS}
+
+
+def test_degree_days_errors():
+    with pytest.raises(ValueError, match="24 hours"):
+        time_degree_days(T2_GFS, "2t", interval=12)
+    with pytest.raises(ValueError, match="24 hours"):
+        list(time_degree_days_fields(T2_ECMWF, "2t", interval=6, method="midrange"))
+    with pytest.raises(ValueError, match="24 hours"):
+        time_degree_days(GribReader(T2_GFS).to_table(), "2t", interval=6)
+    with pytest.raises(ValueError, match="24 hours"):
+        list(GribReader(T2_GFS).with_derived(degree_days("2t", interval=12), original="drop"))
+    with pytest.raises(ValueError, match="kind must be"):
+        degree_days(kind="warming")
+    with pytest.raises(ValueError, match="base_units must be"):
+        degree_days(base_units="degR")
+    with pytest.raises(ValueError, match="base must be"):
+        degree_days(base=float("nan"))
+    with pytest.raises(ValueError, match="base must be"):
+        degree_days(base="18")
+    with pytest.raises(ValueError, match="method must be"):
+        degree_days(method="both")
+    with pytest.raises(ValueError, match="interval"):
+        degree_days(interval=None)
+    with pytest.raises(TypeError, match="one variable"):
+        degree_days(["2t"])
+    with pytest.raises(ValueError, match="short_name"):
+        degree_days(kind="both", short_name="dd")
+
+
+def test_degree_days_need_kelvin(monkeypatch):
+    # the source's units are those of the daily mean: a field not in K is refused
+    reader = GribReader(T2_GFS).with_derived(degree_days("2t"), original="drop")
+    field = next(f for f in reader if getattr(f, "derived", False))
+    monkeypatch.setattr(DerivedField, "_source_units", lambda self: "degC")
+    with pytest.raises(ValueError, match="need temperatures in K"):
+        field.get_data()
