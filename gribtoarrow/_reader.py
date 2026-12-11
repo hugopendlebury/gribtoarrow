@@ -1264,6 +1264,48 @@ def _recorded(method: _M) -> _M:
     return cast(_M, wrapper)
 
 
+
+class _ReaderPass(Iterator[_F]):
+    """One pass over a reader's fields, from `_BaseReader.__iter__`; it is its own iterator."""
+
+    __slots__ = ("_reader", "generation", "_state")
+
+    def __init__(self, reader: _BaseReader[_F], generation: int, state: Any) -> None:
+        self._reader: _BaseReader[_F] | None = reader
+        self.generation = generation
+        self._state = state  # the plan of with_derived, or None
+
+    def __iter__(self) -> _ReaderPass[_F]:
+        return self
+
+    def __next__(self) -> _F:
+        reader = self._reader
+        if reader is None:
+            raise StopIteration
+        if reader._pass_generation != self.generation:
+            raise RuntimeError(
+                "this pass of the reader was abandoned: a later iter(reader) (a for loop, list(), to_table() ...) "
+                "rewound the reader"
+            )
+        state = self._state
+        while True:
+            if state is not None and state.queue:
+                field = state.queue.popleft()
+            else:
+                try:
+                    field = reader._next_field()
+                except StopIteration:
+                    # The derived state refers to the reader (and to the readers of other files): keeping it after
+                    # the iteration would make a cycle, freed only when the garbage collector runs, which holds the
+                    # grids of every finished reader meanwhile. Derived fields already yielded keep it alive.
+                    self._state = None
+                    self._reader = None
+                    raise
+                if state is not None and not state.after(field):
+                    continue  # original="drop": the derived fields (queued) take its place
+            if all(predicate(field) for predicate in reader._predicates):
+                return field
+
 class _BaseReader(Generic[_F]):
     """
     What is not specific to one file format: iteration with ``where`` filtering, the parallel `map`, `to_table`
@@ -1304,9 +1346,11 @@ class _BaseReader(Generic[_F]):
         self._location_zones = None
         self._conversions = {}
         self._predicates = []
-        # with_derived: the derivations, and the plan of the current iteration
+        # with_derived: the derivations (the plan of an iteration is held by its pass)
         self._derived: Any = None
-        self._derived_state: Any = None
+        # passes: each iter() starts one; only the latest may advance. The pass next(reader) uses (deprecated).
+        self._pass_generation = 0
+        self._current_pass: _ReaderPass[_F] | None = None
         # the configuring calls, replayed on the readers of other files that derived fields read from
         self._replay: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
 
@@ -1764,29 +1808,35 @@ class _BaseReader(Generic[_F]):
             self._predicates.append(_predicate(self, name, wanted))
         return self
 
-    def __iter__(self: _R) -> _R:
+    def __iter__(self) -> _ReaderPass[_F]:
+        """A new pass over the fields, from the first one.
+
+        Every ``iter(reader)`` (a ``for`` loop, ``list(reader)``, ``to_table`` ...) rewinds the reader and starts a
+        new pass, which is its own iterator: ``it = iter(reader); next(it); for f in it`` carries on after the first
+        field. A pass started before a later one is abandoned: advancing it raises RuntimeError.
+        """
+        self._pass_generation += 1
         self._start_iteration()
-        self._derived_state = self._prepare_derived()
-        return self
+        return _ReaderPass(self, self._pass_generation, self._prepare_derived())
 
     def __next__(self) -> _F:
-        state = self._derived_state
-        while True:
-            if state is not None and state.queue:
-                field = state.queue.popleft()
-            else:
-                try:
-                    field = self._next_field()
-                except StopIteration:
-                    # The derived state refers to this reader (and to the readers of other files): keeping it after
-                    # the iteration would make a cycle, freed only when the garbage collector runs, which holds the
-                    # grids of every finished reader meanwhile. Derived fields already yielded keep it alive.
-                    self._derived_state = None
-                    raise
-                if state is not None and not state.after(field):
-                    continue  # original="drop": the derived fields (queued) take its place
-            if all(predicate(field) for predicate in self._predicates):
-                return field
+        """Deprecated: ``next(reader)`` continues the reader's current pass, or starts one.
+
+        Use ``next(iter(reader))``, or keep the pass: ``it = iter(reader)`` then ``next(it)``.
+        """
+        warnings.warn(
+            "next(reader) is deprecated: iterate a pass of the reader instead, it = iter(reader); next(it)",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        current = self._current_pass
+        if current is None or current.generation != self._pass_generation:
+            current = self._current_pass = self.__iter__()
+        try:
+            return next(current)
+        except StopIteration:
+            self._current_pass = None  # the pass refers to this reader: don't keep a cycle
+            raise
 
     def map(
         self,
