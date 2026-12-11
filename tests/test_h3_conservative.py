@@ -281,14 +281,44 @@ def test_every_pentagon_is_complete(resolution):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skip(
-    reason=(
-        "missing_values.grib and no_bitmap_missing_value.grib2 hold the sentinel 9999 (their missingValue), which "
-        "get_data returns as a plain number: no null and no NaN in any message, so they do not test missing values"
-    )
-)
-def test_missing_value_files():
-    pass
+def test_missing_value_file_under_a_bitmap():
+    """missing_values.grib marks 11772 points missing with a bitmap. Once get_data gives null there (PR #78) the
+    hexagons over them renormalise over the valid cells; until then its 9999 placeholders are plain numbers."""
+    field = _field(MISSING)
+    values = _points(MISSING)["Values"]
+    if values.null_count == 0:
+        pytest.skip("get_data gives the bitmap's missing points as 9999, not null (needs PR #78)")
+    assert values.null_count == field.get_numeric_parameter_or_default("numberOfMissing", -1)
+
+    resolution = 3
+    w = _weights_table(MISSING, resolution)
+    hexes = w["h3"].to_numpy()
+    point = w["point_index"].to_numpy()
+    overlap = w["overlap_km2"].to_numpy()
+    v = values.to_numpy(zero_copy_only=False).astype(float)
+    valid = ~np.isnan(v[point])
+    unique, inverse = np.unique(hexes, return_inverse=True)
+    sw = np.bincount(inverse, weights=np.where(valid, overlap, 0.0), minlength=len(unique))
+    swv = np.bincount(inverse, weights=np.where(valid, overlap * np.nan_to_num(v[point]), 0.0), minlength=len(unique))
+    area = h3.cell_area_km2(pa.array(unique, pa.uint64())).to_numpy()
+
+    out = _remap(MISSING, resolution).sort_by("h3")
+    assert out["h3"].to_numpy().tolist() == unique.tolist()
+    got_value = out["value"].to_numpy(zero_copy_only=False)
+    got_coverage = out["coverage"].to_numpy()
+    np.testing.assert_allclose(got_coverage, sw / area, rtol=1e-9, atol=1e-12)
+    some = sw > 0
+    np.testing.assert_allclose(got_value[some], swv[some] / sw[some], rtol=1e-9)
+    assert np.isnan(got_value[~some]).all()  # wholly missing: null value
+    assert (got_coverage[~some] == 0).all()
+    # the bitmap really reaches the hexagons: some are partly covered by valid cells only
+    assert ((sw > 0) & (sw < np.bincount(inverse, weights=overlap, minlength=len(unique)) * (1 - 1e-9))).any()
+
+
+def test_no_bitmap_missing_value_is_data():
+    """Without a bitmap a value equal to missingValue is data (PR #78 keeps it): it is averaged like any other."""
+    values = _points(NO_BITMAP_MISSING)["Values"]
+    assert values.null_count == 0
 
 
 def _with_missing(resolution):
