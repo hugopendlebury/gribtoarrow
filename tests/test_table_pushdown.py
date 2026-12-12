@@ -9,6 +9,8 @@
 
 import datetime
 import random
+import subprocess
+import sys
 from pathlib import Path
 
 import pyarrow as pa
@@ -952,20 +954,36 @@ def test_a_stream_of_fields_uses_a_window_of_memory(tmp_path):
         pq.write_table(table, tmp_path / "values" / f"v{i}.parquet", row_group_size=POINTS)
     total = fields * POINTS * 8
 
-    def peak(reader):
-        most = 0
-        base = pa.total_allocated_bytes()
-        for field in reader:
-            field.get_data()
-            most = max(most, pa.total_allocated_bytes() - base)
-        return most
+    # Each peak is measured in a fresh process: pa.total_allocated_bytes() counts the whole process, and in a long test
+    # run a reader left by another test (its scan threads, read-ahead) can allocate during the measurement (a CI runner
+    # once saw 14 MB here against 2.5 MB alone).
+    script = """
+import sys
+import pyarrow as pa
+from gribtoarrow import open_table
+path, stream, rows = sys.argv[1], sys.argv[2] == "1", int(sys.argv[3])
+reader = open_table(path, stream=stream)
+reader._window_rows = rows
+most, base = 0, pa.total_allocated_bytes()
+for field in reader:
+    field.get_data()
+    most = max(most, pa.total_allocated_bytes() - base)
+print(most, reader.rows_read)
+"""
 
-    streamed = window(open_table(tmp_path, stream=True), POINTS)
-    small = peak(streamed)
-    whole = peak(open_table(tmp_path, stream=False))
+    def peak(stream):
+        done = subprocess.run(
+            [sys.executable, "-c", script, str(tmp_path), "1" if stream else "0", str(POINTS)],
+            capture_output=True, text=True, check=True,
+        )
+        most, rows = done.stdout.split()[-2:]
+        return int(most), int(rows)
+
+    small, rows_read = peak(True)
+    whole, _ = peak(False)
     assert whole > total  # (the whole table, every column of it)
     assert small * 4 < whole
-    assert streamed.rows_read == fields * POINTS
+    assert rows_read == fields * POINTS
 
 
 def test_a_window_holds_at_least_one_field(sources):
