@@ -80,6 +80,7 @@ from ._thermo import (
     wind_chill_fields,
     wind_chill_temperature,
 )
+from ._view import TableView
 from ._wind import rotate_wind, wind, wind_fields, wind_from_components
 from ._windows import (
     deaccumulate,
@@ -116,6 +117,7 @@ __all__ = [
     "TableField",
     "TableCheck",
     "TableReader",
+    "TableView",
     "UnableToCreateArrowTableReaderException",
     "ZarrField",
     "ZarrReader",

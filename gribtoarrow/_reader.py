@@ -1324,6 +1324,15 @@ class _BaseReader(Generic[_F]):
         """
         return self._summary_cached(None)
 
+    def browse(self, **kwargs: Any) -> None:
+        """
+        Open an interactive terminal browser on the decoded rows (``to_table(**kwargs)``): scroll, filter with ``/`` and
+        sort with ``s`` / ``S``. Needs ``pip install 'gribtoarrow[tui]'``.
+        """
+        from ._browse import browse
+
+        browse(self, **kwargs)
+
     def _summary_cached(self, limit: int | None) -> Summary:
         key = tuple(id(p) for p in self._predicates)
         cached = getattr(self, "_summary_cache", None)
