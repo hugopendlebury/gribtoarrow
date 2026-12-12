@@ -1794,6 +1794,18 @@ class ZarrReader(_BaseReader[ZarrField]):
     def _field_id(self, field: ZarrField) -> int:
         return field.field_id
 
+    def _export_grid(self, field: ZarrField) -> dict[str, Any] | None:
+        var = field._var
+        grid = var.grid
+        ni = nj = None
+        if len(grid.shape) == 2 and (grid.axes is None or grid.axes.lat_major):
+            nj, ni = grid.shape  # C order of the spatial dimensions: the last one varies fastest
+        return {"gridType": "zarr", "Ni": ni, "Nj": nj, "radius_km": self._radius_km(var)}
+
+    def _export_message(self, field: ZarrField) -> dict[str, Any]:
+        # as ZarrField._head: the reference time, else the valid time; Zarr has no member number
+        return {"forecast_date": field.reference_time or field.valid_time, "modelNo": None}
+
     def _format_field_table(self, field: ZarrField, with_locations: bool, missing: Missing = "null") -> pa.Table:
         if not with_locations:
             data = field.get_data(names="legacy", longitudes="file", missing=missing)

@@ -5,6 +5,7 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from arrow_versions import read_types
 
 from gribtoarrow import GribReader, ParquetResult
 
@@ -29,7 +30,7 @@ def _plain(column):
 def _same(actual, expected):
     """Same columns, types and values (the schema metadata may differ)."""
     assert actual.schema.names == expected.schema.names
-    assert actual.schema.types == expected.schema.types
+    assert read_types(actual.schema) == read_types(expected.schema)  # see tests/arrow_versions.py
     assert actual.num_rows == expected.num_rows
     for name in expected.column_names:
         assert _plain(actual[name]).equals(_plain(expected[name])), name

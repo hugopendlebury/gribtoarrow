@@ -173,8 +173,10 @@ def test_where_and_keep_on_normalized_equal_the_long_input(tmp_path, source):
     add_tag(tmp_path / "long")
     variable = next(iter(open_table(tmp_path / "long"))).variable
     points = stations()
-    a = open_table(tmp_path / "norm", keep=["tag"]).where(variable=variable)
-    b = open_table(tmp_path / "long", keep=["tag"]).where(variable=variable)
+    # (radius=: MULTI has the same coordinates on two earth shapes; the layouts record that differently, see
+    # tests/test_table_metadata.py, and this test is about where= and keep=)
+    a = open_table(tmp_path / "norm", keep=["tag"], radius=6371.229).where(variable=variable)
+    b = open_table(tmp_path / "long", keep=["tag"], radius=6371.229).where(variable=variable)
     a = a.with_locations(points, nearest="valid").to_table()
     b = b.with_locations(points, nearest="valid").to_table()
     assert "tag" in a.column_names

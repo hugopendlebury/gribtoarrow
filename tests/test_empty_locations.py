@@ -6,6 +6,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from arrow_versions import read_types
 
 from gribtoarrow import GribReader, ZarrReader, _core
 
@@ -44,7 +45,7 @@ def _assert_same_schema(empty: pa.Table, full: pa.Table):
     assert full.num_rows > 0
     assert empty.num_rows == 0
     assert empty.column_names == full.column_names
-    assert empty.schema.types == full.schema.types
+    assert read_types(empty.schema) == read_types(full.schema)  # see tests/arrow_versions.py
 
 
 @pytest.mark.parametrize("options", OPTIONS)

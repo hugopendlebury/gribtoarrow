@@ -107,7 +107,7 @@ The wheels bundle eccodes 2.41 (with its definitions embedded) and libaec, so ec
 |---|---|
 | Platforms | manylinux_2_28 x86_64 and aarch64 (glibc >= 2.28), macOS arm64 and x86_64, Windows x86_64 |
 | Python | 3.10, 3.11, and a single `cp312-abi3` wheel that covers every CPython >= 3.12 |
-| Runtime dependency | `pyarrow>=14`. Only its Python API is used, so any newer pyarrow works |
+| Runtime dependency | `pyarrow>=18`. Only its Python API is used, so any newer pyarrow works |
 
 ## Examples
 
@@ -1528,11 +1528,50 @@ table = r.to_table()
 
 Rows are grouped into fields by the identifying columns present (`message_id`, `shortName`, `parameterId`, `typeOfLevel`, `level`,
 `step`, `datetime`, ...; `field_by=[...]` chooses them), in order of first appearance and in grid order. A regular lat / lon grid is
-recovered from the distinct coordinates, so `cells="touched"` and `"fraction"` work on it; any other grid (curvilinear, reduced,
-cropped) supports `cells="centre"` only. The earth radius of the distances is `radius=` (default 6371.229 km), as the table does
-not hold it. The table of `to_table()` holds null for points missing under a bitmap (or the replacement you chose with
-`missing=`: then `nearest="valid"` can not tell them from data, so leave `missing="null"` for tables you will locate in). The `forecast_date` column of the location results is the valid time
-(the table has no reference time) and `modelNo` is null. The input is read into memory, but only the columns the pipeline needs.
+recovered from the distinct coordinates, so `cells="touched"` and `"fraction"` work on it. Any other grid (curvilinear, reduced,
+cropped) has no structure in a table unless it is given one (see "Grid and message metadata" below): without it only
+`cells="centre"` works and locations use the tolerance of an unstructured grid. The table of `to_table()` holds null for
+points missing under a bitmap (or the replacement you chose with `missing=`: then `nearest="valid"` can not tell them from data,
+so leave `missing="null"` for tables you will locate in). The input is read into memory, but only the columns the pipeline needs.
+
+**Grid and message metadata.** `to_parquet` (every layout: long, `single_file`, partitioned, and `grid/` and `values/` of the
+normalized layout) records two keys in the Parquet key-value metadata of every file it writes. The columns do not change; the
+metadata is only in the footers, and costs a JSON object per file. Which features need which attribute, what survives a query
+(DuckDB, polars, databases) and the plan for query results: [docs/table-metadata.md](docs/table-metadata.md).
+
+| key | content |
+|---|---|
+| `gribtoarrow:grids` | JSON list, one entry per distinct grid of the messages in the file: `{"key", "gridType", "Ni", "Nj", "points", "radius_km"}`, plus `"grid_id"` in the normalized layout. `key` is an md5 of the grid's latitude / longitude columns as written, which is what `TableReader` computes from the rows it reads. `Ni` / `Nj` are the GRIB keys (null where the message has none: a reduced Gaussian grid has no `Ni`); the values of a message are in row-major `(Nj, Ni)` order when `Ni * Nj == points`. `radius_km` is the earth radius GRIB itself uses for the distances of that message (the `radius` key, else the mean of the earth's axes). |
+| `gribtoarrow:messages` | JSON object `{message_id: {"forecast_date": ISO time, "modelNo": int, "radius_km": float}}`, for the files with a `message_id` column: the run and the member of each message, which `to_table()` does not have as columns (a key which is a column is not repeated), and the earth radius of the message. |
+
+Nothing is recorded for a table of locations or shapes (`with_locations` / `with_shapes`) or of hexagons
+(`h3_method="conservative"`), whose rows are not the grid. ZarrReader and TableReader exports record the same keys from their own
+grid (`gridType` `"zarr"`, the shape and radius of the variable). Metadata is read from the footers of the files of a path or
+dataset (no data page), or from the schema metadata of a table (`pq.read_table(file)` does not carry the footer's metadata into
+its table, and `pq.read_table(directory)` may not: pass the path or a `pyarrow.dataset` to keep it).
+
+`TableReader` uses it when present:
+
+- **Shape.** A grid with an entry whose `Ni * Nj` is its number of points and which is not a regular lat / lon grid gets the shape
+  `(Nj, Ni)`: `cells="touched"` / `"fraction"` work, and locations use the same 2-D domain tolerance as GRIB and Zarr (so points just
+  outside a Lambert domain are no longer taken as inside). A regular grid keeps the axes recovered from its coordinates; the
+  metadata never overrides them. GRIB itself uses another rule for some grids (for `rotated_ll`, 1.5 times the median spacing), so
+  a location at the very edge of such a grid can still differ by a point.
+- **`grid_shape=(nj, ni)`** (`TableReader` and `open_table`) gives the shape to a table without metadata (from a database, an
+  in-memory `to_table()`, an export from an older version) for every grid of exactly `nj * ni` points that has no regular axes; it
+  wins over the metadata. Two positive integers, else `ValueError`. The grid's points must be in row-major order, `ni` to a row.
+- **Radius**, per field: `radius=` if given, else the `radius_km` of its message, else that of its grid, else 6371.229. Two
+  messages on the same coordinates but another earth shape (`lambert_mixed_regular.grib` has them) each keep their own radius,
+  so the distances are GRIB's for both; `radius=` is one value for every field.
+- **Entries that disagree.** Files that say different things about the same grid (or message) are merged field by field: a
+  field they disagree on is unknown (a shape: `grid_shape=` gives it; a radius: the default), the fields they agree on are kept.
+  A malformed entry is ignored, never an error.
+- **Run and member.** When the table has no `forecast_date` / `modelNo` column, the reference time and the member of each field
+  come from `gribtoarrow:messages` by `message_id`, so the `forecast_date` and `modelNo` columns of the location and shape results
+  are GRIB's (without metadata they are the valid time and null).
+
+An export without metadata (written by an earlier version, or by anything else) behaves as before: `cells="touched"` raises a
+`ValueError` that points to `grid_shape=`, the radius is `radius=` or 6371.229, `forecast_date` is the valid time and `modelNo` is null.
 
 **Which columns are needed.** A table needs only the columns your pipeline uses, which `TableReader` learns from what you ask of it at
 run time (not from your code). Every read needs a latitude and a longitude column; a value column is optional (without one the results
@@ -1595,7 +1634,7 @@ r = gribtoarrow.open_table("export/")  # normalized or long, the same calls
 r.where(variable="2t").with_locations(stations, nearest="valid").to_table()
 ```
 
-Not there yet (later phases of issue #43): `to_parquet` of the result, grid metadata on export, filter pushdown and streaming.
+Not there yet (later phases of issue #43): filter pushdown and streaming.
 
 ### Export a whole file to Parquet with low memory use
 

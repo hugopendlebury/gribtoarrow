@@ -118,8 +118,6 @@ def _view_to_plain(table: pa.Table) -> pa.Table:
     """Cast string_view / binary_view columns (e.g. from polars) to large_string / large_binary.
 
     Not every pyarrow compute kernel (such as take) supports the view types yet."""
-    if not hasattr(pa, "string_view"):  # pyarrow < 16 has no view types at all
-        return table
     for i, field in enumerate(table.schema):
         if field.type == pa.string_view():
             table = table.set_column(i, field.name, table.column(i).cast(pa.large_string()))
@@ -134,16 +132,8 @@ def _to_table(obj: Any) -> pa.Table:
         return obj
     if isinstance(obj, pa.RecordBatch):
         return pa.Table.from_batches([obj])
-    if not hasattr(pa, "string_view") and hasattr(obj, "to_arrow"):
-        # pyarrow < 16 cannot import the view types (e.g. polars' string_view) that a C stream may carry,
-        # while to_arrow() (polars, ...) gives the classic types
-        return obj.to_arrow()
     if hasattr(obj, "__arrow_c_stream__"):
-        if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
-            table = pa.RecordBatchReader.from_stream(obj).read_all()
-        else:  # pyarrow 14 can import the capsule but has no public from_stream
-            table = pa.RecordBatchReader._import_from_c_capsule(obj.__arrow_c_stream__()).read_all()
-        return _view_to_plain(table)
+        return _view_to_plain(pa.RecordBatchReader.from_stream(obj).read_all())
     if hasattr(obj, "to_arrow"):  # older polars
         return obj.to_arrow()
     return pa.table(obj)
@@ -207,6 +197,40 @@ _ID_FIELDS: dict[str, pa.DataType] = {
     "typeOfLevel": pa.dictionary(pa.int8(), pa.string()),
     "datetime": pa.timestamp("us"),
 }
+
+
+def _grib_radius_km(message: GribMessage) -> float | None:
+    """The earth radius (km) GRIB uses for the distances of a message (eccodes' ``grib_nearest_get_radius``, as
+    ``getNearestRadiusKm`` in gribmessage.cpp): the ``radius`` key (metres), else the mean of the earth's major and
+    minor axes; None if the message has neither."""
+    radius = message.try_get_key("radius")
+    if isinstance(radius, (int, float)) and not isinstance(radius, bool):
+        return float(radius) / 1000.0 if 0 < radius < 2**31 - 1 else None
+    major, minor = message.try_get_key("earthMajorAxisInMetres"), message.try_get_key("earthMinorAxisInMetres")
+    if isinstance(major, (int, float)) and isinstance(minor, (int, float)) and major > 0 and minor > 0:
+        return (float(major) + float(minor)) / 2.0 / 1000.0
+    return None
+
+
+#: the grid types whose values `GribMessage.get_data` gives in the canonical (+i, +j) order whatever the scanning mode
+_CANONICAL_ORDER = ("lambert", "polar_stereographic", "mercator", "lambert_azimuthal_equal_area")
+
+
+def _grib_grid_info(message: GribMessage) -> dict[str, Any]:
+    """``gridType``, ``Ni``, ``Nj`` and ``radius_km`` of a message, for the metadata of an export (`_gridmeta`)."""
+    grid_type = message.try_get_key("gridType")
+    sizes: list[Any] = []
+    for key, alias in (("Ni", "Nx"), ("Nj", "Ny")):
+        value = message.try_get_key(key)
+        sizes.append(message.try_get_key(alias) if value is None else value)
+    if message.try_get_key("jPointsAreConsecutive") == 1 and grid_type not in _CANONICAL_ORDER:
+        sizes = [None, None]  # the points run along j: not the row-major (Nj, Ni) order the metadata promises
+    return {
+        "gridType": grid_type if isinstance(grid_type, str) else None,
+        "Ni": sizes[0],
+        "Nj": sizes[1],
+        "radius_km": _grib_radius_km(message),
+    }
 
 
 def _message_table(message: GribMessage, with_locations: bool, missing: Missing = "null") -> pa.Table:
@@ -1531,6 +1555,17 @@ class _BaseReader(Generic[_F]):
         """A number which identifies the field within the source (the ``message_id`` of `to_table`)."""
         raise NotImplementedError
 
+    def _export_grid(self, field: _F) -> dict[str, Any] | None:
+        """What ``to_parquet`` records of the grid of ``field`` (`_gridmeta`): ``gridType``, ``Ni``, ``Nj`` (the shape
+        of the rows is ``(Nj, Ni)``) and ``radius_km`` (the earth radius of the distances), each None if unknown. None:
+        the field has nothing to record."""
+        return None
+
+    def _export_message(self, field: _F) -> dict[str, Any]:
+        """What ``to_parquet`` records of the identity of ``field`` which the columns of ``to_table`` do not hold:
+        ``forecast_date`` (datetime or None) and ``modelNo`` (int or None), as `get_data_with_locations` gives them."""
+        return {}
+
     @_recorded
     def with_locations(
         self: _R,
@@ -2445,6 +2480,16 @@ class GribReader(_BaseReader[GribMessage]):
 
     def _field_id(self, field: GribMessage) -> int:
         return field.get_grib_message_id()
+
+    def _export_grid(self, field: GribMessage) -> dict[str, Any] | None:
+        if not isinstance(field, GribMessage):  # a derived field
+            return None
+        return _grib_grid_info(field)
+
+    def _export_message(self, field: GribMessage) -> dict[str, Any]:
+        if not isinstance(field, GribMessage):
+            return {}
+        return {"forecast_date": field.get_chrono_date(), "modelNo": field.get_perturbation_number()}
 
     @classmethod
     def from_bytes(

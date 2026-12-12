@@ -24,9 +24,10 @@ from urllib.parse import quote
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import _longitudes, _names
+from . import _gridmeta, _longitudes, _names
 from . import geometry as _geometry
 from . import h3 as _h3
+from ._table_requirements import IDENTITY
 
 if TYPE_CHECKING:
     from ._reader import _BaseReader
@@ -58,6 +59,76 @@ class ParquetResult:
     messages: int
 
 
+def grid_entry(info: dict[str, Any], key: str | None, points: int, grid_id: int | None = None) -> dict[str, Any] | None:
+    """One entry of ``gribtoarrow:grids`` (see `_gridmeta`) from what the reader says of the grid (`_export_grid`); None
+    if the written columns have no coordinates to key it by."""
+    if key is None:
+        return None
+    entry: dict[str, Any] = {
+        "key": key,
+        "gridType": info.get("gridType"),
+        "Ni": info.get("Ni"),
+        "Nj": info.get("Nj"),
+        "points": points,
+        "radius_km": info.get("radius_km"),
+    }
+    if grid_id is not None:
+        entry["grid_id"] = grid_id
+    return entry
+
+
+@dataclass
+class _Described:
+    """The metadata of one message: its grid entry and its identity (message id, ``forecast_date`` / ``modelNo``)."""
+
+    grid: dict[str, Any] | None = None
+    message: tuple[int, dict[str, Any]] | None = None
+
+
+class _Meta:
+    """The grids and messages recorded in one file, written to its footer when the file is closed."""
+
+    def __init__(self) -> None:
+        self._grids: dict[str, dict[str, Any]] = {}
+        self._messages: dict[str, dict[str, Any]] = {}
+
+    def add(self, described: _Described | None) -> None:
+        if described is None:
+            return
+        if described.grid is not None:
+            self._grids.setdefault(json.dumps(described.grid, sort_keys=True), described.grid)
+        if described.message is not None:
+            self._messages[str(described.message[0])] = described.message[1]
+
+    def key_values(self) -> dict[bytes, bytes]:
+        out: dict[bytes, bytes] = {}
+        if self._grids:
+            out[_gridmeta.GRIDS_KEY] = json.dumps(list(self._grids.values())).encode()
+        if self._messages:
+            out[_gridmeta.MESSAGES_KEY] = json.dumps(self._messages).encode()
+        return out
+
+
+def _close(writer: pq.ParquetWriter, meta: _Meta | None) -> None:
+    """Closes a writer, with the metadata of the file in its footer."""
+    values = meta.key_values() if meta is not None else {}
+    if values:
+        writer.add_key_value_metadata(values)  # pyarrow >= 17
+    writer.close()
+
+
+def _with_metadata(table: pa.Table, described: _Described | None) -> pa.Table:
+    """``table`` with the metadata of ``described`` in its schema (the files written whole)."""
+    if described is None:
+        return table
+    meta = _Meta()
+    meta.add(described)
+    values = meta.key_values()
+    if not values:
+        return table
+    return table.replace_schema_metadata({**(table.schema.metadata or {}), **values})
+
+
 @dataclass
 class _Slot:
     """The file a worker thread is appending row groups to."""
@@ -66,6 +137,7 @@ class _Slot:
     writer: pq.ParquetWriter | None = None
     rows: int = 0
     roll: int = 0
+    meta: _Meta = field(default_factory=_Meta)
 
 
 @dataclass
@@ -149,6 +221,7 @@ class _DatasetWriter:
         self._messages = 0
         # single file mode: one writer, fed in file order by the consuming thread
         self._file_writer: pq.ParquetWriter | None = None
+        self._file_meta = _Meta()
 
     # -- bookkeeping ------------------------------------------------------------------------------------------
     def count(self, rows: int) -> None:
@@ -174,10 +247,18 @@ class _DatasetWriter:
                 table = table.set_column(i, name, table.column(name).cast(pa.float32()))
         return table
 
-    def write(self, table: pa.Table, subdir: str, partition_dir: str | None, message_id: int) -> None:
-        """Write one message's table (called from worker threads)."""
+    def write(
+        self,
+        table: pa.Table,
+        subdir: str,
+        partition_dir: str | None,
+        message_id: int,
+        described: _Described | None = None,
+    ) -> None:
+        """Write one message's table (called from worker threads); ``described``: what the file records of it."""
         table = self._cast(table)
         if partition_dir is not None:
+            table = _with_metadata(table, described)
             # the key columns live in the directory names only (as in pyarrow.dataset.write_dataset): a column in
             # the files could not agree with both of the types that readers infer from the names (pq.read_table
             # infers a dictionary, pyarrow.dataset / polars / duckdb a string or an integer)
@@ -201,43 +282,47 @@ class _DatasetWriter:
             self._local.slot = slot
         limit = self.options.max_rows_per_file
         if slot.writer is not None and limit is not None and slot.rows >= limit:
-            slot.writer.close()
-            slot.writer = None
+            writer, slot.writer = slot.writer, None
+            _close(writer, slot.meta)
             slot.rows = 0
             slot.roll += 1
         if slot.writer is None:
             directory = os.path.join(self.staging, subdir)
             os.makedirs(directory, exist_ok=True)
             name = f"part-{slot.index:03d}-{slot.roll:04d}.parquet"
+            slot.meta = _Meta()
             slot.writer = pq.ParquetWriter(os.path.join(directory, name), table.schema, **kwargs)  # type: ignore[arg-type]
         slot.writer.write_table(table, row_group_size=self.options.row_group_size or max(table.num_rows, 1))
+        slot.meta.add(described)
         slot.rows += table.num_rows
 
-    def write_single(self, table: pa.Table) -> None:
+    def write_single(self, table: pa.Table, described: _Described | None = None) -> None:
         table = self._cast(table)
         if self._file_writer is None:
+            self._file_meta = _Meta()
             self._file_writer = pq.ParquetWriter(
                 self.staging,
                 table.schema,
                 **self.options.writer_kwargs(table.schema),  # type: ignore[arg-type]
             )
         self._file_writer.write_table(table, row_group_size=self.options.row_group_size or max(table.num_rows, 1))
+        self._file_meta.add(described)
 
     def close(self) -> None:
         errors: list[BaseException] = []
         for slot in self._slots:
             if slot.writer is not None:
+                writer, slot.writer = slot.writer, None
                 try:
-                    slot.writer.close()
+                    _close(writer, slot.meta)
                 except BaseException as e:  # noqa: BLE001 - close every writer, then raise the first problem
                     errors.append(e)
-                slot.writer = None
         if self._file_writer is not None:
+            writer, self._file_writer = self._file_writer, None
             try:
-                self._file_writer.close()
+                _close(writer, self._file_meta)
             except BaseException as e:  # noqa: BLE001
                 errors.append(e)
-            self._file_writer = None
         if errors:
             raise errors[0]
 
@@ -253,9 +338,11 @@ class _Grids:
         names: _names.ColumnNames = "legacy",
         longitudes: _longitudes.Longitudes = "normalised",
         h3_resolution: _h3.H3Resolution | None = None,
+        annotate: bool = True,
     ) -> None:
         self._writer = writer
         self._reader = reader
+        self._annotate = annotate
         self._geometry = geometry
         self._h3_resolution = h3_resolution
         self._names = names
@@ -264,6 +351,10 @@ class _Grids:
         self._by_buffer: dict[tuple[int, int, int], tuple[int, pa.Array, pa.Array]] = {}
         self._written: set[int] = set()
         self._points: dict[int, pa.Array] = {}
+        #: the key (`_gridmeta.table_key`) of each grid as written to grid/, set when its file is: the first thread to
+        #: see a grid writes it, the others wait for the key
+        self._keys: dict[int, str | None] = {}
+        self._ready: dict[int, threading.Event] = {}
 
     @staticmethod
     def _content_id(lat: pa.Array, lon: pa.Array) -> int:
@@ -307,33 +398,121 @@ class _Grids:
                 del self._by_buffer[next(iter(self._by_buffer))]
             first = gid not in self._written
             self._written.add(gid)
+            if first:
+                self._ready[gid] = threading.Event()
         if first:
-            grid = pa.table(
-                {
-                    "grid_id": pa.repeat(pa.scalar(gid, pa.int64()), n),
-                    "point": self.points(n),
-                    _names.GRID_LATITUDE: lat,
-                    _names.GRID_LONGITUDE: lon,
-                }
-            )
-            if self._geometry is not None:
-                if _geometry._is_polygon(self._geometry):
-                    grid = self._reader._geometry_table(
-                        grid, self._geometry, "location", message
-                    )
-                else:
-                    grid = _geometry.add_geometry(grid, cast(Any, self._geometry))
-            grid = self._reader._h3_table(grid, self._h3_resolution, field=message)
-            grid = _names.apply(grid, self._names, self._longitudes)
-            directory = os.path.join(self._writer.staging, "grid")
-            os.makedirs(directory, exist_ok=True)
-            pq.write_table(
-                grid,
-                os.path.join(directory, f"grid-{gid:016x}.parquet"),
-                row_group_size=max(n, 1),
-                **self._writer.options.writer_kwargs(grid.schema),  # type: ignore[arg-type]
-            )
+            try:
+                self._write_grid(gid, n, lat, lon, message)
+            finally:
+                self._ready[gid].set()
         return gid
+
+    def key(self, gid: int) -> str | None:
+        """The key of grid ``gid`` once its file is written (waits for the thread which writes it)."""
+        with self._lock:
+            ready = self._ready.get(gid)
+        if ready is not None:
+            ready.wait()
+        return self._keys.get(gid)
+
+    def _write_grid(self, gid: int, n: int, lat: pa.Array, lon: pa.Array, message: Any) -> None:
+        grid = pa.table(
+            {
+                "grid_id": pa.repeat(pa.scalar(gid, pa.int64()), n),
+                "point": self.points(n),
+                _names.GRID_LATITUDE: lat,
+                _names.GRID_LONGITUDE: lon,
+            }
+        )
+        if self._geometry is not None:
+            if _geometry._is_polygon(self._geometry):
+                grid = self._reader._geometry_table(
+                    grid, self._geometry, "location", message
+                )
+            else:
+                grid = _geometry.add_geometry(grid, cast(Any, self._geometry))
+        grid = self._reader._h3_table(grid, self._h3_resolution, field=message)
+        grid = _names.apply(grid, self._names, self._longitudes)
+        key = _gridmeta.table_key_of(grid)
+        self._keys[gid] = key
+        info = self._reader._export_grid(message) if self._annotate and message is not None else None
+        entry = None if info is None else grid_entry(info, key, n, gid)
+        if entry is not None:
+            grid = grid.replace_schema_metadata(
+                {**(grid.schema.metadata or {}), _gridmeta.GRIDS_KEY: json.dumps([entry]).encode()}
+            )
+        directory = os.path.join(self._writer.staging, "grid")
+        os.makedirs(directory, exist_ok=True)
+        pq.write_table(
+            grid,
+            os.path.join(directory, f"grid-{gid:016x}.parquet"),
+            row_group_size=max(n, 1),
+            **self._writer.options.writer_kwargs(grid.schema),  # type: ignore[arg-type]
+        )
+
+
+class _Annotator:
+    """Describes the grid and the identity of each message for the metadata of the files (`_gridmeta`)."""
+
+    def __init__(self, reader: Any, grids: _Grids | None) -> None:
+        self._reader = reader
+        self._grids = grids
+        self._lock = threading.Lock()
+        #: the keys of the grids seen, by the addresses of the coordinate buffers (a reader shares the geometry of a
+        #: grid between its messages, so most messages need no hash); the arrays are held so the addresses stay theirs
+        self._known: dict[tuple[int, ...], tuple[str | None, list[pa.Array]]] = {}
+
+    def _key(self, table: pa.Table) -> str | None:
+        names = _gridmeta.coordinate_names(table.column_names)
+        if names is None:
+            return None
+        arrays = [table.column(n) for n in names if n is not None]
+        if any(a.num_chunks != 1 for a in arrays):
+            return _gridmeta.table_key_of(table)
+        flat = [a.chunk(0) for a in arrays]
+        buffers = [a.buffers()[1] for a in flat]
+        if any(b is None for b in buffers):
+            return _gridmeta.table_key_of(table)
+        address = (*(b.address for b in buffers if b is not None), len(flat[0]), *(a.offset for a in flat))
+        with self._lock:
+            known = self._known.get(address)
+        if known is not None:
+            return known[0]
+        key = _gridmeta.table_key_of(table)
+        with self._lock:
+            self._known[address] = (key, flat)
+            while len(self._known) > _MAX_REMEMBERED_GRIDS:
+                del self._known[next(iter(self._known))]
+        return key
+
+    def describe(self, message: Any, table: pa.Table, grid_id: int | None = None, points: int | None = None) -> _Described:
+        """What the file records of ``message``, whose rows ``table`` is (the columns as written). A normalized layout
+        has the coordinates in grid/: its ``grid_id`` and the ``points`` of the message stand in for them."""
+        reader = self._reader
+        described = _Described()
+        info = reader._export_grid(message)
+        if info is not None:
+            key = self._key(table) if grid_id is None else (self._grids.key(grid_id) if self._grids else None)
+            described.grid = grid_entry(info, key, table.num_rows if points is None else points, grid_id)
+        columns = set(table.column_names)
+        if "message_id" in columns:
+            identity = dict(reader._export_message(message))
+            for field_name, role in (("forecast_date", "reference_time"), ("modelNo", "member")):
+                if any(n in columns for n in IDENTITY[role]):
+                    identity.pop(field_name, None)
+            entry: dict[str, Any] = {}
+            if "forecast_date" in identity:
+                when = identity["forecast_date"]
+                entry["forecast_date"] = None if when is None else when.isoformat()
+            if "modelNo" in identity:
+                entry["modelNo"] = identity["modelNo"]
+            # the radius of this message: two messages on the same coordinates can be on different earth shapes, which
+            # one entry per grid can not say
+            if info is not None and info.get("radius_km") is not None:
+                entry["radius_km"] = info["radius_km"]
+            if entry:
+                described.message = (reader._field_id(message), entry)
+        return described
 
 
 def _partition_dir(reader: _BaseReader[Any], message: Any, keys: Sequence[str]) -> str:
@@ -426,12 +605,17 @@ def to_parquet(
         compression, compression_level, byte_stream_split, float32, row_group_size, max_rows_per_file, geometry
     )
     writer = _DatasetWriter(staging, options, single_file, keys)
-    grids = _Grids(writer, reader, geometry, names, longitudes, h3_resolution) if layout == "normalized" else None
+    # the rows of a table of locations or of hexagons are not the grid: nothing to record
+    annotate = not (use_locations or conservative)
+    grids = (
+        _Grids(writer, reader, geometry, names, longitudes, h3_resolution, annotate) if layout == "normalized" else None
+    )
+    annotator = _Annotator(reader, grids) if annotate else None
     # in the normalized layout the points belong to the grid table, not to every message's values
     row_geometry = None if grids is not None else geometry
     subdir = "values" if layout == "normalized" else ""
 
-    def work(message: Any) -> pa.Table | None:
+    def work(message: Any) -> tuple[pa.Table, _Described | None] | None:
         if conservative:
             assert h3_resolution is not None
             table = reader._conservative_table(message, h3_resolution)
@@ -442,25 +626,31 @@ def to_parquet(
             if grids is None:
                 table = reader._h3_table(table, h3_resolution, field=message)
         partition = _partition_dir(reader, message, keys) if keys else None
+        described: _Described | None = None
         if single_file:
-            return _names.apply(table, names, longitudes)  # written by the consumer in file order
+            table = _names.apply(table, names, longitudes)  # written by the consumer in file order
+            return table, None if annotator is None else annotator.describe(message, table)
+        gid = points = None
         if grids is not None:
             gid = grids.grid_id(table, message)
-            n = table.num_rows
+            n = points = table.num_rows
             i = table.schema.get_field_index(_names.GRID_LATITUDE)
             table = table.remove_column(i).remove_column(i)  # Latitudes, Longitudes (adjacent)
             i = table.schema.get_field_index(_names.GRID_VALUE)
             table = table.add_column(i, "grid_id", pa.repeat(pa.scalar(gid, pa.int64()), n))
             table = table.add_column(i + 1, "point", grids.points(n))
         table = _names.apply(table, names, longitudes)
-        writer.write(table, subdir, partition, reader._field_id(message))
+        if annotator is not None:
+            described = annotator.describe(message, table, gid, points)
+        writer.write(table, subdir, partition, reader._field_id(message), described)
         writer.count(table.num_rows)
         return None
 
     try:
-        for table in reader.map(work, max_workers=max_workers, prefetch=prefetch):
-            if table is not None:
-                writer.write_single(table)
+        for done in reader.map(work, max_workers=max_workers, prefetch=prefetch):
+            if done is not None:
+                table, described = done
+                writer.write_single(table, described)
                 writer.count(table.num_rows)
         writer.close()
         if single_file and writer.messages == 0:

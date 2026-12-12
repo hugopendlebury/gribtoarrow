@@ -142,11 +142,7 @@ def share(lon: pa.Array | pa.ChunkedArray) -> SharedLongitudes | None:
 def _column(data: _core.ArrowData) -> pa.Array:
     """The one column of a `_core.ArrowData`, zero copy. Read as a C stream: ``pa.table(data)`` would first check
     whether it is a pandas DataFrame, which imports pandas (0.15 s) when it is installed."""
-    if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
-        reader = pa.RecordBatchReader.from_stream(data)
-    else:  # pyarrow 14 can import the capsule but has no public from_stream
-        reader = pa.RecordBatchReader._import_from_c_capsule(data.__arrow_c_stream__())
-    return reader.read_all().column(0).chunk(0)
+    return pa.RecordBatchReader.from_stream(data).read_all().column(0).chunk(0)
 
 
 def _normalised_chunk(chunk: pa.Array) -> pa.Array:
