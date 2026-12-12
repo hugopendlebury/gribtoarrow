@@ -109,29 +109,12 @@ class _Meta:
         return out
 
 
-def _rewrite_footer(path: str, values: dict[bytes, bytes], kwargs: dict[str, Any]) -> None:
-    """Adds key-value metadata to a closed file by copying its row groups (for a pyarrow whose ``ParquetWriter`` can not
-    add metadata when it closes: pyarrow 14 has no ``ParquetWriter.add_key_value_metadata``)."""
-    tmp = f"{path}.rewrite"
-    with pq.ParquetFile(path) as source:
-        schema = source.schema_arrow
-        schema = schema.with_metadata({**(schema.metadata or {}), **values})
-        with pq.ParquetWriter(tmp, schema, **kwargs) as out:
-            for i in range(source.num_row_groups):
-                group = source.read_row_group(i)
-                out.write_table(group, row_group_size=max(group.num_rows, 1))
-    os.replace(tmp, path)
-
-
-def _close(writer: pq.ParquetWriter, path: str, meta: _Meta | None, kwargs: dict[str, Any]) -> None:
+def _close(writer: pq.ParquetWriter, meta: _Meta | None) -> None:
     """Closes a writer, with the metadata of the file in its footer."""
     values = meta.key_values() if meta is not None else {}
-    add = getattr(writer, "add_key_value_metadata", None) if values else None
-    if add is not None:
-        add(values)
+    if values:
+        writer.add_key_value_metadata(values)  # pyarrow >= 17
     writer.close()
-    if values and add is None:
-        _rewrite_footer(path, values, kwargs)
 
 
 def _with_metadata(table: pa.Table, described: _Described | None) -> pa.Table:
@@ -154,8 +137,6 @@ class _Slot:
     writer: pq.ParquetWriter | None = None
     rows: int = 0
     roll: int = 0
-    path: str = ""
-    kwargs: dict[str, Any] = field(default_factory=dict)
     meta: _Meta = field(default_factory=_Meta)
 
 
@@ -240,7 +221,6 @@ class _DatasetWriter:
         self._messages = 0
         # single file mode: one writer, fed in file order by the consuming thread
         self._file_writer: pq.ParquetWriter | None = None
-        self._file_kwargs: dict[str, Any] = {}
         self._file_meta = _Meta()
 
     # -- bookkeeping ------------------------------------------------------------------------------------------
@@ -303,17 +283,15 @@ class _DatasetWriter:
         limit = self.options.max_rows_per_file
         if slot.writer is not None and limit is not None and slot.rows >= limit:
             writer, slot.writer = slot.writer, None
-            _close(writer, slot.path, slot.meta, slot.kwargs)
+            _close(writer, slot.meta)
             slot.rows = 0
             slot.roll += 1
         if slot.writer is None:
             directory = os.path.join(self.staging, subdir)
             os.makedirs(directory, exist_ok=True)
             name = f"part-{slot.index:03d}-{slot.roll:04d}.parquet"
-            slot.path = os.path.join(directory, name)
-            slot.kwargs = kwargs
             slot.meta = _Meta()
-            slot.writer = pq.ParquetWriter(slot.path, table.schema, **kwargs)  # type: ignore[arg-type]
+            slot.writer = pq.ParquetWriter(os.path.join(directory, name), table.schema, **kwargs)  # type: ignore[arg-type]
         slot.writer.write_table(table, row_group_size=self.options.row_group_size or max(table.num_rows, 1))
         slot.meta.add(described)
         slot.rows += table.num_rows
@@ -321,12 +299,11 @@ class _DatasetWriter:
     def write_single(self, table: pa.Table, described: _Described | None = None) -> None:
         table = self._cast(table)
         if self._file_writer is None:
-            self._file_kwargs = self.options.writer_kwargs(table.schema)
             self._file_meta = _Meta()
             self._file_writer = pq.ParquetWriter(
                 self.staging,
                 table.schema,
-                **self._file_kwargs,  # type: ignore[arg-type]
+                **self.options.writer_kwargs(table.schema),  # type: ignore[arg-type]
             )
         self._file_writer.write_table(table, row_group_size=self.options.row_group_size or max(table.num_rows, 1))
         self._file_meta.add(described)
@@ -337,13 +314,13 @@ class _DatasetWriter:
             if slot.writer is not None:
                 writer, slot.writer = slot.writer, None
                 try:
-                    _close(writer, slot.path, slot.meta, slot.kwargs)
+                    _close(writer, slot.meta)
                 except BaseException as e:  # noqa: BLE001 - close every writer, then raise the first problem
                     errors.append(e)
         if self._file_writer is not None:
             writer, self._file_writer = self._file_writer, None
             try:
-                _close(writer, self.staging, self._file_meta, self._file_kwargs)
+                _close(writer, self._file_meta)
             except BaseException as e:  # noqa: BLE001
                 errors.append(e)
         if errors:

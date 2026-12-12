@@ -118,8 +118,6 @@ def _view_to_plain(table: pa.Table) -> pa.Table:
     """Cast string_view / binary_view columns (e.g. from polars) to large_string / large_binary.
 
     Not every pyarrow compute kernel (such as take) supports the view types yet."""
-    if not hasattr(pa, "string_view"):  # pyarrow < 16 has no view types at all
-        return table
     for i, field in enumerate(table.schema):
         if field.type == pa.string_view():
             table = table.set_column(i, field.name, table.column(i).cast(pa.large_string()))
@@ -134,16 +132,8 @@ def _to_table(obj: Any) -> pa.Table:
         return obj
     if isinstance(obj, pa.RecordBatch):
         return pa.Table.from_batches([obj])
-    if not hasattr(pa, "string_view") and hasattr(obj, "to_arrow"):
-        # pyarrow < 16 cannot import the view types (e.g. polars' string_view) that a C stream may carry,
-        # while to_arrow() (polars, ...) gives the classic types
-        return obj.to_arrow()
     if hasattr(obj, "__arrow_c_stream__"):
-        if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
-            table = pa.RecordBatchReader.from_stream(obj).read_all()
-        else:  # pyarrow 14 can import the capsule but has no public from_stream
-            table = pa.RecordBatchReader._import_from_c_capsule(obj.__arrow_c_stream__()).read_all()
-        return _view_to_plain(table)
+        return _view_to_plain(pa.RecordBatchReader.from_stream(obj).read_all())
     if hasattr(obj, "to_arrow"):  # older polars
         return obj.to_arrow()
     return pa.table(obj)

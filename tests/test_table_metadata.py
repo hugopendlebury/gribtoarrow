@@ -550,24 +550,6 @@ def test_a_table_reader_passes_the_metadata_on(tmp_path, layout):
     assert all(v.ni == 60 and v.nj == 50 and v.radius_km == 6371.229 for v in b.grids.values())
 
 
-def test_without_add_key_value_metadata(tmp_path, monkeypatch):
-    """pyarrow 14 has no ``ParquetWriter.add_key_value_metadata``: the footer is then added by copying the file."""
-    monkeypatch.delattr(pq.ParquetWriter, "add_key_value_metadata", raising=False)
-    spec = shape_for(GribReader(str(LAMBERT)).to_table())
-    for layout in ("long", "single_file"):
-        sub = tmp_path / layout
-        sub.mkdir()
-        result = export(GribReader(str(LAMBERT)), sub, layout, max_rows_per_file=4000 if layout == "long" else None)
-        meta = metadata_of(result)
-        assert len(meta.messages) == 3 and meta.grids
-        table = pq.read_table(result.path)
-        assert table.num_rows == GribReader(str(LAMBERT)).to_table().num_rows
-        expected = GribReader(str(LAMBERT)).with_shapes(spec, cells="fraction").to_table()
-        got = TableReader(result.path).with_shapes(spec, cells="fraction").to_table()
-        same(canon(expected), canon(got), skip=("modelNo", "forecast_date"))
-    assert not list(tmp_path.rglob("*.rewrite"))
-
-
 # ---------------------------------------------------------------------------------------------------------------------
 # an export without metadata, and bad metadata
 # ---------------------------------------------------------------------------------------------------------------------

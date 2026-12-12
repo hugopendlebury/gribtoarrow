@@ -9,6 +9,7 @@ import pyarrow as pa
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 import pytest
+from arrow_versions import as_read
 
 from gribtoarrow import GribReader, TableReader, _parquet
 
@@ -98,13 +99,13 @@ def test_other_dictionary_columns_keep_the_declared_index_width(export):
         schema = pq.read_schema(f)
         for name in ("shortName", "typeOfLevel"):
             if name not in keys:
-                assert schema.field(name).type == pa.dictionary(pa.int8(), pa.string())
+                assert schema.field(name).type == as_read(pa.dictionary(pa.int8(), pa.string()))
 
 
 def test_a_non_partitioned_export_keeps_the_dictionaries(tmp_path):
     _reader().to_parquet(tmp_path / "plain")
     for f in glob.glob(str(tmp_path / "plain" / "*.parquet")):
-        assert pq.read_schema(f).field("shortName").type == pa.dictionary(pa.int8(), pa.string())
+        assert pq.read_schema(f).field("shortName").type == as_read(pa.dictionary(pa.int8(), pa.string()))
 
 
 def test_normalized_layout_partitions_read_back(tmp_path):

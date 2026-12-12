@@ -107,7 +107,7 @@ The wheels bundle eccodes 2.41 (with its definitions embedded) and libaec, so ec
 |---|---|
 | Platforms | manylinux_2_28 x86_64 and aarch64 (glibc >= 2.28), macOS arm64 and x86_64, Windows x86_64 |
 | Python | 3.10, 3.11, and a single `cp312-abi3` wheel that covers every CPython >= 3.12 |
-| Runtime dependency | `pyarrow>=14`. Only its Python API is used, so any newer pyarrow works |
+| Runtime dependency | `pyarrow>=18`. Only its Python API is used, so any newer pyarrow works |
 
 ## Examples
 
@@ -1536,7 +1536,8 @@ so leave `missing="null"` for tables you will locate in). The input is read into
 
 **Grid and message metadata.** `to_parquet` (every layout: long, `single_file`, partitioned, and `grid/` and `values/` of the
 normalized layout) records two keys in the Parquet key-value metadata of every file it writes. The columns do not change; the
-metadata is only in the footers, and costs a JSON object per file.
+metadata is only in the footers, and costs a JSON object per file. Which features need which attribute, what survives a query
+(DuckDB, polars, databases) and the plan for query results: [docs/table-metadata.md](docs/table-metadata.md).
 
 | key | content |
 |---|---|
@@ -1547,8 +1548,7 @@ Nothing is recorded for a table of locations or shapes (`with_locations` / `with
 (`h3_method="conservative"`), whose rows are not the grid. ZarrReader and TableReader exports record the same keys from their own
 grid (`gridType` `"zarr"`, the shape and radius of the variable). Metadata is read from the footers of the files of a path or
 dataset (no data page), or from the schema metadata of a table (`pq.read_table(file)` does not carry the footer's metadata into
-its table, and `pq.read_table(directory)` may not: pass the path or a `pyarrow.dataset` to keep it). With pyarrow 14, which cannot add
-metadata when a writer closes, each file is copied once to add it.
+its table, and `pq.read_table(directory)` may not: pass the path or a `pyarrow.dataset` to keep it).
 
 `TableReader` uses it when present:
 
