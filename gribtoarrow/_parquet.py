@@ -24,9 +24,10 @@ from urllib.parse import quote
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import _gridmeta, _longitudes, _names
+from . import _gridmeta, _longitudes, _names, _zarr_locations
 from . import geometry as _geometry
 from . import h3 as _h3
+from ._reader import IDENTITY_COLUMNS
 from ._table_requirements import IDENTITY
 
 if TYPE_CHECKING:
@@ -222,6 +223,8 @@ class _DatasetWriter:
         # single file mode: one writer, fed in file order by the consuming thread
         self._file_writer: pq.ParquetWriter | None = None
         self._file_meta = _Meta()
+        #: every grid entry of every message written (the normalized layout's ``grids/`` table is made of them)
+        self.grid_entries: list[dict[str, Any]] = []
 
     # -- bookkeeping ------------------------------------------------------------------------------------------
     def count(self, rows: int) -> None:
@@ -257,6 +260,9 @@ class _DatasetWriter:
     ) -> None:
         """Write one message's table (called from worker threads); ``described``: what the file records of it."""
         table = self._cast(table)
+        if described is not None and described.grid is not None:
+            with self._lock:
+                self.grid_entries.append(described.grid)
         if partition_dir is not None:
             table = _with_metadata(table, described)
             # the key columns live in the directory names only (as in pyarrow.dataset.write_dataset): a column in
@@ -348,7 +354,7 @@ class _Grids:
         self._names = names
         self._longitudes = longitudes
         self._lock = threading.Lock()
-        self._by_buffer: dict[tuple[int, int, int], tuple[int, pa.Array, pa.Array]] = {}
+        self._by_buffer: dict[tuple[int, int, int, float | None], tuple[int, pa.Array, pa.Array]] = {}
         self._written: set[int] = set()
         self._points: dict[int, pa.Array] = {}
         #: the key (`_gridmeta.table_key`) of each grid as written to grid/, set when its file is: the first thread to
@@ -357,9 +363,11 @@ class _Grids:
         self._ready: dict[int, threading.Event] = {}
 
     @staticmethod
-    def _content_id(lat: pa.Array, lon: pa.Array) -> int:
+    def _content_id(lat: pa.Array, lon: pa.Array, radius: float | None = None) -> int:
         digest = hashlib.blake2b(digest_size=8)
         digest.update(len(lat).to_bytes(8, "little"))
+        if radius is not None and radius != _zarr_locations.DEFAULT_RADIUS_KM:
+            digest.update(repr(radius).encode())  # one id per earth shape: grids= has a radius for each grid_id
         for column in (lat, lon):
             digest.update(memoryview(column.buffers()[1]))
         return int.from_bytes(digest.digest(), "little") >> 1
@@ -386,12 +394,14 @@ class _Grids:
         n = len(lat)
         # the geometry of a grid is computed once per reader and shared by its messages, so the buffer address
         # identifies it for free; a content hash (computed once per distinct buffer) gives the stable id
-        key = (lat.buffers()[1].address, lon.buffers()[1].address, n)
+        info = self._reader._export_grid(message) if message is not None else None
+        radius = None if info is None else info.get("radius_km")
+        key = (lat.buffers()[1].address, lon.buffers()[1].address, n, radius)
         with self._lock:
             known = self._by_buffer.get(key)
             if known is not None:
                 return known[0]
-            gid = self._content_id(lat, lon)
+            gid = self._content_id(lat, lon, radius)
             # keep the arrays alive so that the address cannot be reused by another grid
             self._by_buffer[key] = (gid, lat, lon)
             while len(self._by_buffer) > _MAX_REMEMBERED_GRIDS:  # bounded even if a reader never shares geometry
@@ -515,10 +525,13 @@ class _Annotator:
         return described
 
 
-def _partition_dir(reader: _BaseReader[Any], message: Any, keys: Sequence[str]) -> str:
+def _partition_dir(reader: _BaseReader[Any], message: Any, keys: Sequence[str], identity: bool = False) -> str:
     parts = []
     for key in keys:
-        value = reader._raw_key(message, key)
+        if identity and key in IDENTITY_COLUMNS:  # the run and member columns which identity_columns writes
+            value = reader._export_message(message).get(key)
+        else:
+            value = reader._raw_key(message, key)
         if value is None:
             raise ValueError(f"partition_by key {key!r} was not found in message {reader._field_id(message)}")
         parts.append(f"{quote(key, safe='')}={quote(str(value), safe='')}")
@@ -559,6 +572,7 @@ def to_parquet(
     names: _names.ColumnNames = "legacy",
     longitudes: _longitudes.Longitudes = "normalised",
     missing: Any = "null",
+    identity_columns: bool = False,
 ) -> ParquetResult:
 
     if layout not in ("long", "normalized"):
@@ -620,12 +634,12 @@ def to_parquet(
             assert h3_resolution is not None
             table = reader._conservative_table(message, h3_resolution)
         else:
-            table = reader._field_table(message, use_locations, missing)
+            table = reader._field_table(message, use_locations, missing, identity_columns=identity_columns)
             if row_geometry is not None:
                 table = reader._geometry_table(table, row_geometry, geometry_point, message)
             if grids is None:
                 table = reader._h3_table(table, h3_resolution, field=message)
-        partition = _partition_dir(reader, message, keys) if keys else None
+        partition = _partition_dir(reader, message, keys, identity_columns) if keys else None
         described: _Described | None = None
         if single_file:
             table = _names.apply(table, names, longitudes)  # written by the consumer in file order
@@ -660,6 +674,8 @@ def to_parquet(
                 empty = reader._empty_conservative_table()
             else:
                 empty = reader._empty_table(use_locations)
+                if identity_columns:
+                    empty = reader._with_identity_columns(empty)
                 if row_geometry is not None:
                     empty = _geometry._for_reader(empty, row_geometry, geometry_point)
                 empty = reader._h3_table(empty, h3_resolution if grids is None else None)
@@ -668,8 +684,11 @@ def to_parquet(
         if not single_file and not os.path.isdir(staging):
             os.makedirs(staging)
         if layout == "normalized":
-            for sub in ("grid", "values"):
+            for sub in ("grid", "values", "grids"):
                 os.makedirs(os.path.join(staging, sub), exist_ok=True)
+            # the grid table: the entries of the footers, merged as a reader merges them, one row per grid
+            entries = _gridmeta.TableMetadata([{_gridmeta.GRIDS_KEY: json.dumps(writer.grid_entries).encode()}])
+            pq.write_table(entries.grid_table(True), os.path.join(staging, "grids", "grids.parquet"), compression=compression)
         _publish(staging, target, existing)
     except BaseException:
         try:
@@ -682,8 +701,14 @@ def to_parquet(
     if single_file:
         files = [target]
     else:
+        # (the grid table under grids/ is a side table, not a part of the data: it is not listed)
+        skipped = os.path.join(target, "grids") if layout == "normalized" else None
         files = sorted(
-            os.path.join(root, f) for root, _, names in os.walk(target) for f in names if f.endswith(".parquet")
+            os.path.join(root, f)
+            for root, _, names in os.walk(target)
+            if skipped is None or root != skipped
+            for f in names
+            if f.endswith(".parquet")
         )
     return ParquetResult(path=target, files=files, rows=writer.rows, messages=writer.messages)
 

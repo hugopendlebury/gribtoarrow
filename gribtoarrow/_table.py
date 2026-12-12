@@ -66,7 +66,7 @@ from ._table_requirements import (
     role_of,
 )
 
-__all__ = ["TableCheck", "TableField", "TableReader", "open_table"]
+__all__ = ["TableCheck", "TableField", "TableReader", "export_grids", "open_table"]
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
@@ -228,8 +228,18 @@ def _plain(column: pa.ChunkedArray) -> pa.ChunkedArray:
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-def _hive_type(values: list[str]) -> pa.DataType:
-    """The type hive discovery infers for the values of a directory name key: int32 / int64, double or string."""
+def _hive_type(values: list[str], key: str = "") -> pa.DataType:
+    """The type hive discovery infers for the values of a directory name key: int32 / int64, double or string; a
+    timestamp for the key of a time role (``forecast_date``, ``datetime`` ...) whose values are all times, which
+    ``to_parquet(partition_by=["forecast_date"])`` writes."""
+    if role_of(key) in ("reference_time", "valid_time"):
+        try:
+            for v in values:
+                datetime.datetime.fromisoformat(v)
+        except ValueError:
+            pass
+        else:
+            return pa.timestamp("us")
     try:
         ints = [int(v) for v in values]
     except ValueError:
@@ -275,7 +285,7 @@ def _open_path(path: str) -> _pads.Dataset:
                 keys.setdefault(key, []).append(urllib.parse.unquote(value))
     if not keys:
         return plain
-    extra = pa.schema([pa.field(k, _hive_type(values)) for k, values in keys.items()])
+    extra = pa.schema([pa.field(k, _hive_type(values, k)) for k, values in keys.items()])
     schema = pa.unify_schemas([plain.schema, extra])
     return _pads.dataset(path, format="parquet", schema=schema, partitioning=_pads.partitioning(extra, flavor="hive"))
 
@@ -324,6 +334,57 @@ def _normalized_dirs(source: Any) -> tuple[str, str] | None:
             f"{path!r} has {present} but no {absent}: a normalized export (to_parquet(layout='normalized')) needs both"
         )
     return (grid, values) if has_grid else None
+
+
+def _dataset_of(source: Any) -> _pads.Dataset:
+    """Anything table-like as a dataset (a path or dataset as it is, so that its columns can be pruned; the rest read
+    whole)."""
+    if isinstance(source, (str, os.PathLike)):
+        return _open_path(os.fspath(source))
+    if isinstance(source, _pads.Dataset):
+        return source
+    return _pads.dataset(_table_like(source))
+
+
+def _table_like(source: Any) -> pa.Table:
+    """Anything table-like (a path, a dataset, a reader, a table, an object with ``__arrow_c_stream__``) as a table."""
+    if isinstance(source, (str, os.PathLike)):
+        return _open_path(os.fspath(source)).to_table()
+    if isinstance(source, _pads.Dataset):
+        return source.to_table()
+    if isinstance(source, _pads.Scanner):
+        return source.to_table()
+    if isinstance(source, pa.RecordBatchReader):
+        return source.read_all()
+    return _to_table(source)
+
+
+def export_grids(source: Any) -> pa.Table:
+    """
+    The grid table of an export, made from the key-value metadata of its files (`to_parquet` writes it): the table
+    which ``TableReader(..., grids=...)`` and ``open_table(..., grids=...)`` take, ready to load into a database next
+    to the data.
+
+    Parameters
+    ----------
+    source : str, os.PathLike, pyarrow.dataset.Dataset or pyarrow.Table
+        An export: a Parquet file or directory (long, partitioned, or normalized), a dataset, or a table with the
+        metadata in its schema.
+
+    Returns
+    -------
+    pyarrow.Table
+        One row per grid, with the columns ``grid_id`` (int64: only for a normalized export), ``key`` (the md5 of the
+        coordinates, for a long table), ``gridType`` (string), ``Ni``, ``Nj`` (int64) and ``radius_km`` (float64), null
+        where unknown. Entries of files which disagree about a grid are merged field by field (a field they disagree on
+        is null). An export without metadata gives an empty table.
+
+    Examples
+    --------
+    >>> grids = gribtoarrow.export_grids("export/")  # doctest: +SKIP
+    >>> gribtoarrow.open_table(query_result, grids=grids).with_shapes("regions.shp", cells="touched")  # doctest: +SKIP
+    """
+    return _gridmeta.TableMetadata(_Source(source).metadata_parts()).grid_table()
 
 
 class _Source:
@@ -747,7 +808,21 @@ class TableReader(_BaseReader[TableField]):
         ``__arrow_c_stream__`` (polars, DuckDB ...). The columns the pipeline needs are read into memory at the first
         read (a one-shot stream is read whole, once). The grid columns are ``Latitudes`` / ``Longitudes`` / ``Values``
         or ``latitude`` / ``longitude`` / ``value``; the value column is optional (without it the results have no
-        ``value``).
+        ``value``). A directory with ``grid/`` and ``values/`` (``to_parquet(layout="normalized")``) is read as a
+        normalized export. Not with ``values=`` / ``grid=``.
+    values, grid : table-like, optional
+        The two parts of a normalized export as separate sources (keyword-only; both or neither), for query results:
+        ``values`` is ``values/`` (the identifying columns, ``grid_id``, ``point`` and the value), ``grid`` is ``grid/``
+        (``grid_id``, ``point``, the coordinates). Each is a path, a dataset, an Arrow table or reader, or anything with
+        ``__arrow_c_stream__`` (a DuckDB relation, a polars DataFrame). The rows of each may come in any order. The results
+        are those of the directory form. A path or dataset is scanned for the columns needed only.
+    grids : table-like, optional
+        The grid table: one row per grid with ``grid_id`` (int64), ``key`` (string), ``gridType``, ``Ni``, ``Nj``,
+        ``radius_km`` (any subset, but ``grid_id`` or ``key``), as ``gribtoarrow.export_grids`` returns it and
+        ``to_parquet(layout="normalized")`` writes it under ``grids/``. It gives the shape and the radius of a table
+        which has no footer metadata (a query result). Precedence: ``grid_shape=`` / ``radius=``, then ``grids=``,
+        then the footer metadata, then the defaults. A normalized source matches a grid by ``grid_id``, a long table by
+        ``key``. A bad table is a ``ValueError`` which names the column.
     field_by : sequence of str, optional
         The columns whose values identify a field. Default: every identifying column the table has (``message_id``,
         ``shortName``, ``parameterId``, ``typeOfLevel``, ``level``, ``step``, ``startStep``, ``datetime``,
@@ -796,7 +871,8 @@ class TableReader(_BaseReader[TableField]):
     x unique longitudes, each uniform, any dimension order) is recovered and handled as the Zarr and GRIB regular
     grids are. Any other grid (curvilinear, reduced, unstructured) has no structure in a table, unless it is given one:
     by the Parquet metadata of an export (``to_parquet`` records ``Ni`` / ``Nj`` of every grid, its earth radius, and
-    the ``forecast_date`` / ``modelNo`` of every message; see `table_metadata`) or by ``grid_shape=``. With a shape the
+    the ``forecast_date`` / ``modelNo`` of every message; see `table_metadata`), by a grid table (``grids=``, for a query
+    result) or by ``grid_shape=``. With a shape the
     grid supports ``cells="touched"`` / ``"fraction"`` and locations use the domain tolerance of a 2-D grid, as GRIB
     and Zarr do; without one only ``cells="centre"`` and the tolerance of the unstructured Zarr grids. A table without
     metadata (an older export, a database, an in-memory ``to_table()``) behaves as before. When the table has no
@@ -812,8 +888,11 @@ class TableReader(_BaseReader[TableField]):
 
     def __init__(
         self,
-        source: Any,
+        source: Any = None,
         *,
+        values: Any = None,
+        grid: Any = None,
+        grids: Any = None,
         field_by: Sequence[str] | None = None,
         radius: float | None = None,
         grid_shape: Sequence[int] | None = None,
@@ -831,6 +910,11 @@ class TableReader(_BaseReader[TableField]):
         self.radius = _zarr_locations.DEFAULT_RADIUS_KM if radius is None else float(radius)
         self._grid_shape = _check_grid_shape(grid_shape)
         self._metadata: _gridmeta.TableMetadata | None = None
+        #: the grid table given by the user (``grids=``), which wins over the metadata of the files
+        self._grids_arg: _gridmeta.TableMetadata | None = None
+        if grids is not None:
+            self._grids_arg = _gridmeta.TableMetadata()
+            self._grids_arg.add_grids(_gridmeta.parse_grid_table(_table_like(grids)))
         if isinstance(field_by, str):
             field_by = [field_by]
         if isinstance(keep, str):
@@ -846,14 +930,25 @@ class TableReader(_BaseReader[TableField]):
         self._grid_dataset: _pads.Dataset | None = None
         self._catalogue: _Catalogue | None = None
         self._normalized_columns: list[str] = []
-        directories = _normalized_dirs(source)
-        if directories is not None:
-            if variables:
-                raise ValueError(
-                    "variables= is for wide tables; a normalized export (grid/ and values/) is long, one value column"
-                )
-            self._grid_dataset = _open_path(directories[0])
-            source = directories[1]
+        if values is not None or grid is not None:
+            # the two parts of a normalized export as separate sources (query results)
+            if source is not None:
+                raise ValueError("pass either source or values= and grid=, not both")
+            if values is None or grid is None:
+                raise ValueError("values= and grid= go together: the two parts of a normalized export")
+            self._grid_dataset = _dataset_of(grid)
+            source = values
+        elif source is None:
+            raise TypeError("TableReader needs a source (or values= and grid=)")
+        else:
+            directories = _normalized_dirs(source)
+            if directories is not None:
+                self._grid_dataset = _open_path(directories[0])
+                source = directories[1]
+        if self._grid_dataset is not None and variables:
+            raise ValueError(
+                "variables= is for wide tables; a normalized export (grid/ and values/) is long, one value column"
+            )
         self._source = _Source(source)
         grid_names = [] if self._grid_dataset is None else list(self._grid_dataset.schema.names)
         if self._grid_dataset is not None:
@@ -1083,6 +1178,7 @@ class TableReader(_BaseReader[TableField]):
             order = pc.sort_indices(ids)  # stable: the rows of a field keep their order
             table = table.take(order).combine_chunks()
             ids = ids.take(order)
+        self._check_points_once(table, ids, group, normalized)
         found = pc.value_counts(ids).to_pylist() if n else []
         counts = [c["counts"] for c in sorted(found, key=lambda c: c["values"])]
         starts = [0] * len(counts)
@@ -1131,6 +1227,39 @@ class TableReader(_BaseReader[TableField]):
         self._field_grid = [None] * len(self._bounds)
         self._located_cache.clear()
         self._loaded = frozenset(table.column_names)
+
+    def _check_points_once(self, table: pa.Table, ids: pa.Array, group: Sequence[str], normalized: bool) -> None:
+        """A field holds each point of its grid at most once. Messages which repeat an identity (and, in a long table,
+        the grid: its coordinates are the grid) would be merged into one field and rows lost or invented, so a table
+        where that happens is an error. A table with a ``message_id`` column is never merged: it is a field's identity.
+        Not checked with ``field_by=`` (the user's grouping may merge fields on purpose) or without identifying columns."""
+        if table.num_rows == 0 or "message_id" in group or self._field_by_arg is not None or not self._group:
+            return  # (field_by= is the user's own grouping: it may merge fields on purpose; no columns: one field)
+        if normalized:
+            where = [_as_int(table.column("point"))]
+        else:
+            where = [_plain(table.column(self._lat_name)).combine_chunks(), _plain(table.column(self._lon_name)).combine_chunks()]
+        key = ids
+        for part in where:
+            encoded = pc.dictionary_encode(part, null_encoding="encode")
+            if isinstance(encoded, pa.ChunkedArray):
+                encoded = encoded.combine_chunks()
+            key = pc.dictionary_encode(
+                pc.add(pc.multiply(key, len(encoded.dictionary)), encoded.indices.cast(pa.int64()))
+            ).indices.cast(pa.int64())
+        counts = pc.value_counts(key)
+        repeated = pc.greater(counts.field("counts"), 1)
+        extra = pc.sum(pc.subtract(counts.field("counts"), 1)).as_py()
+        if not extra:
+            return
+        first = pc.index(key, pc.filter(counts.field("values"), repeated)[0]).as_py()
+        identity = ", ".join(f"{name}={_plain(table.column(name))[first].as_py()!r}" for name in group)
+        raise ValueError(
+            f"{extra} rows of the table repeat a point of their field: messages (or rows) with the same identity "
+            f"({identity}) on the same grid are merged into one field, and one of the two would be lost. Keep the "
+            "'message_id' column in the table (a query must select it), or pass field_by= columns which tell the "
+            "messages apart."
+        )
 
     def _message_metadata(self) -> None:
         """The reference time and the member of the fields which the table has no column for, from the ``message_id`` of
@@ -1263,14 +1392,26 @@ class TableReader(_BaseReader[TableField]):
                 parts = self._source.metadata_parts()
                 if self._grid_dataset is not None:
                     parts += _footers(self._grid_dataset) if isinstance(self._grid_dataset, _pads.FileSystemDataset) else []
-                self._metadata = _gridmeta.TableMetadata(parts)
+                metadata = _gridmeta.TableMetadata(parts)
+                self._metadata = metadata if self._grids_arg is None else metadata.overlay(self._grids_arg)
             return self._metadata
+
+    def _given_grid(self, grid: _Grid) -> _gridmeta.GridInfo | None:
+        """The entry of ``grid`` in the grid table given as ``grids=`` (None: no such table or no such grid)."""
+        if self._grids_arg is None:
+            return None
+        if self._catalogue is not None:
+            return self._grids_arg.by_id.get(int(grid.grid_id))
+        return self._grids_arg.grids.get(grid.grid_id)
 
     def _radius_of(self, grid: _Grid, pos: int | None = None) -> float:
         """The earth radius (km) of the distances on ``grid``: ``radius=`` if given, else the one the export recorded for
         the message of the field at ``pos``, else the one it recorded for the grid, else 6371.229."""
         if self._radius_arg is not None:
             return self._radius_arg
+        given = self._given_grid(grid)
+        if given is not None and given.radius_km is not None:
+            return given.radius_km  # the grid table is the user's: it wins over what the files say of a message
         radii = self._meta.get("_radius")
         if pos is not None and radii is not None and radii[pos] is not None:
             return radii[pos]
@@ -1386,9 +1527,15 @@ class TableReader(_BaseReader[TableField]):
             unstructured = [g for g in self._all_grids() if g.axes is None and len(g.shape) != 2]
             if unstructured:
                 self._shapes = None
+                mismatched = [
+                    f"an entry gives Ni x Nj = {g.info.ni} x {g.info.nj} for a grid of {g.size} points"
+                    for g in unstructured
+                    if g.info is not None and g.info.ni is not None and g.info.nj is not None and g.info.shape(g.size) is None
+                ]
+                hint = f" ({'; '.join(dict.fromkeys(mismatched))}: an entry which does not match the points is ignored)" if mismatched else ""
                 raise ValueError(
                     f"cells={cells!r} needs a regular lat / lon grid or the (nj, ni) shape of the grid, but the table "
-                    f"has no grid structure for {len(unstructured)} of its {len(self._grids)} grids (not a complete, "
+                    f"has no grid structure for {len(unstructured)} of its {len(self._grids)} grids{hint} (not a complete, "
                     "uniform lat x lon grid in row order: curvilinear, reduced, cropped or unordered, and no shape "
                     "recorded for it). Pass grid_shape=(nj, ni) if the rows of the grid are in that order (an export "
                     "made by this version of gribtoarrow records the shape of its grids in its Parquet metadata, "
@@ -1463,7 +1610,7 @@ class TableReader(_BaseReader[TableField]):
         return f"<TableReader {len(self._bounds)} fields, {sum(c for _, c in self._bounds)} rows>"
 
 
-def open_table(source: Any, **kwargs: Any) -> TableReader:
+def open_table(source: Any = None, **kwargs: Any) -> TableReader:
     """
     Open extracted data (Parquet, Arrow, a stream) as a `TableReader`.
 
@@ -1477,10 +1624,11 @@ def open_table(source: Any, **kwargs: Any) -> TableReader:
     ----------
     source : str, os.PathLike, pyarrow.dataset.Dataset, pyarrow.Table, pyarrow.RecordBatchReader or Arrow-like
         A normalized export directory, a Parquet file or directory, a dataset, a table, a record batch reader or
-        anything with ``__arrow_c_stream__``.
+        anything with ``__arrow_c_stream__``. Not given with ``values=`` and ``grid=``.
     **kwargs
-        Passed to `TableReader` (``field_by``, ``radius``, ``grid_shape``, ``longitudes``, ``names``, ``keep``, ``variables``;
-        ``variables`` is not allowed for a normalized export).
+        Passed to `TableReader` (``values`` and ``grid``: the two parts of a normalized export from two queries;
+        ``grids``: the grid table; ``field_by``, ``radius``, ``grid_shape``, ``longitudes``, ``names``, ``keep``,
+        ``variables``; ``variables`` is not allowed for a normalized export).
 
     Returns
     -------
