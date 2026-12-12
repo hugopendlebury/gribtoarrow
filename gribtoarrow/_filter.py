@@ -196,10 +196,11 @@ def _literals(values: list[tuple[Any, int]], type_: pa.DataType) -> pa.Array:
             value, type_, position
         )  # reports the offending literal with its position
     try:
-        return pa.array(
-            [_literal(value, type_, position).as_py() for value, position in values],
-            type_,
-        )
+        scalars = [_literal(value, type_, position) for value, position in values]
+        if pa.types.is_timestamp(type_):
+            # the stored integers: as_py() of a zoned timestamp needs a time zone database, absent on a bare Windows
+            return pa.array([s.value for s in scalars], pa.int64()).cast(type_)
+        return pa.array([s.as_py() for s in scalars], type_)
     except (pa.ArrowException, ValueError, OverflowError, TypeError) as error:
         raise FilterError(
             f"the values cannot be used in a {type_} column", values[0][1]

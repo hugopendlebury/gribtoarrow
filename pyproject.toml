@@ -124,6 +124,10 @@ python-version = "3.10"
 # `uv run ty check` checks the package and the typing example (which exercises the public API as a user would)
 include = ["gribtoarrow", "tests/typing_example.py"]
 
+[tool.ty.analysis]
+# optional extras that CI does not install (the browser is tested where textual is present, skipped elsewhere)
+allowed-unresolved-imports = ["textual", "textual.**", "rich", "rich.**"]
+
 [tool.ty.rules]
 # warnings fail CI too (`ty check --error-on-warning`), these are made errors explicitly as a reminder
 possibly-missing-attribute = "error"
