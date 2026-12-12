@@ -930,7 +930,9 @@ def test_a_stream_of_fields_uses_a_window_of_memory(tmp_path):
             "Longitudes": [5.0 + i * 0.1 for _ in range(40) for i in range(100)],
         }
     )
-    fields = 300
+    # Many fields, so the whole table is far bigger than what a window holds on top of its fixed overhead (the buffers
+    # of the scan and the grid, about 2.5 MB whatever the size of the table): with 300 fields the bound was within ~8%.
+    fields = 1200
     (tmp_path / "grid").mkdir()
     (tmp_path / "values").mkdir()
     pq.write_table(grid, tmp_path / "grid" / "g.parquet")
