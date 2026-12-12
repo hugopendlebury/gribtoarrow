@@ -232,12 +232,22 @@ def test_a_radius_conflict_keeps_the_shape_and_each_message_its_radius(tmp_path)
     assert not pc.all(pc.equal(grib.filter(pc.invert(tenu)).column("distance"), fixed.filter(pc.invert(tenu)).column("distance"))).as_py()
 
 
+def files_sharing_a_grid(files):
+    """Two files of an export whose (first) grid is the same, found by key: the order the files are listed in differs
+    between operating systems, so their positions say nothing."""
+    by_key = {}
+    for name in sorted(files):
+        by_key.setdefault(entries(name)[0]["key"], []).append(name)
+    shared = next(names for names in by_key.values() if len(names) > 1)
+    return shared[0], shared[1]
+
+
 def test_a_conflicting_radius_on_a_curvilinear_grid_keeps_its_shape(tmp_path):
     """Hand-made conflict on a Lambert grid (one file says another radius for the grid): the shape is kept, so
     ``cells="touched"`` still equals GRIB."""
     result = export(GribReader(str(LAMBERT)), tmp_path / "long", max_rows_per_file=1)
-    name = result.files[0]  # files 0 and 1 hold the same Lambert grid (the key of file 2 is another grid)
-    assert entries(result.files[1])[0]["key"] == entries(name)[0]["key"]
+    name, other = files_sharing_a_grid(result.files)  # (another file holds the last message, on another grid)
+    assert entries(other)[0]["key"] == entries(name)[0]["key"]
     kept = footer(name)
     changed = json.loads(kept[GRIDS_KEY])
     for entry in changed:
@@ -320,7 +330,7 @@ def test_a_directory_mixing_an_old_and_a_new_export(tmp_path):
 
 def test_malformed_metadata_in_one_file_is_ignored(tmp_path):
     result = export(GribReader(str(LAMBERT)), tmp_path / "long", max_rows_per_file=1)
-    victim = Path(result.files[0])
+    victim = Path(files_sharing_a_grid(result.files)[0])  # its grid is also described by another file
     bad = {GRIDS_KEY: b'[{"key": ', MESSAGES_KEY: b"[1, 2]"}
     pq.write_table(pq.read_table(str(victim)).replace_schema_metadata(bad), str(victim))
     # the grid is still known from the other files: GRIB's shapes; the run and member of the victim file's message are
