@@ -107,7 +107,7 @@ The wheels bundle eccodes 2.41 (with its definitions embedded) and libaec, so ec
 |---|---|
 | Platforms | manylinux_2_28 x86_64 and aarch64 (glibc >= 2.28), macOS arm64 and x86_64, Windows x86_64 |
 | Python | 3.10, 3.11, and a single `cp312-abi3` wheel that covers every CPython >= 3.12 |
-| Runtime dependency | `pyarrow>=14`. Only its Python API is used, so any newer pyarrow works |
+| Runtime dependency | `pyarrow>=18`. Only its Python API is used, so any newer pyarrow works |
 
 ## Examples
 
@@ -275,9 +275,9 @@ takes the same arguments). These helpers are inspired by polarsgeotools (https:/
 | Option | Default | What it does |
 |---|---|---|
 | `nearest="valid"` | `"cell"` | the nearest grid point **that has a value**, not the nearest one |
-| `max_distance=km` | none (75 km for `"valid"`) | grid points farther away are never used; a location with none gets a row with null values |
+| `max_distance=km` | none (75 km for `"valid"`) | grid points farther away are never used; a location inside the grid with none gets a row with null values (a location outside the grid gets no row) |
 | `neighbours=k` | 1 | the k nearest grid points, one row each, with a `rank` column (1 is the nearest) |
-| `interpolate="idw"` | none | one row per location: the inverse distance weighted mean (weights `1 / distance ** 2`) of its neighbours |
+| `interpolate="idw"` | none | one row per location: the inverse distance weighted mean (weights `1 / distance ** 2`) of its neighbours that have a value; if all are masked, a null value at the nearest one (a masked point) |
 | `local_time=True` | `False` | adds `timezone` and `local_datetime` columns |
 
 `nearest="valid"` takes the value of the nearest of the 48 nearest grid points (or of `neighbours` points, if that is more)
@@ -612,7 +612,8 @@ totals = gta.deaccumulate(["gfs.f003", "gfs.f006", "gfs.f009", "gfs.f012"], "tp"
 - **Missing points.** A point missing in any field of a window (a bitmap, e.g. a land / sea mask) is missing in the
   window, never the difference of two placeholders: `get_data()` and locations give null there, as for a message,
   and `to_numpy_grid()` gives NaN. A window whose fields all have the point stays
-  known: with the point missing at step 4 only, `3-6` is `0-6` minus `0-3`.
+  known: with the point missing at step 4 only, `3-6` is `0-6` minus `0-3`. The `missing` setting replaces the nulls
+  of the output only (`"file"` gives null: a window has no marker).
 - **Negative amounts.** Packing noise makes small negative differences. With the default `clip_negative="auto"`
   these are set to 0 for variables which can't be negative (`tp`, `cp`, `sf`, `ssrd` ...), but not for fluxes such
   as `slhf`.
@@ -1128,12 +1129,13 @@ future release, so set `names` (or `set_column_names`) explicitly if you rely on
 
 ### Settings
 
-Four settings have defaults you can change without touching every call:
+Five settings have defaults you can change without touching every call:
 
 | Setting | Values | Library default | Environment variable | Used by |
 |---|---|---|---|---|
 | `longitudes` | `"normalised"`, `"file"`, `"both"` | `"normalised"` | `GRIBTOARROW_LONGITUDES` | every table with a grid longitude (see "Output longitudes") |
 | `names` | `"legacy"`, `"v1"` | `"legacy"` | `GRIBTOARROW_NAMES` | the column names (see "Column names") |
+| `missing` | `"null"`, `"file"` or a number | `"null"` | `GRIBTOARROW_MISSING` | what a point missing under a GRIB bitmap holds in the tables (see "Missing points") |
 | `max_workers` | an integer >= 1 | automatic (CPUs, at most 32) | `GRIBTOARROW_MAX_WORKERS` | threads of `map`, `to_table`, `to_parquet` and the derived streams |
 | `prefetch` | an integer >= 1 | `2 * max_workers` | `GRIBTOARROW_PREFETCH` | messages `map` keeps in flight |
 
@@ -1164,6 +1166,37 @@ gta.get_defaults()   # {"names": Setting(value="v1", source="set_defaults"), ...
 `"set_defaults"`, `"env"` or `"default"`. `longitudes()` and `column_names()` are now blocks like `settings(...)`: per
 thread, where they used to be process wide. The `gribtoarrow` command runs in the same process, so the environment
 variables apply to it (`GRIBTOARROW_NAMES=v1 gribtoarrow convert ...`).
+
+### Missing points
+
+A point missing under a GRIB bitmap (a land / sea mask, say) is **null** in every table. The `missing` setting chooses what
+the tables hold there instead:
+
+- `"null"` (the default): null. Nothing extra is done: the output is as zero copy as it was.
+- `"file"`: the field's own marker. For GRIB it is the message's `missingValue` (9999 unless the file says otherwise), read
+  per message, so a file with different markers gives each its own. For Zarr it is the variable's `_FillValue` or
+  `missing_value` attribute, as stored (in packed units if the variable has `scale_factor` / `add_offset`); a variable
+  without one stays null. A `TableReader` has no marker, so `"file"` is the same as `"null"` there. Derived windows have none
+  either (their output stays null).
+- a number (`int` or `float`, finite, not a `bool`): that value, e.g. `missing=-999.0` or `missing=0`.
+
+```python
+table = gta.open("mask.grib").to_table(missing="file")        # one call
+reader = GribReader("mask.grib", missing=-999.0)                # a reader, and what it makes
+with gta.settings(missing=0): ...                                # a block;  GRIBTOARROW_MISSING=file  in the environment
+```
+
+It takes the same layers as the other settings (argument of the call, reader, `settings`, `set_defaults`, environment, in that
+order). The call argument exists on `get_data`, `get_data_with_locations` and `get_data_in_shapes` of messages, fields and
+derived fields, on `to_table` and `to_parquet`, and on `extract_points` / `extract_shapes`. The readers (`GribReader`,
+`GribReader.from_bytes` / `from_url` / `from_ranges`, `ZarrReader`, `TableReader`) and `gta.open` take it as a reader
+setting; the window functions (`deaccumulate`, `time_mean`, `time_extremes`, ...) follow the first reader's setting. The
+columns it applies to are the value column (`Values`, or `value`). Rows of the locations and shapes tables whose location has no
+grid point (nothing within `max_distance`) stay null: they are not missing points, they have no point. An
+`interpolate="idw"` row whose neighbours are all masked is a missing point (at the nearest neighbour) and is replaced. `to_numpy_grid`,
+`to_xarray` and `to_geotiff` are not affected (NaN, or your `nodata`), and neither are the computed columns of `wind_*`,
+`precip_*` and the thermodynamic functions (their nulls are results, not marker values). Derived fields and windows are
+computed with the points missing (a missing point stays missing) and the replacement is applied to their output only.
 
 ### Unit conversions
 
@@ -1510,11 +1543,50 @@ table = r.to_table()
 
 Rows are grouped into fields by the identifying columns present (`message_id`, `shortName`, `parameterId`, `typeOfLevel`, `level`,
 `step`, `datetime`, ...; `field_by=[...]` chooses them), in order of first appearance and in grid order. A regular lat / lon grid is
-recovered from the distinct coordinates, so `cells="touched"` and `"fraction"` work on it; any other grid (curvilinear, reduced,
-cropped) supports `cells="centre"` only. The earth radius of the distances is `radius=` (default 6371.229 km), as the table does
-not hold it. The table of `to_table()` holds the file's missing-value placeholder (for example 9999) in the whole grid, not null:
-turn it to null first if `nearest="valid"` should skip it. The `forecast_date` column of the location results is the valid time
-(the table has no reference time) and `modelNo` is null. The input is read into memory, but only the columns the pipeline needs.
+recovered from the distinct coordinates, so `cells="touched"` and `"fraction"` work on it. Any other grid (curvilinear, reduced,
+cropped) has no structure in a table unless it is given one (see "Grid and message metadata" below): without it only
+`cells="centre"` works and locations use the tolerance of an unstructured grid. The table of `to_table()` holds null for
+points missing under a bitmap (or the replacement you chose with `missing=`: then `nearest="valid"` can not tell them from data,
+so leave `missing="null"` for tables you will locate in). The input is read into memory, but only the columns the pipeline needs.
+
+**Grid and message metadata.** `to_parquet` (every layout: long, `single_file`, partitioned, and `grid/` and `values/` of the
+normalized layout) records two keys in the Parquet key-value metadata of every file it writes. The columns do not change; the
+metadata is only in the footers, and costs a JSON object per file. Which features need which attribute, what survives a query
+(DuckDB, polars, databases) and how query results carry them: [docs/table-metadata.md](docs/table-metadata.md).
+
+| key | content |
+|---|---|
+| `gribtoarrow:grids` | JSON list, one entry per distinct grid of the messages in the file: `{"key", "gridType", "Ni", "Nj", "points", "radius_km"}`, plus `"grid_id"` in the normalized layout. `key` is an md5 of the grid's latitude / longitude columns as written, which is what `TableReader` computes from the rows it reads. `Ni` / `Nj` are the GRIB keys (null where the message has none: a reduced Gaussian grid has no `Ni`); the values of a message are in row-major `(Nj, Ni)` order when `Ni * Nj == points`. `radius_km` is the earth radius GRIB itself uses for the distances of that message (the `radius` key, else the mean of the earth's axes). |
+| `gribtoarrow:messages` | JSON object `{message_id: {"forecast_date": ISO time, "modelNo": int, "radius_km": float}}`, for the files with a `message_id` column: the run and the member of each message, which `to_table()` does not have as columns (a key which is a column is not repeated), and the earth radius of the message. |
+
+Nothing is recorded for a table of locations or shapes (`with_locations` / `with_shapes`) or of hexagons
+(`h3_method="conservative"`), whose rows are not the grid. ZarrReader and TableReader exports record the same keys from their own
+grid (`gridType` `"zarr"`, the shape and radius of the variable). Metadata is read from the footers of the files of a path or
+dataset (no data page), or from the schema metadata of a table (`pq.read_table(file)` does not carry the footer's metadata into
+its table, and `pq.read_table(directory)` may not: pass the path or a `pyarrow.dataset` to keep it).
+
+`TableReader` uses it when present:
+
+- **Shape.** A grid with an entry whose `Ni * Nj` is its number of points and which is not a regular lat / lon grid gets the shape
+  `(Nj, Ni)`: `cells="touched"` / `"fraction"` work, and locations use the same 2-D domain tolerance as GRIB and Zarr (so points just
+  outside a Lambert domain are no longer taken as inside). A regular grid keeps the axes recovered from its coordinates; the
+  metadata never overrides them. GRIB itself uses another rule for some grids (for `rotated_ll`, 1.5 times the median spacing), so
+  a location at the very edge of such a grid can still differ by a point.
+- **`grid_shape=(nj, ni)`** (`TableReader` and `open_table`) gives the shape to a table without metadata (from a database, an
+  in-memory `to_table()`, an export from an older version) for every grid of exactly `nj * ni` points that has no regular axes; it
+  wins over the metadata. Two positive integers, else `ValueError`. The grid's points must be in row-major order, `ni` to a row.
+- **Radius**, per field: `radius=` if given, else the `radius_km` of its message, else that of its grid, else 6371.229. Two
+  messages on the same coordinates but another earth shape (`lambert_mixed_regular.grib` has them) each keep their own radius,
+  so the distances are GRIB's for both; `radius=` is one value for every field.
+- **Entries that disagree.** Files that say different things about the same grid (or message) are merged field by field: a
+  field they disagree on is unknown (a shape: `grid_shape=` gives it; a radius: the default), the fields they agree on are kept.
+  A malformed entry is ignored, never an error.
+- **Run and member.** When the table has no `forecast_date` / `modelNo` column, the reference time and the member of each field
+  come from `gribtoarrow:messages` by `message_id`, so the `forecast_date` and `modelNo` columns of the location and shape results
+  are GRIB's (without metadata they are the valid time and null).
+
+An export without metadata (written by an earlier version, or by anything else) behaves as before: `cells="touched"` raises a
+`ValueError` that points to `grid_shape=`, the radius is `radius=` or 6371.229, `forecast_date` is the valid time and `modelNo` is null.
 
 **Which columns are needed.** A table needs only the columns your pipeline uses, which `TableReader` learns from what you ask of it at
 run time (not from your code). Every read needs a latitude and a longitude column; a value column is optional (without one the results
@@ -1562,8 +1634,80 @@ The results are those of the long table with one field per (group of rows, mappe
 `message_id`, which is the position of the field). A mapped column must be numeric, and a table with a value column as well is
 ambiguous (a `ValueError`). The data is not unpivoted into a long table: each field is a slice of its column.
 
-Not there yet (later phases of issue #43): `gribtoarrow.open_table()`, the normalized layout, `to_parquet` of the result, grid
-metadata on export, filter pushdown and streaming.
+**`open_table` and the normalized layout.** `gribtoarrow.open_table(source, **kwargs)` returns a `TableReader` for anything it accepts
+(`kwargs` go to `TableReader`). `gribtoarrow.open("export/")` does the same for a Parquet file (`.parquet` / `.pq`) or a directory of
+Parquet files, and `format="table"` forces it; what `open` does for GRIB and Zarr is unchanged.
+
+A directory written by `to_parquet(layout="normalized")` (`grid/` and `values/`) is detected and read by a fast path: the grids come
+from `grid/`, which is read once for its keys and coordinates (no geometry or H3 columns), and `values/` is scanned for the value,
+the identifying columns and `grid_id` / `point` only, so no coordinate is read, hashed or joined per field. Each field's values are
+put in the `point` order of its grid; a point the field has no row for is null. Everything else works as for a long table
+(`where`, `keep=`, `check()`, locations, shapes, `map`) and gives the same results. `variables=` is for wide tables and is rejected.
+
+```python
+r = gribtoarrow.open_table("export/")  # normalized or long, the same calls
+r.where(variable="2t").with_locations(stations, nearest="valid").to_table()
+```
+
+**Query results (DuckDB, polars, ADBC, any database).** A query returns a table without the footer metadata of the files, so the
+grid and the message attributes travel as data. Three things make a query result as good as the export it came from:
+
+- `to_table(identity_columns=True)` / `to_parquet(identity_columns=True)` (any reader) write `forecast_date` and `modelNo` as
+  columns, after `datetime`, so runs and members stay apart in a database table, `where(forecast_date=..., modelNo=...)` works
+  and `partition_by=["forecast_date"]` / `["modelNo"]` is possible. Off by default: the default schema is unchanged.
+- A small **grid table**, one row per grid, passed as `grids=`: `grid_id` (int64), `key` (string, optional), `gridType`, `Ni`, `Nj`
+  (int64, nullable) and `radius_km` (float64, nullable). `to_parquet(layout="normalized")` writes it under `grids/`,
+  and `gribtoarrow.export_grids(path)` returns it for any export (long, partitioned or normalized), from the footers. It
+  gives the shape and the earth radius back; the order of precedence is `grid_shape=` / `radius=`, then `grids=`, then the footers, then
+  the defaults. A bad table (an unknown column, a wrong type, a negative radius) is a `ValueError` that names the column.
+  A `Ni` x `Nj` which is not the number of points of a grid is ignored (no error; `cells="touched"` / `"fraction"` then
+  raise the "no grid structure" error, which says so). A query result without a `message_id` column needs distinct
+  identities: messages with the same identifying columns on one grid are refused with a `ValueError` (keep `message_id`
+  or pass `field_by=`), never merged. For files whose messages use different earth shapes on the same grid, use the
+  normalized layout for query results (each radius is its own `grid_id`), or pass `radius=`: a long export's grid table
+  has no radius for such a grid and a query uses 6371.229 km.
+- `open_table(values=..., grid=..., grids=...)` takes the two parts of a normalized export from two queries; each is anything
+  table-like (a DuckDB relation, a polars DataFrame, an Arrow table, a path). In a database use the normalized layout: `grid_id` and `point` say
+  where each value belongs, with no float comparison, and the rows may come in any order. A long table is matched to its `grids=` row by the md5
+  of its coordinates, which needs the rows in the order they were written and exact float64 coordinates.
+
+```python
+import duckdb
+import gribtoarrow
+
+gribtoarrow.GribReader("gfs.grib2").to_parquet("export/", layout="normalized", identity_columns=True)  # values/, grid/, grids/
+
+con = duckdb.connect()
+values = con.sql("select * from read_parquet('export/values/**/*.parquet') where shortName = '2t' and step <= 24")
+grid = con.sql("select * from read_parquet('export/grid/*.parquet')")                  # or a query: where the points are in a box
+grids = con.sql("select * from read_parquet('export/grids/*.parquet')")                # Ni, Nj, radius_km of each grid
+reader = gribtoarrow.open_table(values=values, grid=grid, grids=grids)
+table = reader.with_shapes("regions.shp", cells="fraction").to_table()                 # same as on the export
+
+# the footer metadata of the export is readable in SQL
+con.sql("select file_name, key, value from parquet_kv_metadata('export/**/*.parquet')").show()
+```
+
+A database over ADBC gives Arrow tables (`fetch_arrow_table()`, or `fetch_record_batch()` for a stream), which `open_table` takes as
+they are. Load the three tables once (`export/values/`, `export/grid/` and `gribtoarrow.export_grids("export/")`), then
+(shown, not tested against a real database):
+
+```python
+with adbc_driver_postgresql.dbapi.connect(uri) as con, con.cursor() as cur:
+    cur.execute("select * from grid_points")
+    grid = cur.fetch_arrow_table()
+    cur.execute("select * from forecast_values where short_name = '2t' order by grid_id, point")  # the ORDER BY is optional
+    values = cur.fetch_record_batch()
+    cur.execute("select * from grids")                       # grid_id, key, gridType, Ni, Nj, radius_km
+    grids = cur.fetch_arrow_table()
+reader = gribtoarrow.open_table(values=values, grid=grid, grids=grids)
+```
+
+(The column names of the tables are those of the export: `grid_id`, `point`, `Latitudes`, `Longitudes`, `Values`, and the identifying columns
+of `to_table()`; a database that renames them needs `AS` in the query.) A long table works the same with
+`open_table(query_result, grids=export_grids("export/"))`.
+
+Not there yet (later phases of issue #43): filter pushdown and streaming.
 
 ### Export a whole file to Parquet with low memory use
 
@@ -1715,13 +1859,35 @@ GribReader("gfs.grib2").to_parquet("gfs.parquet", single_file=True)
 
 # read it back, in file order
 import pyarrow.parquet as pq
-table = pq.read_table("hrrr_parquet/", partitioning=None).sort_by("message_id")
+table = pq.read_table("hrrr_parquet/").sort_by("message_id")
+
+# a partitioned export: the keys come back from the directory names
+import polars as pl
+pl.scan_parquet("gfs/**/*.parquet", hive_partitioning=True)   # a glob needs hive_partitioning=True in polars
+pl.scan_parquet("gfs/")                                        # a directory finds them by itself
 ```
 
 - The columns and types are those of `to_table()`, so `pq.read_table(dir)`, `pl.scan_parquet(dir + "/**/*.parquet")` and duckdb
   read the same rows. With more than one worker the row order is not deterministic: sort by `message_id`.
-  With `partition_by` the key columns are also kept inside the files, so read with `partitioning=None` /
-  `hive_partitioning=False` (or let hive partitioning add them again under another type).
+  With `partition_by` the key columns are only in the directory names (as with `pyarrow.dataset.write_dataset`), not in
+  the files: a column inside the files could not agree with both the dictionary that `pq.read_table(dir)` infers and the
+  string / integer that `pyarrow.dataset.dataset(dir, partitioning="hive")`, polars and duckdb infer. Every file has the
+  same schema, and all of these read the directory and add the keys back:
+  `pq.read_table(dir)`, `ds.dataset(dir, partitioning="hive")`, `pl.scan_parquet(dir + "/**/*.parquet",
+  hive_partitioning=True)` and duckdb `read_parquet(dir + '/**/*.parquet', hive_partitioning=true)`. Hive discovery infers
+  `string` for `shortName`, `int32` for integers such as `level` and `step` (`int64` if a value does not fit), `double` for
+  decimals; `pq.read_table` gives dictionaries. Cast to the `to_table()` types if you need them (`TableReader` does).
+  A text key whose values all look like numbers is inferred as a number: pass
+  `partitioning=pyarrow.dataset.partitioning(flavor="hive", schema=...)` for such keys.
+- **polars and globs:** `pl.scan_parquet(dir)` finds the keys, but a glob (`dir + "/**/*.parquet"`) silently leaves them
+  out unless you pass `hive_partitioning=True`. duckdb finds them in a glob by itself, wildcards on a key included
+  (`read_parquet('gfs/shortName=*/typeOfLevel=surface/*.parquet')`).
+- **A file on its own:** each file also keeps its keys in its Parquet metadata, as JSON under `gribtoarrow:partition`
+  (`{"shortName": "2t", "step": 6}`) and with their exact types under `gribtoarrow:partition.arrow`, so a file moved out
+  of its directory still says what it holds. `TableReader(file)` / `open_table(file)` add them back as columns;
+  `pq.read_schema(file).metadata[b"gribtoarrow:partition"]` shows them. `pq.read_table(file)` on a file still in its
+  directory also takes them from its path.
+- Exports written by older versions kept the keys in the files as dictionaries: read those with `partitioning=None`.
 - `with_locations`, conversions, `from_bytes` and `from_url` readers all work, as in `to_table`.
 - `layout="normalized"` writes the coordinates once per grid (`grid/`: `grid_id`, `point`, `Latitudes`, `Longitudes`) and
   a `values/` table with `grid_id`, `point` (uint32) and `Values`; join on `grid_id` and `point` to get the long table.
@@ -1985,7 +2151,7 @@ eccodes handle alive for as long as you hold it. Fluent methods configure the re
     like a location outside the grid (`invalid_lat="raise"` raises `ValueError` naming the column instead, and `"clamp"` looks it
     up at +-90). The `lat` / `lon` you passed are returned unchanged. `nearestlongitude` is the
     longitude of the grid point in [-180, 180) (`longitudes="file"`: as the file stores it, see "Output longitudes").
-  - A value equal to the message's `missingValue` is returned as null only when the message has a bitmap.
+  - A value equal to the message's `missingValue` is returned as null only when the message has a bitmap (see the `missing` setting for what to return instead).
 - **`with_conversions(table_or_csv)`** applies arithmetic to every message with a matching `parameterId`, using `pyarrow.compute`.
 - Every reader can be iterated any number of times: each `iter(reader)` (a `for` loop, `list()`, `to_table()` ...) starts a new pass from the first message. A pass is its own iterator, so `it = iter(reader); header = next(it); for m in it: ...` carries on after the first message; a pass abandoned for a later one raises `RuntimeError` if advanced, and `next(reader)` is deprecated (use `next(iter(reader))`). Each pass restarts at the first message; a source which cannot seek (e.g. a pipe) can be read once, a second pass raises `GribException`. `with_repeatable_iterator()` is deprecated and does nothing (it emits a `DeprecationWarning`; `repeatable=False` raises `ValueError`).
 
@@ -2064,7 +2230,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".
-- **Missing points in whole grids are null (breaking):** `get_data()` (so `to_table`, `to_parquet`, `__arrow_c_stream__` and the derived fields) now gives null for points missing under a GRIB bitmap, as `get_data_with_locations()` already did, instead of the message's `missingValue` (e.g. 9999). Without a bitmap a value equal to `missingValue` is data and stays. The key is read per message. `to_numpy_grid`, `to_xarray` and `to_geotiff` still give NaN / nodata there. Code which compared `Values` with 9999 should use `is_null()` / `null_count`. A setting to choose the replacement (the file's `missingValue`, or your own) is planned.
+- **Missing points in whole grids are null (breaking):** `get_data()` (so `to_table`, `to_parquet`, `__arrow_c_stream__` and the derived fields) now gives null for points missing under a GRIB bitmap, as `get_data_with_locations()` already did, instead of the message's `missingValue` (e.g. 9999). Without a bitmap a value equal to `missingValue` is data and stays. The key is read per message. `to_numpy_grid`, `to_xarray` and `to_geotiff` still give NaN / nodata there. Code which compared `Values` with 9999 should use `is_null()` / `null_count`. The new `missing` setting chooses the replacement: `missing="file"` gives the file's `missingValue` as before, `missing=-999.0` your own value (`get_defaults()`, `set_defaults`, `settings`, `GRIBTOARROW_MISSING`; see "Missing points").
 - **Output longitudes:** every longitude of a grid point in the output (`Longitudes`, `nearestlongitude`, the `longitude` of shapes) is now in [-180, 180) by default, whatever the file uses (GRIB2 grids came back 0..360). `longitudes="file"` (per call, or `set_longitudes` / the `longitudes` context manager for the process) gives the earlier output, and `"both"` adds the file's value as `FileLongitudes` / `nearestfilelongitude` / `file_longitude`. Lookups are unchanged. A Zarr latitude coordinate in radians, a colatitude, a rotated pole `grid_latitude` or with values beyond +-90 now raises `ValueError` (`coords=` replaces it). See "Output longitudes".
 - **Local time:** `with_locations(local_time=True)` appends `timezone` and `local_datetime` columns. New module `gribtoarrow.timezones` (`lookup`, `to_local`); `lookup` needs the optional extra `gribtoarrow[timezones]` (tzfpy).
 - **Geometry:** `geometry="point"` or `"wkb"` on `to_table`, `to_parquet`, `extract_points` and `extract_shapes` adds a GeoArrow `geometry` column, and `to_parquet` writes GeoParquet. New module `gribtoarrow.geometry` (`add_geometry`, `points`, `geometry_field`). See "Geometry for maps and GIS".

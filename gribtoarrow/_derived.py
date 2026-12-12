@@ -36,11 +36,12 @@ from typing import TYPE_CHECKING, Any, Literal
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _windows
+from . import _missing, _windows
 from ._windows import _UNIT_HOURS, ClipNegative, OnGap, _Field, _Output
 
 if TYPE_CHECKING:
     from ._longitudes import Longitudes
+    from ._missing import Missing
     from ._names import ColumnNames
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
@@ -1176,31 +1177,37 @@ class DerivedField:
         name = _windows._value_name(base)
         return base.set_column(base.column_names.index(name), name, values)
 
-    def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
+    def _filled(self, table: pa.Table, source: Any, missing: Missing | None) -> pa.Table:
+        """``table`` with the ``missing`` setting applied to the values of the window (computed from nulls). A window
+        has no marker of its own: ``"file"`` leaves the nulls."""
+        value = _missing.replacement(_missing.resolve(missing, source._reader), lambda: None)
+        return _missing.fill(table, value)
+
+    def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None) -> pa.Table:
         """The data of the whole grid, as `GribMessage.get_data`, with the values of the window. Points missing in any
-        input are null."""
+        input are null, or what the ``missing`` setting says (``"file"`` gives null: a window has no marker)."""
         source = self._source()
-        base = source.get_data(names=names, longitudes=longitudes)
-        read = lambda m: m.get_data(names=names, longitudes=longitudes)  # noqa: E731
-        return self._values(base, source, read, False)
+        base = source.get_data(names=names, longitudes=longitudes, missing="null")
+        read = lambda m: m.get_data(names=names, longitudes=longitudes, missing="null")  # noqa: E731
+        return self._filled(self._values(base, source, read, False), source, missing)
 
     def get_data_with_locations(
-        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
+        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None
     ) -> pa.Table:
         """The rows at the locations set on the reader, as `GribMessage.get_data_with_locations`."""
         source = self._source()
-        base = source.get_data_with_locations(names=names, longitudes=longitudes)
-        read = lambda m: m.get_data_with_locations(names=names, longitudes=longitudes)  # noqa: E731
-        return self._values(base, source, read, False)
+        base = source.get_data_with_locations(names=names, longitudes=longitudes, missing="null")
+        read = lambda m: m.get_data_with_locations(names=names, longitudes=longitudes, missing="null")  # noqa: E731
+        return self._filled(self._values(base, source, read, False), source, missing)
 
     def get_data_in_shapes(
-        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
+        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None
     ) -> pa.Table:
         """The rows inside the shapes set on the reader, as `GribMessage.get_data_in_shapes`."""
         source = self._source()
-        base = source.get_data_in_shapes(names=names, longitudes=longitudes)
-        read = lambda m: m.get_data_in_shapes(names=names, longitudes=longitudes)  # noqa: E731
-        return self._values(base, source, read, False)
+        base = source.get_data_in_shapes(names=names, longitudes=longitudes, missing="null")
+        read = lambda m: m.get_data_in_shapes(names=names, longitudes=longitudes, missing="null")  # noqa: E731
+        return self._filled(self._values(base, source, read, False), source, missing)
 
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any:
         return self.get_data().__arrow_c_stream__(requested_schema)
@@ -1211,8 +1218,8 @@ class DerivedField:
         from ._reader import _numpy_grid
 
         source = self._source()
-        base = source.get_data(names="legacy", longitudes="file")
-        read = lambda m: m.get_data(names="legacy", longitudes="file")  # noqa: E731
+        base = source.get_data(names="legacy", longitudes="file", missing="null")
+        read = lambda m: m.get_data(names="legacy", longitudes="file", missing="null")  # noqa: E731
         table = self._values(base, source, read, False)
         return _numpy_grid(source, table)
 
@@ -1237,18 +1244,19 @@ class DerivedField:
 
         _gridio.to_geotiff(self.to_numpy_grid(), self._field_meta(), path, cog=cog, compress=compress, nodata=nodata)
 
-    def _table(self, reader: Any, with_locations: bool) -> pa.Table:
-        """The rows `to_table` writes for this field: those of the end field, with the window's values and identity."""
+    def _table(self, reader: Any, with_locations: bool, missing: Any = "null") -> pa.Table:
+        """The rows `to_table` writes for this field: those of the end field, with the window's values and identity.
+        ``missing`` is a resolved setting, applied to the window's values once they are computed."""
         source = self._source()
         base = reader._format_field_table(source, with_locations)
         if not with_locations:
-            read: Callable[[Any], pa.Table] = lambda m: m.get_data(names="legacy", longitudes="file")  # noqa: E731
+            read: Callable[[Any], pa.Table] = lambda m: m.get_data(names="legacy", longitudes="file", missing="null")  # noqa: E731
         elif reader._shapes is not None:
-            read = lambda m: m.get_data_in_shapes(names="legacy", longitudes="file")  # noqa: E731
+            read = lambda m: m.get_data_in_shapes(names="legacy", longitudes="file", missing="null")  # noqa: E731
         else:
-            read = lambda m: m.get_data_with_locations(names="legacy", longitudes="file")  # noqa: E731
+            read = lambda m: m.get_data_with_locations(names="legacy", longitudes="file", missing="null")  # noqa: E731
         table = self._values(base, source, read, False)
-        return _identity(table, self)
+        return _missing.fill(_identity(table, self), _missing.replacement(missing, lambda: None))
 
 
 def _same_points(field: DerivedField, base: pa.Table, other: pa.Table) -> None:

@@ -32,7 +32,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
-from . import _coords, _core, _gridio, _longitudes, _names, _settings
+from . import _coords, _core, _gridio, _longitudes, _missing, _names, _settings
 from . import geometry as _geometry
 from . import grid as _grid
 from . import h3 as _h3
@@ -57,6 +57,7 @@ from ._located import (
     with_local_time,
 )
 from ._longitudes import Longitudes
+from ._missing import Missing
 from ._names import ColumnNames
 from ._remote import ByteRange, RangeSource, fetch_ranges
 from ._summary import Summary, TooManyMessages, summarize_reader
@@ -117,13 +118,16 @@ def _view_to_plain(table: pa.Table) -> pa.Table:
     """Cast string_view / binary_view columns (e.g. from polars) to large_string / large_binary.
 
     Not every pyarrow compute kernel (such as take) supports the view types yet."""
-    if not hasattr(pa, "string_view"):  # pyarrow < 16 has no view types at all
-        return table
     for i, field in enumerate(table.schema):
         if field.type == pa.string_view():
             table = table.set_column(i, field.name, table.column(i).cast(pa.large_string()))
         elif field.type == pa.binary_view():
             table = table.set_column(i, field.name, table.column(i).cast(pa.large_binary()))
+        elif pa.types.is_dictionary(field.type) and field.type.value_type in (pa.string_view(), pa.binary_view()):
+            # a polars Categorical: pyarrow can not cast the view values of a dictionary, so decode it chunk by chunk
+            plain = pa.large_string() if field.type.value_type == pa.string_view() else pa.large_binary()
+            chunks = [c.dictionary.cast(plain).take(c.indices) for c in table.column(i).chunks]
+            table = table.set_column(i, field.name, pa.chunked_array(chunks, type=plain))
     return table
 
 
@@ -133,16 +137,8 @@ def _to_table(obj: Any) -> pa.Table:
         return obj
     if isinstance(obj, pa.RecordBatch):
         return pa.Table.from_batches([obj])
-    if not hasattr(pa, "string_view") and hasattr(obj, "to_arrow"):
-        # pyarrow < 16 cannot import the view types (e.g. polars' string_view) that a C stream may carry,
-        # while to_arrow() (polars, ...) gives the classic types
-        return obj.to_arrow()
     if hasattr(obj, "__arrow_c_stream__"):
-        if hasattr(pa.RecordBatchReader, "from_stream"):  # pyarrow >= 15
-            table = pa.RecordBatchReader.from_stream(obj).read_all()
-        else:  # pyarrow 14 can import the capsule but has no public from_stream
-            table = pa.RecordBatchReader._import_from_c_capsule(obj.__arrow_c_stream__()).read_all()
-        return _view_to_plain(table)
+        return _view_to_plain(pa.RecordBatchReader.from_stream(obj).read_all())
     if hasattr(obj, "to_arrow"):  # older polars
         return obj.to_arrow()
     return pa.table(obj)
@@ -196,6 +192,9 @@ def _default_workers() -> int:
     return max(1, min(count, _MAX_DEFAULT_WORKERS))
 
 
+#: the columns ``identity_columns=True`` adds to the rows of a field: the types of the location results
+IDENTITY_COLUMNS: dict[str, pa.DataType] = {"forecast_date": pa.timestamp("us"), "modelNo": pa.uint8()}
+
 _ID_FIELDS: dict[str, pa.DataType] = {
     "message_id": pa.int64(),
     "shortName": pa.dictionary(pa.int8(), pa.string()),
@@ -208,14 +207,48 @@ _ID_FIELDS: dict[str, pa.DataType] = {
 }
 
 
-def _message_table(message: GribMessage, with_locations: bool) -> pa.Table:
+def _grib_radius_km(message: GribMessage) -> float | None:
+    """The earth radius (km) GRIB uses for the distances of a message (eccodes' ``grib_nearest_get_radius``, as
+    ``getNearestRadiusKm`` in gribmessage.cpp): the ``radius`` key (metres), else the mean of the earth's major and
+    minor axes; None if the message has neither."""
+    radius = message.try_get_key("radius")
+    if isinstance(radius, (int, float)) and not isinstance(radius, bool):
+        return float(radius) / 1000.0 if 0 < radius < 2**31 - 1 else None
+    major, minor = message.try_get_key("earthMajorAxisInMetres"), message.try_get_key("earthMinorAxisInMetres")
+    if isinstance(major, (int, float)) and isinstance(minor, (int, float)) and major > 0 and minor > 0:
+        return (float(major) + float(minor)) / 2.0 / 1000.0
+    return None
+
+
+#: the grid types whose values `GribMessage.get_data` gives in the canonical (+i, +j) order whatever the scanning mode
+_CANONICAL_ORDER = ("lambert", "polar_stereographic", "mercator", "lambert_azimuthal_equal_area")
+
+
+def _grib_grid_info(message: GribMessage) -> dict[str, Any]:
+    """``gridType``, ``Ni``, ``Nj`` and ``radius_km`` of a message, for the metadata of an export (`_gridmeta`)."""
+    grid_type = message.try_get_key("gridType")
+    sizes: list[Any] = []
+    for key, alias in (("Ni", "Nx"), ("Nj", "Ny")):
+        value = message.try_get_key(key)
+        sizes.append(message.try_get_key(alias) if value is None else value)
+    if message.try_get_key("jPointsAreConsecutive") == 1 and grid_type not in _CANONICAL_ORDER:
+        sizes = [None, None]  # the points run along j: not the row-major (Nj, Ni) order the metadata promises
+    return {
+        "gridType": grid_type if isinstance(grid_type, str) else None,
+        "Ni": sizes[0],
+        "Nj": sizes[1],
+        "radius_km": _grib_radius_km(message),
+    }
+
+
+def _message_table(message: GribMessage, with_locations: bool, missing: Missing = "null") -> pa.Table:
     """The data of a message with columns identifying it in front (used by `GribReader.to_table`)."""
     if not with_locations:
-        data = message.get_data(names="legacy", longitudes="file")
+        data = message.get_data(names="legacy", longitudes="file", missing=missing)
     elif message._reader._shapes is not None:
-        data = message.get_data_in_shapes(names="legacy", longitudes="file")
+        data = message.get_data_in_shapes(names="legacy", longitudes="file", missing=missing)
     else:
-        data = message.get_data_with_locations(names="legacy", longitudes="file")
+        data = message.get_data_with_locations(names="legacy", longitudes="file", missing=missing)
     n = data.num_rows
     core = message._core
     level = message.try_get_key("level")
@@ -490,7 +523,7 @@ class GribMessage:
         """
         return self._core.getModelNumber()
 
-    def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
+    def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None) -> pa.Table:
         """
         Gets the data from the message.
 
@@ -502,6 +535,9 @@ class GribMessage:
             The longitude of the grid point: in [-180, 180) (``"normalised"``), as the file stores it (``"file"``), or
             normalised plus the file's in an extra column (``"both"``); see `gribtoarrow.set_longitudes`, whose setting
             is the default.
+        missing : {"null", "file"} or float, optional
+            What a point missing under a bitmap holds: null (``"null"``, the default), the message's ``missingValue``
+            (``"file"``) or the number given; see `gribtoarrow.get_defaults` for where the default comes from.
 
         Returns
         -------
@@ -513,12 +549,21 @@ class GribMessage:
             _to_table(self._core.getData()),
             _names.resolve(names, self._reader),
             _longitudes.resolve(longitudes, self._reader),
+            self._missing_value(missing),
+        )
+
+    def _missing_value(self, missing: Missing | None) -> float | None:
+        """What this message's missing points are replaced with in a table (None: they stay null): see the ``missing``
+        setting. ``"file"`` is the message's ``missingValue``."""
+        return _missing.replacement(
+            _missing.resolve(missing, self._reader),
+            lambda: self.get_double_parameter_or_default("missingValue", 9999.0),
         )
 
     def _h3_grid(self) -> tuple[pa.Array, pa.Array, tuple[int, int] | None]:
         """The points of the whole grid and its 2-D layout (None for reduced / unstructured grids), for
         `gribtoarrow.h3.suggest_h3_resolution`."""
-        data = self.get_data(names="legacy", longitudes="file")
+        data = self.get_data(names="legacy", longitudes="file", missing="null")
         return (
             _combine(data.column("Latitudes")),
             _combine(data.column("Longitudes")),
@@ -561,7 +606,7 @@ class GribMessage:
         ValueError
             For reduced Gaussian, reduced lat / lon, unstructured and spectral grids, which have no 2-D layout.
         """
-        return _numpy_grid(self, self.get_data(names="legacy", longitudes="file"))
+        return _numpy_grid(self, self.get_data(names="legacy", longitudes="file", missing="null"))
 
     def _field_meta(self) -> _gridio.FieldMeta:
         return _field_meta(self)
@@ -618,12 +663,16 @@ class GribMessage:
         """Arrow PyCapsule protocol: the same data as `get_data`, with the column names of
         `gribtoarrow.set_column_names` and the longitudes of `gribtoarrow.set_longitudes` (there is no per-call
         argument on a protocol method)."""
-        if _names.resolve(None, self._reader) == "legacy" and _longitudes.resolve(None, self._reader) == "file":
+        if (
+            _names.resolve(None, self._reader) == "legacy"
+            and _longitudes.resolve(None, self._reader) == "file"
+            and _missing.resolve(None, self._reader) == "null"
+        ):
             return self._core.getData().__arrow_c_stream__(requested_schema)
         return self.get_data().__arrow_c_stream__(requested_schema)
 
     def get_data_with_locations(
-        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
+        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None
     ) -> pa.Table:
         """
         Gets the values at the locations given to `GribReader.with_locations` which are within the message.
@@ -640,7 +689,10 @@ class GribMessage:
         otherwise; ``"both"`` adds ``nearestfilelongitude`` (``file_longitude`` with ``names="v1"``) after it.
         """
         return _names.apply(
-            self._data_with_locations(), _names.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+            self._data_with_locations(),
+            _names.resolve(names, self._reader),
+            _longitudes.resolve(longitudes, self._reader),
+            self._missing_value(missing),
         )
 
     def _data_with_locations(self) -> pa.Table:
@@ -683,7 +735,7 @@ class GribMessage:
         head = (core.getParameterId(), core.getModelNumber(), core.getChronoDateMicros(), core.getObsDateMicros())
         return located_columns(passthrough, n, head, tail)
 
-    def get_data_in_shapes(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None) -> pa.Table:
+    def get_data_in_shapes(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None) -> pa.Table:
         """
         Gets the values at the grid points inside the shapes given to `GribReader.with_shapes`.
 
@@ -699,7 +751,10 @@ class GribMessage:
             ``"both"`` adds ``file_longitude`` after it.
         """
         return _names.apply(
-            self._data_in_shapes(), _names.resolve(names, self._reader), _longitudes.resolve(longitudes, self._reader)
+            self._data_in_shapes(),
+            _names.resolve(names, self._reader),
+            _longitudes.resolve(longitudes, self._reader),
+            self._missing_value(missing),
         )
 
     def _data_in_shapes(self) -> pa.Table:
@@ -1257,9 +1312,9 @@ class _BaseReader(Generic[_F]):
     #: whether ``geometry="polygon"`` (the cells of a whole grid) is available: GRIB messages know their grid layout
     _cell_polygons: bool = False
 
-    def _init_state(self, longitudes: Longitudes | None = None, names: ColumnNames | None = None) -> None:
+    def _init_state(self, longitudes: Longitudes | None = None, names: ColumnNames | None = None, missing: Missing | None = None) -> None:
         #: the reader's own settings (see `_settings`): only those given. Readers made from this one copy it.
-        self._own_settings: dict[str, Any] = _settings.reader_settings(longitudes, names)
+        self._own_settings: dict[str, Any] = _settings.reader_settings(longitudes, names, missing)
         self._cells: dict[tuple[str, str, int], pa.Array] = {}
         # map() builds the cell table of several messages at once: the cache is read and changed under this lock
         self._cells_lock = threading.Lock()
@@ -1382,20 +1437,42 @@ class _BaseReader(Generic[_F]):
         """The next field, raising ``StopIteration`` at the end."""
         raise NotImplementedError
 
-    def _format_field_table(self, field: _F, with_locations: bool) -> pa.Table:
-        """The rows of a field of the format with the identifying columns of `to_table` in front."""
+    def _format_field_table(self, field: _F, with_locations: bool, missing: Missing = "null") -> pa.Table:
+        """The rows of a field of the format with the identifying columns of `to_table` in front. Points missing under
+        a bitmap are null unless ``missing`` (a resolved setting) says otherwise."""
         raise NotImplementedError
 
-    def _field_table(self, field: _F, with_locations: bool) -> pa.Table:
+    def _field_table(
+        self, field: _F, with_locations: bool, missing: Missing = "null", identity_columns: bool = False
+    ) -> pa.Table:
         """The rows `to_table` writes for a field (a derived one too), with a ``derived`` column when
-        ``with_derived`` is set."""
+        ``with_derived`` is set, and the run and member columns when ``identity_columns`` is. Missing points are null
+        (what the derived fields and windows compute with) unless ``missing`` (a resolved setting, see
+        `gribtoarrow._missing`) says otherwise."""
         from ._derived import DerivedField, mark
 
         if isinstance(field, DerivedField):
-            table = field._table(self, with_locations)
+            table = field._table(self, with_locations, missing)
         else:
-            table = self._format_field_table(field, with_locations)
+            table = self._format_field_table(field, with_locations, missing)
+        if identity_columns:
+            table = self._with_identity_columns(table, field._source() if isinstance(field, DerivedField) else field)
         return table if self._derived is None else mark(table, isinstance(field, DerivedField))
+
+    def _with_identity_columns(self, table: pa.Table, field: _F | None = None) -> pa.Table:
+        """``table`` with the ``forecast_date`` and ``modelNo`` columns (the types of the location results) after
+        ``datetime``, for those it does not have already (the location and shape results do). ``field``: the field the
+        rows are of; None for a table with no rows. Null where the reader does not know the run or the member."""
+        missing = [n for n in IDENTITY_COLUMNS if n not in table.column_names]
+        if not missing:
+            return table
+        known = {} if field is None else self._export_message(field)
+        n = table.num_rows
+        at = table.column_names.index("datetime") + 1 if "datetime" in table.column_names else table.num_columns
+        for offset, name in enumerate(missing):
+            value = known.get(name)
+            table = table.add_column(at + offset, name, repeat(value, IDENTITY_COLUMNS[name], n))
+        return table
 
     def _check_call(self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
         """Called before every configuring call (``with_locations`` ...) changes anything, with its arguments: a
@@ -1514,6 +1591,17 @@ class _BaseReader(Generic[_F]):
     def _field_id(self, field: _F) -> int:
         """A number which identifies the field within the source (the ``message_id`` of `to_table`)."""
         raise NotImplementedError
+
+    def _export_grid(self, field: _F) -> dict[str, Any] | None:
+        """What ``to_parquet`` records of the grid of ``field`` (`_gridmeta`): ``gridType``, ``Ni``, ``Nj`` (the shape
+        of the rows is ``(Nj, Ni)``) and ``radius_km`` (the earth radius of the distances), each None if unknown. None:
+        the field has nothing to record."""
+        return None
+
+    def _export_message(self, field: _F) -> dict[str, Any]:
+        """What ``to_parquet`` records of the identity of ``field`` which the columns of ``to_table`` do not hold:
+        ``forecast_date`` (datetime or None) and ``modelNo`` (int or None), as `get_data_with_locations` gives them."""
+        return {}
 
     @_recorded
     def with_locations(
@@ -2036,6 +2124,8 @@ class _BaseReader(Generic[_F]):
         h3_method: _h3.H3Method = "point",
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
+        missing: Missing | None = None,
+        identity_columns: bool = False,
     ) -> pa.Table:
         """
         Reads every message (in parallel) into one table, in file order.
@@ -2089,6 +2179,18 @@ class _BaseReader(Generic[_F]):
             The longitude of the grid point: in [-180, 180) (``"normalised"``), as the file stores it (``"file"``), or
             normalised plus the file's in an extra column (``"both"``); see `gribtoarrow.set_longitudes`, whose setting
             is the default.
+        missing : {"null", "file"} or float, optional
+            What a point missing under a GRIB bitmap holds in the value column: null (``"null"``, the default; no extra
+            work), the field's own marker (``"file"``: the message's ``missingValue``, the Zarr variable's
+            ``_FillValue`` / ``missing_value`` or null without one, null for a `TableReader`) or the number given; see
+            `gribtoarrow.get_defaults` for where the default comes from. Rows of locations or shapes without a grid
+            point (``max_distance``) stay null.
+        identity_columns : bool, default False
+            Add the ``forecast_date`` (``timestamp[us]``) and ``modelNo`` (``uint8``) columns, after ``datetime``: the
+            run and the member of the message, as the location and shape results give them (which have them already:
+            nothing changes there). Null where the reader does not know them. A table with them keeps runs and members
+            apart in a database, where the metadata of a Parquet file does not go; `TableReader` reads them back.
+            Off by default: the default schema does not change.
 
         Returns
         -------
@@ -2114,6 +2216,7 @@ class _BaseReader(Generic[_F]):
             self._check_conservative(h3_resolution, with_locations, geometry)
         names = _names.resolve(names, self)
         lons = _longitudes.resolve(longitudes, self)
+        miss = _missing.resolve(missing, self)
         use_locations = self._selects_points() if with_locations is None else with_locations
 
         if conservative:
@@ -2125,12 +2228,17 @@ class _BaseReader(Generic[_F]):
             return _names.apply(pa.concat_tables(conserved), names, lons)
 
         def build(message: _F) -> pa.Table:
-            table = self._geometry_table(self._field_table(message, use_locations), geometry, geometry_point, message)
+            table = self._geometry_table(
+                self._field_table(message, use_locations, miss, identity_columns=identity_columns), geometry, geometry_point, message
+            )
             return self._h3_table(table, h3_resolution, field=message)
 
         tables = list(self.map(build, max_workers=max_workers))
         if not tables:
-            empty = self._geometry_table(self._empty_table(use_locations), geometry, geometry_point)
+            empty = self._empty_table(use_locations)
+            if identity_columns:
+                empty = self._with_identity_columns(empty)
+            empty = self._geometry_table(empty, geometry, geometry_point)
             return _names.apply(self._h3_table(empty, h3_resolution), names, lons)
         return _names.apply(pa.concat_tables(tables), names, lons)
 
@@ -2157,6 +2265,8 @@ class _BaseReader(Generic[_F]):
         h3_method: _h3.H3Method = "point",
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
+        missing: Missing | None = None,
+        identity_columns: bool = False,
     ) -> ParquetResult:
         """
         Writes every message to a Parquet dataset, decoding *and* writing in parallel.
@@ -2181,7 +2291,8 @@ class _BaseReader(Generic[_F]):
             ``"long"`` writes the columns of `to_table`. ``"normalized"`` writes two tables under ``path``:
             ``grid/`` (``grid_id`` int64, ``point`` uint32, ``Latitudes``, ``Longitudes``), written once per
             distinct grid, and ``values/`` (the identifying columns of `to_table`, then ``grid_id``, ``point`` and
-            ``Values``). Join them on ``grid_id`` and ``point`` to get the long table. It cannot be combined with
+            ``Values``), plus ``grids/``, one small file with a row per grid (``grid_id``, ``key``, ``gridType``, ``Ni``,
+            ``Nj``, ``radius_km``: the ``grids=`` of `TableReader`). Join them on ``grid_id`` and ``point`` to get the long table. It cannot be combined with
             locations.
         with_locations : bool, optional
             As in `to_table`: write `GribMessage.get_data_with_locations`. Defaults to True if locations were set.
@@ -2226,11 +2337,18 @@ class _BaseReader(Generic[_F]):
             As in `to_table`. The ``grid/`` and ``values/`` tables of ``layout="normalized"`` use the same names.
         longitudes : {"normalised", "file", "both"}, optional
             As in `to_table`. In ``layout="normalized"`` the longitudes are in the ``grid/`` table.
+        missing : {"null", "file"} or float, optional
+            As in `to_table`.
+        identity_columns : bool, default False
+            As in `to_table`: write ``forecast_date`` and ``modelNo`` as columns (in ``values/`` of the normalized
+            layout), so that the run and the member survive a query in DuckDB, polars or a database, and can be
+            used in ``partition_by``. The ``gribtoarrow:messages`` metadata then does not repeat them.
 
         Returns
         -------
         ParquetResult
-            ``path``, the ``files`` written, the number of ``rows`` and ``messages``.
+            ``path``, the ``files`` written (not the ``grids/`` table of the normalized layout), the number of ``rows``
+            and ``messages``.
 
         Raises
         ------
@@ -2280,6 +2398,8 @@ class _BaseReader(Generic[_F]):
             h3_method=h3_method,
             names=_names.resolve(names, self),
             longitudes=_longitudes.resolve(longitudes, self),
+            missing=_missing.resolve(missing, self),
+            identity_columns=identity_columns,
         )
 
 
@@ -2311,6 +2431,7 @@ class GribReader(_BaseReader[GribMessage]):
         *,
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
+        missing: Missing | None = None,
     ) -> None:
         """
         Creates a new Grib reader.
@@ -2325,12 +2446,15 @@ class GribReader(_BaseReader[GribMessage]):
             (see `gribtoarrow.get_defaults`).
         names : {"legacy", "v1"}, optional
             The column names, as ``longitudes``.
+        missing : {"null", "file"} or float, optional
+            What a point missing under a GRIB bitmap holds in the tables of this reader (see `gribtoarrow.get_defaults`
+            for the default): null, the field's own marker (``"file"``) or a number, as ``longitudes``.
         """
         self._core = _core.GribReader(os.fspath(filepath))
-        self._init_state(longitudes, names)
+        self._init_state(longitudes, names, missing)
 
-    def _init_state(self, longitudes: Longitudes | None = None, names: ColumnNames | None = None) -> None:
-        super()._init_state(longitudes, names)
+    def _init_state(self, longitudes: Longitudes | None = None, names: ColumnNames | None = None, missing: Missing | None = None) -> None:
+        super()._init_state(longitudes, names, missing)
         # id of a cached nearest point lookup (from the core) -> pass through location columns
         self._passthrough: dict[int, pa.Table] = {}
         # from_url: the remote file and its index, where with_derived looks for the fields it lacks
@@ -2380,8 +2504,8 @@ class GribReader(_BaseReader[GribMessage]):
             except StopIteration:
                 return
 
-    def _format_field_table(self, field: GribMessage, with_locations: bool) -> pa.Table:
-        return _message_table(field, with_locations)
+    def _format_field_table(self, field: GribMessage, with_locations: bool, missing: Missing = "null") -> pa.Table:
+        return _message_table(field, with_locations, missing)
 
     def _empty_grid_table(self) -> pa.Table:
         # the same columns as a result with fields: the identity, then the grid's Latitudes, Longitudes and Values
@@ -2412,6 +2536,16 @@ class GribReader(_BaseReader[GribMessage]):
     def _field_id(self, field: GribMessage) -> int:
         return field.get_grib_message_id()
 
+    def _export_grid(self, field: GribMessage) -> dict[str, Any] | None:
+        if not isinstance(field, GribMessage):  # a derived field
+            return None
+        return _grib_grid_info(field)
+
+    def _export_message(self, field: GribMessage) -> dict[str, Any]:
+        if not isinstance(field, GribMessage):
+            return {}
+        return {"forecast_date": field.get_chrono_date(), "modelNo": field.get_perturbation_number()}
+
     @classmethod
     def from_bytes(
         cls,
@@ -2419,6 +2553,7 @@ class GribReader(_BaseReader[GribMessage]):
         *,
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
+        missing: Missing | None = None,
     ) -> GribReader:
         """
         Creates a reader over GRIB data held in memory.
@@ -2433,6 +2568,9 @@ class GribReader(_BaseReader[GribMessage]):
             (see `gribtoarrow.get_defaults`).
         names : {"legacy", "v1"}, optional
             The column names, as ``longitudes``.
+        missing : {"null", "file"} or float, optional
+            What a point missing under a GRIB bitmap holds in the tables of this reader (see `gribtoarrow.get_defaults`
+            for the default): null, the field's own marker (``"file"``) or a number, as ``longitudes``.
 
         Returns
         -------
@@ -2453,7 +2591,7 @@ class GribReader(_BaseReader[GribMessage]):
         """
         reader = cls.__new__(cls)
         reader._core = _core.GribReader(memoryview(data))
-        reader._init_state(longitudes, names)
+        reader._init_state(longitudes, names, missing)
         return reader
 
     @classmethod
@@ -2467,6 +2605,7 @@ class GribReader(_BaseReader[GribMessage]):
         storage_options: dict[str, Any] | None = None,
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
+        missing: Missing | None = None,
     ) -> GribReader:
         """
         Creates a reader over only the given byte ranges of a (remote) GRIB file.
@@ -2491,6 +2630,9 @@ class GribReader(_BaseReader[GribMessage]):
             (see `gribtoarrow.get_defaults`).
         names : {"legacy", "v1"}, optional
             The column names, as ``longitudes``.
+        missing : {"null", "file"} or float, optional
+            What a point missing under a GRIB bitmap holds in the tables of this reader (see `gribtoarrow.get_defaults`
+            for the default): null, the field's own marker (``"file"``) or a number, as ``longitudes``.
 
         Returns
         -------
@@ -2503,7 +2645,7 @@ class GribReader(_BaseReader[GribMessage]):
             If a range can't be fetched (e.g. the server answers 200 instead of 206, or 404).
         """
         data = fetch_ranges(source, ranges, max_workers=max_workers, timeout=timeout, storage_options=storage_options)
-        return cls.from_bytes(data, longitudes=longitudes, names=names)
+        return cls.from_bytes(data, longitudes=longitudes, names=names, missing=missing)
 
     @classmethod
     def from_url(
@@ -2517,6 +2659,7 @@ class GribReader(_BaseReader[GribMessage]):
         storage_options: dict[str, Any] | None = None,
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
+        missing: Missing | None = None,
     ) -> GribReader:
         """
         Creates a reader over the messages of a remote GRIB file selected through its index, downloading only those.
@@ -2545,6 +2688,9 @@ class GribReader(_BaseReader[GribMessage]):
             (see `gribtoarrow.get_defaults`).
         names : {"legacy", "v1"}, optional
             The column names, as ``longitudes``.
+        missing : {"null", "file"} or float, optional
+            What a point missing under a GRIB bitmap holds in the tables of this reader (see `gribtoarrow.get_defaults`
+            for the default): null, the field's own marker (``"file"``) or a number, as ``longitudes``.
 
         Returns
         -------
@@ -2579,6 +2725,7 @@ class GribReader(_BaseReader[GribMessage]):
             storage_options=storage_options,
             longitudes=longitudes,
             names=names,
+            missing=missing,
         )
         from ._derived import RemoteSource
 

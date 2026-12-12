@@ -38,7 +38,7 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _longitudes, _means, _names, _rates
+from . import _longitudes, _means, _missing, _names, _rates
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
@@ -803,7 +803,15 @@ def _reader_windows(
     if not tables:
         return pa.table({})
     first = readers[0] if readers else None  # the first reader's own settings apply
-    return _names.apply(_concat(tables), _names.resolve(names, first), _longitudes.resolve(longitudes, first))
+    return _names.apply(
+        _concat(tables), _names.resolve(names, first), _longitudes.resolve(longitudes, first), _window_missing(first)
+    )
+
+
+def _window_missing(reader: Any) -> float | None:
+    """What the missing points of a window output are replaced with: the ``missing`` setting of the first reader (a
+    window has no marker of its own, so ``"file"`` leaves them null); None leaves the nulls."""
+    return _missing.replacement(_missing.resolve(None, reader), lambda: None)
 
 
 def _source_readers(source: Any) -> list[Any]:
@@ -1005,7 +1013,7 @@ def _reader_fields(
     found = False
     for table in tables:
         found = True
-        yield _names.apply(table, naming, lons)
+        yield _names.apply(table, naming, lons, _window_missing(readers[0] if readers else None))
     if not found:
         of = "" if variable is None else f" of {variable!r}"
         raise ValueError(f"no {statistic} window{of} found")

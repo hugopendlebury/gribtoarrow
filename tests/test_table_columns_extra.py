@@ -182,12 +182,6 @@ def test_a_failed_terminal_call_leaves_nothing_behind(tmp_path):
     assert sum(pq.ParquetFile(f).metadata.num_rows for f in files) == 2 * len(grid()[0])
 
 
-@pytest.mark.xfail(
-    reason="to_parquet(partition_by=...) writes the dictionary column shortName with a different index width (int8 or "
-    "int32) per partition, so the directory can not be read back by pyarrow (also for GribReader.to_parquet)",
-    strict=True,
-    raises=Exception,
-)
 def test_a_partitioned_directory_written_by_to_parquet_reads_back(tmp_path):
     table = long_table().drop_columns(["point"])
     out = tmp_path / "partitioned"

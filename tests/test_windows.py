@@ -64,7 +64,8 @@ def test_start_step_column():
 def test_start_step_in_parquet(tmp_path, layout):
     out = tmp_path / "out"
     GribReader(GEFS).where(variable="tp").to_parquet(out, layout=layout)
-    files = [p for p in out.rglob("*.parquet") if "grid" not in p.relative_to(out).parts]
+    # the value files only (not the grid/ and grids/ side tables), sorted: rglob's order differs between systems
+    files = sorted(p for p in out.rglob("*.parquet") if not {"grid", "grids"} & set(p.relative_to(out).parts))
     table = pq.read_table(files[0])
     assert set(table["startStep"].to_pylist()) == {0}
     assert set(table["step"].to_pylist()) == {3}

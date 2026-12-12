@@ -15,9 +15,11 @@ authors = [
     { name = "Lewis Wilkins" },
 ]
 # Only pyarrow's Python API is used (csv reading, casting, compute); the compiled module exchanges data
-# through the Arrow PyCapsule protocol, which pyarrow supports from 14. No upper pin is needed.
+# through the Arrow PyCapsule protocol. 17 is the first with ParquetWriter.add_key_value_metadata (the metadata
+# to_parquet writes in the footer of each file), 18 the first that casts the view types of polars (string_view) to the
+# classic ones. No upper pin is needed.
 dependencies = [
-    "pyarrow>=14",
+    "pyarrow>=18",
 ]
 
 [project.scripts]

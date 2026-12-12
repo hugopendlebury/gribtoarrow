@@ -58,7 +58,10 @@ def same(a: pa.Table, b: pa.Table, *, distance_tolerance=1e-6, idw=False):
         if idw and name == "value":
             assert a[name].null_count == b[name].null_count
             diff = pc.max(pc.abs(pc.subtract(a[name], b[name]))).as_py()
-            assert diff is None or diff <= 1e-9
+            # relative to the values: the weighted sum follows the order of equal distances (a few hundred ulps of
+            # an 8997 value is 1.2e-9 on Windows)
+            scale = pc.max(pc.abs(a[name])).as_py() or 1.0
+            assert diff is None or diff <= 1e-12 * scale
             continue
         assert a[name].equals(b[name]), name
 
@@ -193,13 +196,11 @@ def null_missing(table: pa.Table) -> pa.Table:
     return table.set_column(table.schema.get_field_index("Values"), "Values", values)
 
 
-def test_the_placeholder_of_missing_values_is_not_null_in_a_table():
-    # GribReader.to_table() writes the file's missing value (9999) in the whole grid, null only in the located results:
-    # the table can not know it, so nearest="valid" on the table sees 9999 as a value ...
+def test_missing_values_are_null_in_a_table():
+    # GribReader.to_table() gives null at the points missing under a bitmap (#78), as the located results do, so a
+    # table of it gives the results of GRIB with nearest="valid" too, with no placeholder to clean first
     table = GribReader(str(MISSING)).where(variable="tprate").to_table()
-    assert table["Values"].null_count == 0 and pc.max(table["Values"]).as_py() == 9999.0
-    # ... and with the placeholder turned to null (as a database would hold it) the results are those of GRIB
-    table = null_missing(table)
+    assert table["Values"].null_count > 0 and pc.max(table["Values"]).as_py() != 9999.0
     locations = locations_for(table, n=300)
     for options in ({}, {"nearest": "valid"}, {"neighbours": 4, "nearest": "valid"}, {"neighbours": 4, "interpolate": "idw"}):
         expected = GribReader(str(MISSING)).where(variable="tprate").with_locations(locations, **options).to_table()
