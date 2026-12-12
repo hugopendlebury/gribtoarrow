@@ -15,9 +15,11 @@ from ._names import ColumnNames
 from ._reader import GribReader
 from ._stores import _anonymous_https_url
 from ._summary import Summary
+from ._table import TableReader, open_table
 from ._zarr import ZarrReader
 
-_FORMATS = ("grib", "zarr")
+_FORMATS = ("grib", "zarr", "table")
+_TABLE_SUFFIXES = (".parquet", ".pq")
 _GRIB_SUFFIXES = (".grib", ".grb", ".grib2", ".grb2", ".grib1")
 _ZARR_MARKERS = (".zmetadata", ".zgroup", ".zarray", "zarr.json")
 _ZARR_DOCUMENTS = ("/zarr.json", "/.zmetadata")
@@ -54,6 +56,15 @@ def _is_grib_file(path: Path) -> bool:
         return handle.read(4) == b"GRIB"
 
 
+def _is_table_path(path: Path) -> bool:
+    """A Parquet file (by suffix), or a directory with Parquet files (a long export, or a normalized one)."""
+    if path.is_file():
+        return path.suffix.lower() in _TABLE_SUFFIXES
+    if not path.is_dir():
+        return False
+    return any(name.endswith(_TABLE_SUFFIXES) for _, _, names in os.walk(path) for name in names)
+
+
 def _no_kwargs(kwargs: dict[str, Any], what: str) -> None:
     if kwargs:
         names = ", ".join(sorted(kwargs))
@@ -67,9 +78,9 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     longitudes: Longitudes | None = None,
     names: ColumnNames | None = None,
     **kwargs: Any,
-) -> GribReader | ZarrReader:
+) -> GribReader | ZarrReader | TableReader:
     """
-    Open GRIB data or a Zarr store behind the common `FieldReader` interface.
+    Open GRIB data, a Zarr store or Parquet files behind the common `FieldReader` interface.
 
     Parameters
     ----------
@@ -82,9 +93,12 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
           ``zarr.json`` / ``.zmetadata``, is Zarr; anything else is GRIB, read through the ``.idx`` next to it
           (`GribReader.from_url`). ``gs://`` and ``s3://`` are read from their public HTTPS endpoints. A Zarr URL
           ending in ``/zarr.json`` or ``/.zmetadata`` is opened at the store root.
-    format : {"grib", "zarr"}, optional
+        * a local Parquet file (``.parquet`` / ``.pq``) or a directory of Parquet files (a long export or a
+          ``layout="normalized"`` one) is a table, opened with `open_table`.
+    format : {"grib", "zarr", "table"}, optional
         Forces the format and skips the detection above. ``format="zarr"`` also opens a directory whose name does
-        not end in ``.zarr`` and a URL without a Zarr-looking path. Bytes cannot be Zarr.
+        not end in ``.zarr`` and a URL without a Zarr-looking path. ``format="table"`` opens a local path (a Parquet file or directory) as a table whatever its name. Bytes cannot
+        be Zarr or a table.
     longitudes : {"normalised", "file", "both"}, optional
         The longitudes of the output of the reader and everything made from it (see `gribtoarrow.get_defaults` for
         where the default comes from).
@@ -93,19 +107,20 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     **kwargs
         For a GRIB URL, passed to `GribReader.from_url` (``index``, ``where``, ``max_workers``, ``timeout``,
         ``storage_options``). For a Zarr source, passed to `ZarrReader` (``variables``, ``group``,
-        ``storage_options``, ``coords``, ``cache_bytes``, ``max_workers``). Other sources take no keyword arguments.
+        ``storage_options``, ``coords``, ``cache_bytes``, ``max_workers``). For a table, passed to `TableReader`
+        (``field_by``, ``radius``, ``keep``, ``variables``). Other sources take no keyword arguments.
 
     Returns
     -------
-    GribReader or ZarrReader
-        A `GribReader` for GRIB sources, a `ZarrReader` for Zarr stores. Both iterate `Field` objects and support
+    GribReader, ZarrReader or TableReader
+        A `GribReader` for GRIB sources, a `ZarrReader` for Zarr stores, a `TableReader` for Parquet. All iterate `Field` objects and support
         ``where``, ``map``, ``to_table`` and ``to_parquet``.
 
     Raises
     ------
     ValueError
-        If ``format`` is not "grib" or "zarr", if bytes are given with ``format="zarr"``, or the format of a local
-        path can't be told apart.
+        If ``format`` is not "grib", "zarr" or "table", if bytes or a URL are given with ``format="table"`` (or bytes
+        with ``format="zarr"``), or the format of a local path can't be told apart.
     TypeError
         If keyword arguments are given for a source that takes none.
 
@@ -116,13 +131,15 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     """
     own: dict[str, Any] = {k: v for k, v in (("longitudes", longitudes), ("names", names)) if v is not None}
     if format is not None and format not in _FORMATS:
-        raise ValueError(f"format must be 'grib' or 'zarr', got {format!r}")
+        raise ValueError(f"format must be 'grib', 'zarr' or 'table', got {format!r}")
 
     if isinstance(source, (bytes, bytearray, memoryview)):
         if format == "zarr":
             raise ValueError(
                 "format='zarr' needs a store path or URL: a Zarr store is a directory, not bytes"
             )
+        if format == "table":
+            raise ValueError("format='table' needs a Parquet path: a table is read from files, not from GRIB bytes")
         _no_kwargs(kwargs, "bytes")
         return GribReader.from_bytes(source, longitudes=longitudes, names=names)
 
@@ -131,18 +148,23 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
         raise TypeError("open() takes str or path-like sources, not bytes paths")
 
     if location.startswith(_URL_PREFIXES):
+        if format == "table":
+            raise ValueError("format='table' needs a local Parquet path, not a URL")
         if format == "zarr" or (format is None and _is_zarr_url(location)):
             return ZarrReader(_zarr_store_url(location), **own, **kwargs)
         return GribReader.from_url(_anonymous_https_url(location), **own, **kwargs)
 
     path = Path(location)
+    if format == "table" or (format is None and not _is_zarr_path(path) and _is_table_path(path)):
+        return open_table(location, **own, **kwargs)
     if format == "zarr" or (format is None and _is_zarr_path(path)):
         return ZarrReader(location, **own, **kwargs)
     if format is None and not _is_grib_file(path):
         raise ValueError(
             f"Cannot tell the format of {location!r}: it is neither a Zarr directory (a name ending in .zarr, or "
-            "one with .zmetadata / .zgroup / .zarray / zarr.json) nor a GRIB file (a GRIB suffix or GRIB magic). "
-            "Pass format='grib' or format='zarr' to choose."
+            "one with .zmetadata / .zgroup / .zarray / zarr.json), a GRIB file (a GRIB suffix or GRIB magic) nor "
+            "Parquet (a .parquet file, or a directory of them). "
+            "Pass format='grib', 'zarr' or 'table' to choose."
         )
     _no_kwargs(kwargs, "a local GRIB file")
     return GribReader(location, longitudes=longitudes, names=names)
