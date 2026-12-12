@@ -1995,7 +1995,17 @@ class TableReader(_BaseReader[TableField]):
 
     def __len__(self) -> int:
         """The number of fields of the table (reads the table the first time; with ``where`` conditions pushed to the
-        scan, counts the fields of the whole table from their identifying columns)."""
+        scan, counts the fields of the whole table from their identifying columns). A stream read with ``stream=True``
+        and already consumed has no length: TypeError, which ``list(reader)`` (it asks the length after starting the
+        pass) takes as "unknown"."""
+        try:
+            return self._len()
+        except RuntimeError as e:
+            if self._source._spent:
+                raise TypeError(str(e)) from None
+            raise
+
+    def _len(self) -> int:
         with self._lock:
             wanted = self._prepare()
             conds = self._pushed_conds()

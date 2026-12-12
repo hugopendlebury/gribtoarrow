@@ -452,16 +452,13 @@ def test_radius_argument_on_a_mixed_lambert_export(tmp_path):
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    raises=RuntimeError,
-    strict=True,
-    reason="library bug: list() asks len() after iter() has spent a one-shot stream read with stream=True, and "
-    "len() reads the spent stream (gribtoarrow/_table.py: __len__ -> _ensure_loaded -> _load -> _Source.read -> "
-    "_materialise raises). [f for f in reader] and list(iter(reader)) work",
-)
 def test_list_of_an_ordered_one_shot_stream_is_its_fields(root):
+    # list() asks the length after starting the pass, which consumes the stream: len() then raises TypeError, which
+    # list() takes as "unknown"; an explicit len() says why
     reader = window(open_table(stream_of(ordered(long_table())), stream=True), 700)
     assert len(list(reader)) == 144
+    with pytest.raises(TypeError, match="stream was read already"):
+        len(reader)
 
 
 def test_a_for_loop_over_the_same_stream_gives_the_fields(root):
