@@ -123,6 +123,11 @@ def _view_to_plain(table: pa.Table) -> pa.Table:
             table = table.set_column(i, field.name, table.column(i).cast(pa.large_string()))
         elif field.type == pa.binary_view():
             table = table.set_column(i, field.name, table.column(i).cast(pa.large_binary()))
+        elif pa.types.is_dictionary(field.type) and field.type.value_type in (pa.string_view(), pa.binary_view()):
+            # a polars Categorical: pyarrow can not cast the view values of a dictionary, so decode it chunk by chunk
+            plain = pa.large_string() if field.type.value_type == pa.string_view() else pa.large_binary()
+            chunks = [c.dictionary.cast(plain).take(c.indices) for c in table.column(i).chunks]
+            table = table.set_column(i, field.name, pa.chunked_array(chunks, type=plain))
     return table
 
 
@@ -186,6 +191,9 @@ def _default_workers() -> int:
     count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
     return max(1, min(count, _MAX_DEFAULT_WORKERS))
 
+
+#: the columns ``identity_columns=True`` adds to the rows of a field: the types of the location results
+IDENTITY_COLUMNS: dict[str, pa.DataType] = {"forecast_date": pa.timestamp("us"), "modelNo": pa.uint8()}
 
 _ID_FIELDS: dict[str, pa.DataType] = {
     "message_id": pa.int64(),
@@ -1425,17 +1433,37 @@ class _BaseReader(Generic[_F]):
         a bitmap are null unless ``missing`` (a resolved setting) says otherwise."""
         raise NotImplementedError
 
-    def _field_table(self, field: _F, with_locations: bool, missing: Missing = "null") -> pa.Table:
+    def _field_table(
+        self, field: _F, with_locations: bool, missing: Missing = "null", identity_columns: bool = False
+    ) -> pa.Table:
         """The rows `to_table` writes for a field (a derived one too), with a ``derived`` column when
-        ``with_derived`` is set. Missing points are null (what the derived fields and windows compute with) unless
-        ``missing`` (a resolved setting, see `gribtoarrow._missing`) says otherwise."""
+        ``with_derived`` is set, and the run and member columns when ``identity_columns`` is. Missing points are null
+        (what the derived fields and windows compute with) unless ``missing`` (a resolved setting, see
+        `gribtoarrow._missing`) says otherwise."""
         from ._derived import DerivedField, mark
 
         if isinstance(field, DerivedField):
             table = field._table(self, with_locations, missing)
         else:
             table = self._format_field_table(field, with_locations, missing)
+        if identity_columns:
+            table = self._with_identity_columns(table, field._source() if isinstance(field, DerivedField) else field)
         return table if self._derived is None else mark(table, isinstance(field, DerivedField))
+
+    def _with_identity_columns(self, table: pa.Table, field: _F | None = None) -> pa.Table:
+        """``table`` with the ``forecast_date`` and ``modelNo`` columns (the types of the location results) after
+        ``datetime``, for those it does not have already (the location and shape results do). ``field``: the field the
+        rows are of; None for a table with no rows. Null where the reader does not know the run or the member."""
+        missing = [n for n in IDENTITY_COLUMNS if n not in table.column_names]
+        if not missing:
+            return table
+        known = {} if field is None else self._export_message(field)
+        n = table.num_rows
+        at = table.column_names.index("datetime") + 1 if "datetime" in table.column_names else table.num_columns
+        for offset, name in enumerate(missing):
+            value = known.get(name)
+            table = table.add_column(at + offset, name, repeat(value, IDENTITY_COLUMNS[name], n))
+        return table
 
     def _check_call(self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
         """Called before every configuring call (``with_locations`` ...) changes anything, with its arguments: a
@@ -2088,6 +2116,7 @@ class _BaseReader(Generic[_F]):
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
         missing: Missing | None = None,
+        identity_columns: bool = False,
     ) -> pa.Table:
         """
         Reads every message (in parallel) into one table, in file order.
@@ -2147,6 +2176,12 @@ class _BaseReader(Generic[_F]):
             ``_FillValue`` / ``missing_value`` or null without one, null for a `TableReader`) or the number given; see
             `gribtoarrow.get_defaults` for where the default comes from. Rows of locations or shapes without a grid
             point (``max_distance``) stay null.
+        identity_columns : bool, default False
+            Add the ``forecast_date`` (``timestamp[us]``) and ``modelNo`` (``uint8``) columns, after ``datetime``: the
+            run and the member of the message, as the location and shape results give them (which have them already:
+            nothing changes there). Null where the reader does not know them. A table with them keeps runs and members
+            apart in a database, where the metadata of a Parquet file does not go; `TableReader` reads them back.
+            Off by default: the default schema does not change.
 
         Returns
         -------
@@ -2185,13 +2220,16 @@ class _BaseReader(Generic[_F]):
 
         def build(message: _F) -> pa.Table:
             table = self._geometry_table(
-                self._field_table(message, use_locations, miss), geometry, geometry_point, message
+                self._field_table(message, use_locations, miss, identity_columns=identity_columns), geometry, geometry_point, message
             )
             return self._h3_table(table, h3_resolution, field=message)
 
         tables = list(self.map(build, max_workers=max_workers))
         if not tables:
-            empty = self._geometry_table(self._empty_table(use_locations), geometry, geometry_point)
+            empty = self._empty_table(use_locations)
+            if identity_columns:
+                empty = self._with_identity_columns(empty)
+            empty = self._geometry_table(empty, geometry, geometry_point)
             return _names.apply(self._h3_table(empty, h3_resolution), names, lons)
         return _names.apply(pa.concat_tables(tables), names, lons)
 
@@ -2219,6 +2257,7 @@ class _BaseReader(Generic[_F]):
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
         missing: Missing | None = None,
+        identity_columns: bool = False,
     ) -> ParquetResult:
         """
         Writes every message to a Parquet dataset, decoding *and* writing in parallel.
@@ -2243,7 +2282,8 @@ class _BaseReader(Generic[_F]):
             ``"long"`` writes the columns of `to_table`. ``"normalized"`` writes two tables under ``path``:
             ``grid/`` (``grid_id`` int64, ``point`` uint32, ``Latitudes``, ``Longitudes``), written once per
             distinct grid, and ``values/`` (the identifying columns of `to_table`, then ``grid_id``, ``point`` and
-            ``Values``). Join them on ``grid_id`` and ``point`` to get the long table. It cannot be combined with
+            ``Values``), plus ``grids/``, one small file with a row per grid (``grid_id``, ``key``, ``gridType``, ``Ni``,
+            ``Nj``, ``radius_km``: the ``grids=`` of `TableReader`). Join them on ``grid_id`` and ``point`` to get the long table. It cannot be combined with
             locations.
         with_locations : bool, optional
             As in `to_table`: write `GribMessage.get_data_with_locations`. Defaults to True if locations were set.
@@ -2290,11 +2330,16 @@ class _BaseReader(Generic[_F]):
             As in `to_table`. In ``layout="normalized"`` the longitudes are in the ``grid/`` table.
         missing : {"null", "file"} or float, optional
             As in `to_table`.
+        identity_columns : bool, default False
+            As in `to_table`: write ``forecast_date`` and ``modelNo`` as columns (in ``values/`` of the normalized
+            layout), so that the run and the member survive a query in DuckDB, polars or a database, and can be
+            used in ``partition_by``. The ``gribtoarrow:messages`` metadata then does not repeat them.
 
         Returns
         -------
         ParquetResult
-            ``path``, the ``files`` written, the number of ``rows`` and ``messages``.
+            ``path``, the ``files`` written (not the ``grids/`` table of the normalized layout), the number of ``rows``
+            and ``messages``.
 
         Raises
         ------
@@ -2345,6 +2390,7 @@ class _BaseReader(Generic[_F]):
             names=_names.resolve(names, self),
             longitudes=_longitudes.resolve(longitudes, self),
             missing=_missing.resolve(missing, self),
+            identity_columns=identity_columns,
         )
 
 

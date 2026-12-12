@@ -1537,7 +1537,7 @@ so leave `missing="null"` for tables you will locate in). The input is read into
 **Grid and message metadata.** `to_parquet` (every layout: long, `single_file`, partitioned, and `grid/` and `values/` of the
 normalized layout) records two keys in the Parquet key-value metadata of every file it writes. The columns do not change; the
 metadata is only in the footers, and costs a JSON object per file. Which features need which attribute, what survives a query
-(DuckDB, polars, databases) and the plan for query results: [docs/table-metadata.md](docs/table-metadata.md).
+(DuckDB, polars, databases) and how query results carry them: [docs/table-metadata.md](docs/table-metadata.md).
 
 | key | content |
 |---|---|
@@ -1633,6 +1633,58 @@ put in the `point` order of its grid; a point the field has no row for is null. 
 r = gribtoarrow.open_table("export/")  # normalized or long, the same calls
 r.where(variable="2t").with_locations(stations, nearest="valid").to_table()
 ```
+
+**Query results (DuckDB, polars, ADBC, any database).** A query returns a table without the footer metadata of the files, so the
+grid and the message attributes travel as data. Three things make a query result as good as the export it came from:
+
+- `to_table(identity_columns=True)` / `to_parquet(identity_columns=True)` (any reader) write `forecast_date` and `modelNo` as
+  columns, after `datetime`, so runs and members stay apart in a database table, `where(forecast_date=..., modelNo=...)` works
+  and `partition_by=["forecast_date"]` / `["modelNo"]` is possible. Off by default: the default schema is unchanged.
+- A small **grid table**, one row per grid, passed as `grids=`: `grid_id` (int64), `key` (string, optional), `gridType`, `Ni`, `Nj`
+  (int64, nullable) and `radius_km` (float64, nullable). `to_parquet(layout="normalized")` writes it under `grids/`,
+  and `gribtoarrow.export_grids(path)` returns it for any export (long, partitioned or normalized), from the footers. It
+  gives the shape and the earth radius back; the order of precedence is `grid_shape=` / `radius=`, then `grids=`, then the footers, then
+  the defaults. A bad table (an unknown column, a wrong type, a negative radius) is a `ValueError` that names the column.
+- `open_table(values=..., grid=..., grids=...)` takes the two parts of a normalized export from two queries; each is anything
+  table-like (a DuckDB relation, a polars DataFrame, an Arrow table, a path). In a database use the normalized layout: `grid_id` and `point` say
+  where each value belongs, with no float comparison, and the rows may come in any order. A long table is matched to its `grids=` row by the md5
+  of its coordinates, which needs the rows in the order they were written and exact float64 coordinates.
+
+```python
+import duckdb
+import gribtoarrow
+
+gribtoarrow.GribReader("gfs.grib2").to_parquet("export/", layout="normalized", identity_columns=True)  # values/, grid/, grids/
+
+con = duckdb.connect()
+values = con.sql("select * from read_parquet('export/values/**/*.parquet') where shortName = '2t' and step <= 24")
+grid = con.sql("select * from read_parquet('export/grid/*.parquet')")                  # or a query: where the points are in a box
+grids = con.sql("select * from read_parquet('export/grids/*.parquet')")                # Ni, Nj, radius_km of each grid
+reader = gribtoarrow.open_table(values=values, grid=grid, grids=grids)
+table = reader.with_shapes("regions.shp", cells="fraction").to_table()                 # same as on the export
+
+# the footer metadata of the export is readable in SQL
+con.sql("select file_name, key, value from parquet_kv_metadata('export/**/*.parquet')").show()
+```
+
+A database over ADBC gives Arrow tables (`fetch_arrow_table()`, or `fetch_record_batch()` for a stream), which `open_table` takes as
+they are. Load the three tables once (`export/values/`, `export/grid/` and `gribtoarrow.export_grids("export/")`), then
+(shown, not tested against a real database):
+
+```python
+with adbc_driver_postgresql.dbapi.connect(uri) as con, con.cursor() as cur:
+    cur.execute("select * from grid_points")
+    grid = cur.fetch_arrow_table()
+    cur.execute("select * from forecast_values where short_name = '2t' order by grid_id, point")  # the ORDER BY is optional
+    values = cur.fetch_record_batch()
+    cur.execute("select * from grids")                       # grid_id, key, gridType, Ni, Nj, radius_km
+    grids = cur.fetch_arrow_table()
+reader = gribtoarrow.open_table(values=values, grid=grid, grids=grids)
+```
+
+(The column names of the tables are those of the export: `grid_id`, `point`, `Latitudes`, `Longitudes`, `Values`, and the identifying columns
+of `to_table()`; a database that renames them needs `AS` in the query.) A long table works the same with
+`open_table(query_result, grids=export_grids("export/"))`.
 
 Not there yet (later phases of issue #43): filter pushdown and streaming.
 
