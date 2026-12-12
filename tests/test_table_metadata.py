@@ -607,12 +607,14 @@ def test_conflicting_malformed_and_foreign_entries_are_ignored():
 
 
 def test_entries_which_agree_are_one_and_a_conflict_in_one_file_is_dropped(tmp_path):
-    result = export(GribReader(str(LAMBERT)), tmp_path, "long", max_rows_per_file=4000)
+    result = export(GribReader(str(LAMBERT)), tmp_path, "long", max_rows_per_file=1)  # one message a file
     assert len(result.files) > 1
     ok = TableReader(result.path)
     assert all(g.info is not None for g in ok._all_grids())
     # one file says another shape for a grid: that grid's shape is unknown (the rest of its entry is kept), not the reader
-    name = result.files[0]
+    # a file whose grid another file describes too (the order of the files differs between operating systems)
+    first_key = {n: json.loads(footer(n)[GRIDS_KEY])[0]["key"] for n in sorted(result.files)}
+    name = next(n for n, k in first_key.items() if list(first_key.values()).count(k) > 1)
     table = pq.read_table(name)
     kept = footer(name)
     entries = json.loads(kept[GRIDS_KEY])

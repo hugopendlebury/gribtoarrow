@@ -307,21 +307,22 @@ def stripped(name: Path, target: Path) -> str:
 
 
 def test_a_directory_mixing_an_old_and_a_new_export(tmp_path):
-    """The first file of an export written before the metadata, the second one of this version: one directory."""
+    """One file of an export written before the metadata, the others by this version: one directory."""
     result = export(GribReader(str(LAMBERT)), tmp_path / "new", max_rows_per_file=1)
     assert len(result.files) > 2
     mixed = tmp_path / "mixed"
     mixed.mkdir()
-    old = Path(result.files[0])
+    old = Path(files_sharing_a_grid(result.files)[0])  # another file still describes its grid
     stripped(old, mixed / old.name)
-    for name in result.files[1:]:
+    others = [name for name in result.files if Path(name) != old]
+    for name in others:
         new = Path(name)
         pq.write_table(
             pq.read_table(str(new)).replace_schema_metadata(footer(str(new))),
             str(mixed / new.name),
         )
     assert GRIDS_KEY not in footer(str(mixed / old.name))
-    assert all(GRIDS_KEY in footer(str(mixed / Path(n).name)) for n in result.files[1:])
+    assert all(GRIDS_KEY in footer(str(mixed / Path(n).name)) for n in others)
     # the old file's messages are read with the grid of the others: the shapes and locations are GRIB's
     expected = GribReader(str(LAMBERT)).to_table()
     assert TableReader(str(mixed)).to_table().num_rows == expected.num_rows
