@@ -20,7 +20,9 @@
 //  * valid = true : the first `k` candidates with a value
 //  * idw = false  : one row per neighbour taken (rank 1..k), or a single null row (rank 1) with no neighbour
 //  * idw = true   : one row per location: inverse distance squared weighted mean of the non null values taken, with
-//                   the distance / coordinates of the nearest of those; the value of a neighbour at distance 0 as is
+//                   the distance / coordinates of the nearest of those; the value of a neighbour at distance 0 as is.
+//                   Neighbours taken but all null (masked): a null value at the nearest of them (a masked point, as
+//                   without idw); no neighbour taken: a null row without coordinates
 struct Selection
 {
     std::vector<int64_t> location;   // position of the location (0 .. n - 1) of each row
@@ -48,7 +50,8 @@ inline Selection selectCandidates(size_t n, const int64_t* offsets, const int32_
     for (size_t i = 0; i < n; ++i) {
         size_t taken = 0;
         double sumW = 0.0, sumWV = 0.0;
-        int64_t first = -1;
+        int64_t first = -1;    // the nearest neighbour taken with a value
+        int64_t nearest = -1;  // the nearest neighbour taken
         bool exact = false;
         double exactValue = 0.0;
         for (int64_t c = offsets[i]; c < offsets[i + 1] && taken < k; ++c) {
@@ -58,6 +61,9 @@ inline Selection selectCandidates(size_t n, const int64_t* offsets, const int32_
                 continue;
             }
             ++taken;
+            if (nearest < 0) {
+                nearest = c;
+            }
             if (idw) {
                 if (!ok) {
                     continue;
@@ -81,7 +87,10 @@ inline Selection selectCandidates(size_t n, const int64_t* offsets, const int32_
             }
         }
         if (idw) {
-            if (first < 0) {
+            if (first < 0 && nearest >= 0) {
+                push(static_cast<int64_t>(i), 1, true, dist[nearest], gridLat[idx[nearest]], gridLon[idx[nearest]], 0,
+                     false);
+            } else if (first < 0) {
                 push(static_cast<int64_t>(i), 1, false, 0, 0, 0, 0, false);
             } else {
                 push(static_cast<int64_t>(i), 1, true, dist[first], gridLat[idx[first]], gridLon[idx[first]],

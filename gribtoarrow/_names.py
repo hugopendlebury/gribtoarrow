@@ -23,7 +23,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from . import _longitudes, _settings
+from . import _longitudes, _missing, _settings
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -117,9 +117,12 @@ def resolve(names: ColumnNames | None, reader: Any = None) -> ColumnNames:
     return cast(ColumnNames, _settings.resolve("names", names, reader))
 
 
-def apply(table: pa.Table, names: ColumnNames, longitudes: _longitudes.Longitudes = "file") -> pa.Table:
+def apply(
+    table: pa.Table, names: ColumnNames, longitudes: _longitudes.Longitudes = "file", missing: float | None = None
+) -> pa.Table:
     """``table`` (built with the legacy names, longitudes as the file stores them) with its grid longitude as
-    ``longitudes`` asks (see `_longitudes.apply`; the default ``"file"`` leaves it) and the columns named as ``names``.
+    ``longitudes`` asks (see `_longitudes.apply`; the default ``"file"`` leaves it), the columns named as ``names``
+    and ``missing`` (a number, or None to keep the nulls: see `_missing.fill`) in place of the missing values.
 
     Raises
     ------
@@ -127,6 +130,7 @@ def apply(table: pa.Table, names: ColumnNames, longitudes: _longitudes.Longitude
         With ``"v1"``, a column which is not an output column (e.g. a pass through column of the locations) already
         has the name of an output column.
     """
+    table = _missing.fill(table, missing)
     table = _longitudes.apply(table, longitudes)
     if names == "legacy":
         return table

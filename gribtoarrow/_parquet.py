@@ -379,6 +379,7 @@ def to_parquet(
     h3_method: _h3.H3Method = "point",
     names: _names.ColumnNames = "legacy",
     longitudes: _longitudes.Longitudes = "normalised",
+    missing: Any = "null",
 ) -> ParquetResult:
 
     if layout not in ("long", "normalized"):
@@ -435,7 +436,7 @@ def to_parquet(
             assert h3_resolution is not None
             table = reader._conservative_table(message, h3_resolution)
         else:
-            table = reader._field_table(message, use_locations)
+            table = reader._field_table(message, use_locations, missing)
             if row_geometry is not None:
                 table = reader._geometry_table(table, row_geometry, geometry_point, message)
             if grids is None:

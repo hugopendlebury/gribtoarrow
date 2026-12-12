@@ -669,7 +669,7 @@ def remap_conservative(field: Any, resolution: int) -> pa.Table:
         A grid without a 2-D layout.
     """
     weights = _weights_of(field, resolution)
-    values = _flat(field.get_data(names="legacy", longitudes="file").column("Values"))
+    values = _flat(field.get_data(names="legacy", longitudes="file", missing="null").column("Values"))
     return pa.table(weights.apply(values))
 
 

@@ -14,6 +14,7 @@ from typing import Any, Literal, Protocol, TypeVar, runtime_checkable
 import pyarrow as pa
 
 from ._longitudes import Longitudes
+from ._missing import Missing
 from ._names import ColumnNames
 from ._parquet import ParquetResult
 from .grid import Grid
@@ -82,13 +83,13 @@ class Field(Protocol):
         ...
 
     def get_data(
-        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
+        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None
     ) -> pa.Table:
         """Columns Values, Latitudes, Longitudes (the whole grid); value, latitude, longitude with ``names="v1"``."""
         ...
 
     def get_data_with_locations(
-        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
+        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None
     ) -> pa.Table:
         """The rows at the locations set on the reader."""
         ...
@@ -108,7 +109,7 @@ class Field(Protocol):
         ...
 
     def get_data_in_shapes(
-        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None
+        self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None
     ) -> pa.Table:
         """The rows at the grid points inside the shapes set on the reader."""
         ...
@@ -178,6 +179,7 @@ class FieldReader(Protocol[_F_co]):
         h3_method: Literal["point", "conservative"] = "point",
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
+        missing: Missing | None = None,
     ) -> pa.Table: ...
 
     def to_parquet(
@@ -203,4 +205,5 @@ class FieldReader(Protocol[_F_co]):
         h3_method: Literal["point", "conservative"] = "point",
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
+        missing: Missing | None = None,
     ) -> ParquetResult: ...

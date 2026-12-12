@@ -54,6 +54,7 @@ def test_library_defaults():
     assert {k: (v.value, v.source) for k, v in defaults.items()} == {
         "longitudes": ("normalised", "default"),
         "names": ("legacy", "default"),
+        "missing": ("null", "default"),
         "max_workers": (None, "default"),
         "prefetch": (None, "default"),
     }
@@ -269,6 +270,7 @@ def test_environment_variables():
     assert eval(result.stdout) == {
         "longitudes": ("file", "env"),
         "names": ("v1", "env"),
+        "missing": ("null", "default"),
         "max_workers": (4, "env"),
         "prefetch": (7, "env"),
     }
