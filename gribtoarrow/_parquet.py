@@ -24,7 +24,7 @@ from urllib.parse import quote
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import _gridmeta, _longitudes, _names
+from . import _gridmeta, _longitudes, _names, _zarr_locations
 from . import geometry as _geometry
 from . import h3 as _h3
 from ._reader import IDENTITY_COLUMNS
@@ -354,7 +354,7 @@ class _Grids:
         self._names = names
         self._longitudes = longitudes
         self._lock = threading.Lock()
-        self._by_buffer: dict[tuple[int, int, int], tuple[int, pa.Array, pa.Array]] = {}
+        self._by_buffer: dict[tuple[int, int, int, float | None], tuple[int, pa.Array, pa.Array]] = {}
         self._written: set[int] = set()
         self._points: dict[int, pa.Array] = {}
         #: the key (`_gridmeta.table_key`) of each grid as written to grid/, set when its file is: the first thread to
@@ -363,9 +363,11 @@ class _Grids:
         self._ready: dict[int, threading.Event] = {}
 
     @staticmethod
-    def _content_id(lat: pa.Array, lon: pa.Array) -> int:
+    def _content_id(lat: pa.Array, lon: pa.Array, radius: float | None = None) -> int:
         digest = hashlib.blake2b(digest_size=8)
         digest.update(len(lat).to_bytes(8, "little"))
+        if radius is not None and radius != _zarr_locations.DEFAULT_RADIUS_KM:
+            digest.update(repr(radius).encode())  # one id per earth shape: grids= has a radius for each grid_id
         for column in (lat, lon):
             digest.update(memoryview(column.buffers()[1]))
         return int.from_bytes(digest.digest(), "little") >> 1
@@ -392,12 +394,14 @@ class _Grids:
         n = len(lat)
         # the geometry of a grid is computed once per reader and shared by its messages, so the buffer address
         # identifies it for free; a content hash (computed once per distinct buffer) gives the stable id
-        key = (lat.buffers()[1].address, lon.buffers()[1].address, n)
+        info = self._reader._export_grid(message) if message is not None else None
+        radius = None if info is None else info.get("radius_km")
+        key = (lat.buffers()[1].address, lon.buffers()[1].address, n, radius)
         with self._lock:
             known = self._by_buffer.get(key)
             if known is not None:
                 return known[0]
-            gid = self._content_id(lat, lon)
+            gid = self._content_id(lat, lon, radius)
             # keep the arrays alive so that the address cannot be reused by another grid
             self._by_buffer[key] = (gid, lat, lon)
             while len(self._by_buffer) > _MAX_REMEMBERED_GRIDS:  # bounded even if a reader never shares geometry

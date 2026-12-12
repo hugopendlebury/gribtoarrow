@@ -217,7 +217,7 @@ def test_the_grids_are_read_from_grid_and_values_have_no_coordinates(tmp_path, s
     assert {"grid_id", "point", "Values"} <= set(value_scans[0])
     assert reader.columns_read is not None and "Latitudes" not in reader.columns_read
     # one catalogue entry per grid of the file, and one location build per grid used
-    assert len(reader._catalogue.bounds) == 3
+    assert len(reader._catalogue.bounds) == 4  # one per set of coordinates and earth radius
     assert reader.location_cache_info()["grids"] == reader.location_cache_info()["builds"] >= 1
 
 
@@ -236,8 +236,8 @@ def test_a_grid_is_one_object_for_its_fields(tmp_path):
     GribReader(str(MULTI)).to_parquet(str(tmp_path / "n"), layout="normalized")
     reader = open_table(tmp_path / "n")
     ids = {f.grid_id for f in reader}
-    assert len(ids) == 3
-    assert len(reader._all_grids()) == 3
+    assert len(ids) == 4
+    assert len(reader._all_grids()) == 4
 
 
 # ---- points the values do not have ---------------------------------------------------------------------------------------

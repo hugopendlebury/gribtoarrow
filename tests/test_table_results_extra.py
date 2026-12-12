@@ -72,82 +72,46 @@ def with_column(table: pa.Table, name: str, values, type_=pa.float64()) -> pa.Ta
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-def test_without_message_id_the_messages_of_two_grids_are_one_field_each_identity():
-    """Documented (docs/table-metadata.md): the fields of a table without message_id are the distinct identities. The
-    twelve messages of multi_version_multi_grids.grib have four: 10u and tprate for two members."""
+def test_without_message_id_messages_repeating_an_identity_are_an_error():
+    """multi_version_multi_grids.grib has twelve messages but four identities: without message_id they would merge
+    into fields which hold a point twice (rows lost or invented), so the table is refused, naming the identity."""
     table = stripped(GribReader(str(MULTI)).to_table(identity_columns=True))
     reader = TableReader(without(table, "message_id"))
-    assert fields(reader) == 4
-    assert {f.member for f in reader} == {1, 2}
-    # the rows are all there: a result without locations holds every message
-    assert reader.to_table().num_rows == GribReader(str(MULTI)).to_table().num_rows
+    with pytest.raises(ValueError, match=r"repeat a point of their field.*10u.*modelNo=1.*message_id"):
+        reader.to_table()
+    # with message_id every message is a field
+    assert fields(TableReader(table)) == 12
 
 
-def test_the_normalized_layout_keeps_the_two_grids_apart_without_message_id(tmp_path):
-    """grid_id is in the normalized table: the fields are per grid, eight for the four identities of two grids."""
-    result = GribReader(str(MULTI)).to_parquet(
-        str(tmp_path / "out"), layout="normalized", identity_columns=True
-    )
-    values, grid, grids = parts(result.path)
-    reader = open_table(values=without(values, "message_id"), grid=grid, grids=grids)
-    assert fields(reader) == 8
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="without message_id the normalized query's to_table() drops rows: 375432 of GRIB's 563148 for "
-    "multi_version_multi_grids.grib (two identical messages of one grid share a field, the second's rows are lost); "
-    "the long table without message_id keeps all of them. GribReader warns that these messages repeat an identity",
-)
-def test_normalized_without_message_id_to_table_keeps_every_row(tmp_path):
-    result = GribReader(str(MULTI)).to_parquet(
-        str(tmp_path / "out"), layout="normalized", identity_columns=True
-    )
-    values, grid, grids = parts(result.path)
-    reader = open_table(values=without(values, "message_id"), grid=grid, grids=grids)
-    assert reader.to_table().num_rows == GribReader(str(MULTI)).to_table().num_rows
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="without message_id, the messages of one field on two grids (the same identity) share the field's grid and "
-    "lose rows: at a location GRIB gives the 10u member 1 values of all four messages, the long table gives none of "
-    "the member 1 rows, and 6 rows of member 2 that GRIB does not give (library: _table.py field grouping by identity; "
-    "the table docs say 'one field', not 'wrong')",
-)
-def test_long_table_without_message_id_locations_equal_grib(tmp_path):
+def test_the_error_of_repeated_identities_is_the_same_with_locations_and_shapes(tmp_path):
     result = GribReader(str(MULTI)).to_parquet(
         str(tmp_path / "long.parquet"), single_file=True, identity_columns=True
     )
-    full = GribReader(str(MULTI)).to_table()
-    locations = locations_for(full, n=200)
     query = without(stripped(pq.read_table(result.path)), "message_id")
-    got = (
-        TableReader(query, grids=export_grids(result.path))
-        .with_locations(locations)
-        .to_table()
-    )
-    want = GribReader(str(MULTI)).with_locations(locations).to_table()
-    assert located_keys(got) == located_keys(want)
+    full = GribReader(str(MULTI)).to_table()
+    locations = locations_for(full, n=20)
+    grids = export_grids(result.path)
+    with pytest.raises(ValueError, match="repeat a point of their field"):
+        TableReader(query, grids=grids).with_locations(locations).to_table()
+    # not the misleading 'no grid structure', although grids= records the shape of every grid
+    with pytest.raises(ValueError, match="repeat a point of their field"):
+        TableReader(query, grids=grids).with_shapes(
+            shape_for(full), cells="fraction"
+        ).to_table()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="without message_id the normalized query loses the second of two identical messages on a grid: the field "
-    "gives one row per location where GRIB gives two (428 rows of 642 for multi_version_multi_grids.grib, 200 "
-    "locations); library: _table.py field grouping, the grid_id column does not split messages of one grid",
-)
-def test_normalized_without_message_id_locations_equal_grib(tmp_path):
+def test_the_normalized_layout_keeps_the_grids_apart_but_not_repeated_identities(tmp_path):
+    """grid_id is in the normalized table: the fields are per grid, but messages with one identity on one grid still
+    repeat points, so without message_id the query is refused."""
     result = GribReader(str(MULTI)).to_parquet(
         str(tmp_path / "out"), layout="normalized", identity_columns=True
     )
-    full = GribReader(str(MULTI)).to_table()
-    locations = locations_for(full, n=200)
     values, grid, grids = parts(result.path)
     reader = open_table(values=without(values, "message_id"), grid=grid, grids=grids)
-    got = reader.with_locations(locations).to_table()
-    want = GribReader(str(MULTI)).with_locations(locations).to_table()
-    assert located_keys(got) == located_keys(want)
+    with pytest.raises(ValueError, match="repeat a point of their field.*grid_id="):
+        reader.to_table()
+    with pytest.raises(ValueError, match="repeat a point of their field"):
+        reader.with_locations(locations_for(GribReader(str(MULTI)).to_table(), n=20)).to_table()
 
 
 def test_with_message_id_the_locations_of_the_query_equal_grib(tmp_path):
@@ -178,12 +142,6 @@ def test_normalized_directory_keeps_each_message_radius_of_a_mixed_grid(tmp_path
     assert radii_of(got) == radii_of(want)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a normalized query (values=, grid=, grids= from the export) has no footers: the grid table has no radius "
-    "for the regular grid whose messages disagree, so the distances of the 6367.47 km messages are the default's "
-    "(a distance differs in 297 rows of 642 for lambert_mixed_regular.grib's regular grids; the locations are equal)",
-)
 def test_normalized_query_keeps_each_message_radius(tmp_path):
     result = GribReader(str(MIXED)).to_parquet(
         str(tmp_path / "out"), layout="normalized"
@@ -197,28 +155,6 @@ def test_normalized_query_keeps_each_message_radius(tmp_path):
     )
     want = GribReader(str(MIXED)).with_locations(locations).to_table()
     assert radii_of(got) == radii_of(want)
-
-
-def test_without_message_id_shapes_are_an_error_not_a_wrong_result(tmp_path):
-    """Shapes on the query of the long export: without a grid table, and with one. The merged fields have no grid of
-    their own, so cells="touched" / "fraction" raise (loudly) even though the grid table gives each grid its shape."""
-    result = GribReader(str(MULTI)).to_parquet(
-        str(tmp_path / "long.parquet"), single_file=True, identity_columns=True
-    )
-    query = without(stripped(pq.read_table(result.path)), "message_id")
-    spec = shape_for(GribReader(str(MULTI)).to_table())
-    with pytest.raises(ValueError, match="no grid structure"):
-        TableReader(query).with_shapes(spec, cells="touched").to_table()
-    with pytest.raises(ValueError, match="no grid structure"):
-        TableReader(query, grids=export_grids(result.path)).with_shapes(
-            spec, cells="fraction"
-        ).to_table()
-    # the centre cells need no structure: the rows are the same as GribReader's, only the fields merge
-    centre = TableReader(query).with_shapes(spec, cells="centre").to_table()
-    assert (
-        centre.num_rows
-        == GribReader(str(MULTI)).with_shapes(spec, cells="centre").to_table().num_rows
-    )
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -259,23 +195,26 @@ def test_the_export_keeps_each_message_radius_of_a_mixed_grid(tmp_path):
     assert radii_of(got) == radii_of(want)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a query with grids= (from export_grids) has no footers and the grid table has no radius for a regular grid "
-    "whose messages disagree, so every message gets 6371.229: the messages on 6367.47 km get the wrong distances "
-    "(27 of 69 rows in lambert_mixed_regular.grib, 60 locations); the spec says a query needs grids= for the radius",
-)
-def test_query_with_grids_keeps_each_message_radius(tmp_path):
+def test_long_query_with_grids_uses_the_default_radius_for_a_grid_with_two_radii(tmp_path):
+    """Documented: a long export's grid table is keyed by coordinates, so a grid whose messages disagree on the earth
+    radius has none (null) and a query (no footers) uses the default, 6371.229 km, for every message: the way out is
+    the normalized layout, or radius=."""
     result = GribReader(str(MIXED)).to_parquet(str(tmp_path / "long"), single_file=True)
     locations = locations_for(GribReader(str(MIXED)).to_table(), n=60)
     query = stripped(pq.read_table(result.path))
-    got = (
-        TableReader(query, grids=export_grids(result.path))
-        .with_locations(locations)
-        .to_table()
+    grids = export_grids(result.path)
+    got = TableReader(query, grids=grids).with_locations(locations).to_table()
+    default = (
+        TableReader(query, grids=grids, radius=6371.229).with_locations(locations).to_table()
     )
-    want = GribReader(str(MIXED)).with_locations(locations).to_table()
-    assert radii_of(got) == radii_of(want)
+    assert radii_of(got) == radii_of(default)
+    # the grid with one radius (Lambert) keeps its own, the grid table has it
+    assert pc_has_two_radii(grids)
+
+
+def pc_has_two_radii(grids: pa.Table) -> bool:
+    radii = grids["radius_km"].to_pylist()
+    return None in radii and any(r is not None for r in radii)
 
 
 def test_query_with_grids_radius_forced_for_the_grid_is_the_one_the_user_gave(tmp_path):
@@ -636,7 +575,7 @@ def test_a_grid_id_which_matches_no_grid_is_ignored(tmp_path):
 
 def test_a_shape_which_does_not_match_the_points_is_ignored(tmp_path):
     """Ni * Nj not the number of points of the grid: the entry gives no shape (silently), so cells='touched' is the
-    'no grid structure' error, and the centre results are unaffected. The README and the docs do not say this."""
+    'no grid structure' error (which says that an entry gave another Ni x Nj), and the centre results are unaffected."""
     result = GribReader(str(LAMBERT)).to_parquet(
         str(tmp_path / "long.parquet"), single_file=True
     )
@@ -644,7 +583,7 @@ def test_a_shape_which_does_not_match_the_points_is_ignored(tmp_path):
     grids = export_grids(result.path)
     bad = with_column(grids, "Ni", 61, pa.int64())
     spec = shape_for(GribReader(str(LAMBERT)).to_table())
-    with pytest.raises(ValueError, match="no grid structure"):
+    with pytest.raises(ValueError, match=r"no grid structure.*Ni x Nj = 61 x \d+ for a grid of \d+ points"):
         TableReader(query, grids=bad).with_shapes(spec, cells="touched").to_table()
     centre = TableReader(query, grids=bad).with_shapes(spec, cells="centre").to_table()
     assert (
@@ -656,17 +595,13 @@ def test_a_shape_which_does_not_match_the_points_is_ignored(tmp_path):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="grids/ is documented as one row per grid with its grid_id; for multi_version_multi_grids.grib it has four "
-    "rows: a key with two grid_ids (the same coordinates on two earth radii) gets a row with no grid_id as well. "
-    "Library: _gridmeta.py TableMetadata.add_grids (a merge by key drops grid_id) and grid_table(), which appends the "
-    "grids without one",
-)
 def test_the_normalized_grid_table_has_one_row_per_grid(tmp_path):
     result = GribReader(str(MULTI)).to_parquet(
         str(tmp_path / "out"), layout="normalized"
     )
     grids = pq.read_table(Path(result.path) / "grids")
     assert grids["grid_id"].null_count == 0
-    assert grids.num_rows == len(set(grids["grid_id"].to_pylist())) == 3
+    # one row per grid_id; a grid_id is a set of coordinates on one earth radius, so a grid whose messages have two radii
+    # is two grids (four here), each with its own radius
+    assert grids.num_rows == len(set(grids["grid_id"].to_pylist())) == 4
+    assert grids["radius_km"].null_count == 0

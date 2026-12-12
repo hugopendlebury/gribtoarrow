@@ -1178,6 +1178,7 @@ class TableReader(_BaseReader[TableField]):
             order = pc.sort_indices(ids)  # stable: the rows of a field keep their order
             table = table.take(order).combine_chunks()
             ids = ids.take(order)
+        self._check_points_once(table, ids, group, normalized)
         found = pc.value_counts(ids).to_pylist() if n else []
         counts = [c["counts"] for c in sorted(found, key=lambda c: c["values"])]
         starts = [0] * len(counts)
@@ -1226,6 +1227,39 @@ class TableReader(_BaseReader[TableField]):
         self._field_grid = [None] * len(self._bounds)
         self._located_cache.clear()
         self._loaded = frozenset(table.column_names)
+
+    def _check_points_once(self, table: pa.Table, ids: pa.Array, group: Sequence[str], normalized: bool) -> None:
+        """A field holds each point of its grid at most once. Messages which repeat an identity (and, in a long table,
+        the grid: its coordinates are the grid) would be merged into one field and rows lost or invented, so a table
+        where that happens is an error. A table with a ``message_id`` column is never merged: it is a field's identity.
+        Not checked with ``field_by=`` (the user's grouping may merge fields on purpose) or without identifying columns."""
+        if table.num_rows == 0 or "message_id" in group or self._field_by_arg is not None or not self._group:
+            return  # (field_by= is the user's own grouping: it may merge fields on purpose; no columns: one field)
+        if normalized:
+            where = [_as_int(table.column("point"))]
+        else:
+            where = [_plain(table.column(self._lat_name)).combine_chunks(), _plain(table.column(self._lon_name)).combine_chunks()]
+        key = ids
+        for part in where:
+            encoded = pc.dictionary_encode(part, null_encoding="encode")
+            if isinstance(encoded, pa.ChunkedArray):
+                encoded = encoded.combine_chunks()
+            key = pc.dictionary_encode(
+                pc.add(pc.multiply(key, len(encoded.dictionary)), encoded.indices.cast(pa.int64()))
+            ).indices.cast(pa.int64())
+        counts = pc.value_counts(key)
+        repeated = pc.greater(counts.field("counts"), 1)
+        extra = pc.sum(pc.subtract(counts.field("counts"), 1)).as_py()
+        if not extra:
+            return
+        first = pc.index(key, pc.filter(counts.field("values"), repeated)[0]).as_py()
+        identity = ", ".join(f"{name}={_plain(table.column(name))[first].as_py()!r}" for name in group)
+        raise ValueError(
+            f"{extra} rows of the table repeat a point of their field: messages (or rows) with the same identity "
+            f"({identity}) on the same grid are merged into one field, and one of the two would be lost. Keep the "
+            "'message_id' column in the table (a query must select it), or pass field_by= columns which tell the "
+            "messages apart."
+        )
 
     def _message_metadata(self) -> None:
         """The reference time and the member of the fields which the table has no column for, from the ``message_id`` of
@@ -1493,9 +1527,15 @@ class TableReader(_BaseReader[TableField]):
             unstructured = [g for g in self._all_grids() if g.axes is None and len(g.shape) != 2]
             if unstructured:
                 self._shapes = None
+                mismatched = [
+                    f"an entry gives Ni x Nj = {g.info.ni} x {g.info.nj} for a grid of {g.size} points"
+                    for g in unstructured
+                    if g.info is not None and g.info.ni is not None and g.info.nj is not None and g.info.shape(g.size) is None
+                ]
+                hint = f" ({'; '.join(dict.fromkeys(mismatched))}: an entry which does not match the points is ignored)" if mismatched else ""
                 raise ValueError(
                     f"cells={cells!r} needs a regular lat / lon grid or the (nj, ni) shape of the grid, but the table "
-                    f"has no grid structure for {len(unstructured)} of its {len(self._grids)} grids (not a complete, "
+                    f"has no grid structure for {len(unstructured)} of its {len(self._grids)} grids{hint} (not a complete, "
                     "uniform lat x lon grid in row order: curvilinear, reduced, cropped or unordered, and no shape "
                     "recorded for it). Pass grid_shape=(nj, ni) if the rows of the grid are in that order (an export "
                     "made by this version of gribtoarrow records the shape of its grids in its Parquet metadata, "

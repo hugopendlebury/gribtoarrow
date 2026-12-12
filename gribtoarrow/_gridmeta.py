@@ -247,6 +247,8 @@ class TableMetadata:
         self.grids: dict[str, GridInfo] = {}
         self.by_id: dict[int, GridInfo] = {}
         self.messages: dict[int, MessageInfo] = {}
+        #: the keys of entries which have no ``grid_id`` (long exports): the rows of `grid_table` which are keyed
+        self._key_only: set[str] = set()
         for part in parts:
             if not part:
                 continue
@@ -266,13 +268,17 @@ class TableMetadata:
                 self.messages[mid] = info_m if known_m is None else _agree(known_m, info_m)
 
     def add_grids(self, infos: Iterable[GridInfo]) -> None:
-        """Adds entries of grids; those which name the same grid (by key, by ``grid_id``) are merged field by field,
-        a field they disagree on becoming unknown."""
+        """Adds entries of grids; those which name the same grid (by ``grid_id`` if they have one, else by key) are
+        merged field by field, a field they disagree on becoming unknown."""
         for info in infos:
             if info.key is not None:
                 known = self.grids.get(info.key)
                 self.grids[info.key] = info if known is None else _agree(known, info)
+                if info.grid_id is None:
+                    self._key_only.add(info.key)
             if info.grid_id is not None:
+                # an entry with a grid_id is that grid's: two grids may share coordinates (a key), and then the
+                # entry of the key is what they agree on, not a grid of its own
                 known = self.by_id.get(info.grid_id)
                 self.by_id[info.grid_id] = info if known is None else _agree(known, info)
 
@@ -281,6 +287,7 @@ class TableMetadata:
         knows wins, the others are ``self``'s. (Messages are ``self``'s.) ``self`` is not changed."""
         merged = TableMetadata()
         merged.grids, merged.by_id, merged.messages = dict(self.grids), dict(self.by_id), dict(self.messages)
+        merged._key_only = self._key_only | top._key_only
         for key, info in top.grids.items():
             base = merged.grids.get(key)
             merged.grids[key] = info if base is None else _over(base, info)
@@ -293,7 +300,7 @@ class TableMetadata:
         """The entries of the grids as the grid table (`grid_table`): one row per grid, by ``grid_id`` if the entries
         have one (a normalized export), else by key. ``with_id``: force the ``grid_id`` column on or off."""
         infos = [self.by_id[i] for i in sorted(self.by_id)]
-        infos += [g for _, g in sorted(self.grids.items(), key=lambda kv: kv[0]) if g.grid_id is None]
+        infos += [g for k, g in sorted(self.grids.items(), key=lambda kv: kv[0]) if k in self._key_only]
         return grid_table(infos, bool(self.by_id) if with_id is None else with_id)
 
     @staticmethod

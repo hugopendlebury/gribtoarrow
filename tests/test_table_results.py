@@ -223,13 +223,15 @@ def test_runs_and_members_stay_apart_without_message_id(tmp_path, layout):
         else:
             values, grid, grids = parts(result.path)
             reader = open_table(values=without(values, "message_id"), grid=grid, grids=grids)
+        if source == MULTI:
+            # messages with the same keys (on one grid, or on two grids of a long table) cannot be told apart
+            # without message_id: an error, not rows lost
+            with pytest.raises(ValueError, match="repeat a point of their field"):
+                keys_of(reader)
+            continue
         assert keys_of(reader) == {
             (m.variable, m.reference_time, m.get_perturbation_number()) for m in GribReader(str(source))
         }
-        if source == MULTI:
-            # (the same keys on two grids of the file merge into one field without message_id; the members stay apart)
-            assert {f.member for f in reader} == {1, 2}
-            continue
         assert len(reader) == count(source) == 4
         got = located(reader, expected)
         want = located(GribReader(str(source)), expected)
@@ -243,13 +245,9 @@ def test_runs_and_members_stay_apart_without_message_id(tmp_path, layout):
 def test_where_by_run_and_member(tmp_path):
     result = export(GribReader(str(MULTI)), tmp_path, "long", identity_columns=True)
     table = without(stripped(pq.read_table(result.path)), "message_id")
-    members = TableReader(table).where(modelNo=2)
-    assert {f.member for f in members} == {2}
-    when = datetime.datetime(2024, 3, 15)
-    first = TableReader(table).where(forecast_date=when, modelNo=1)
-    assert {f.member for f in first} == {1}
-    assert fields(first) + fields(members) == len(TableReader(table)) == 4
-    assert fields(TableReader(table).where(forecast_date=datetime.datetime(2000, 1, 1))) == 0
+    # the messages of MULTI repeat identities: the fields cannot be built without message_id
+    with pytest.raises(ValueError, match="repeat a point of their field"):
+        TableReader(table).where(modelNo=2).to_table()
     both = two_runs(tmp_path)
     result = export(GribReader(str(both)), tmp_path, "single_file", identity_columns=True)
     reader = TableReader(without(stripped(pq.read_table(result.path)), "message_id")).where(

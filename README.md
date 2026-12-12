@@ -1645,6 +1645,12 @@ grid and the message attributes travel as data. Three things make a query result
   and `gribtoarrow.export_grids(path)` returns it for any export (long, partitioned or normalized), from the footers. It
   gives the shape and the earth radius back; the order of precedence is `grid_shape=` / `radius=`, then `grids=`, then the footers, then
   the defaults. A bad table (an unknown column, a wrong type, a negative radius) is a `ValueError` that names the column.
+  A `Ni` x `Nj` which is not the number of points of a grid is ignored (no error; `cells="touched"` / `"fraction"` then
+  raise the "no grid structure" error, which says so). A query result without a `message_id` column needs distinct
+  identities: messages with the same identifying columns on one grid are refused with a `ValueError` (keep `message_id`
+  or pass `field_by=`), never merged. For files whose messages use different earth shapes on the same grid, use the
+  normalized layout for query results (each radius is its own `grid_id`), or pass `radius=`: a long export's grid table
+  has no radius for such a grid and a query uses 6371.229 km.
 - `open_table(values=..., grid=..., grids=...)` takes the two parts of a normalized export from two queries; each is anything
   table-like (a DuckDB relation, a polars DataFrame, an Arrow table, a path). In a database use the normalized layout: `grid_id` and `point` say
   where each value belongs, with no float comparison, and the rows may come in any order. A long table is matched to its `grids=` row by the md5

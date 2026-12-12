@@ -94,9 +94,12 @@ columns there:
   works on a partitioned export.
 - `TableReader` uses such columns: they keep runs and members apart (also without a `message_id` column), fill the
   `forecast_date` / `modelNo` columns of the results, and work in `where(forecast_date=..., modelNo=...)`.
-  The fields of a table without `message_id` are the distinct values of the identifying columns, so two messages with
-  the same values of all of them (the same parameter, level, step, run and member on two grids of one file) are one
-  field; `message_id` or, in the normalized layout, `grid_id` keeps them apart.
+  The fields of a table without `message_id` are the distinct values of the identifying columns (and, in the
+  normalized layout, of `grid_id`). A field holds each point of its grid once, so two messages with the same values
+  of all of them (the same parameter, level, step, run and member, on one grid, or on two grids of a long table, whose
+  grid is its coordinates) cannot be told apart: the table is refused with a `ValueError` which names the identity and
+  the number of repeated rows, instead of rows being lost or invented. Keep `message_id` in the query, or pass
+  `field_by=` columns which tell the messages apart (an explicit `field_by=` is the user's grouping and is not checked: it may merge fields on purpose). `GribReader` warns about such files.
 - Cost: nearly nothing in Parquet (see "Space"); one value per row in a row-oriented database.
 
 ### 2. A grid table: `grids=`
@@ -125,10 +128,19 @@ The grid attributes go in a small table, one row per grid, which can live next t
   metadata, which wins over the defaults. A null in the grid table is no answer: the footers' value for that field is used.
   The grid table's radius of a grid also wins over the footers' radius of a message on it. A regular lat / lon grid keeps the
   axes recovered from its coordinates, as before.
+- **`Ni` x `Nj` which is not the number of points of the grid** is ignored, silently: the entry gives no shape (the
+  centre results are unaffected; `cells="touched"` / `"fraction"` on a grid with no other structure raise the "no grid
+  structure" `ValueError`, which says that an entry gave another `Ni x Nj` for the grid of that many points).
+- **A grid whose messages have different earth radii.** A normalized export gives each earth radius of a set of
+  coordinates its own `grid_id` (and so its own row in `grids/` with its radius), so the normalized query
+  (`open_table(values=, grid=, grids=)`) gives GRIB's distances. A long export's grid table is keyed by the
+  coordinates, so a key with two radii has no radius (null) and a query, which has no footers either, uses 6371.229 km for
+  every message of it. For files whose messages use different earth shapes on the same grid use the normalized layout
+  for query results, or pass `radius=`.
 - **Duplicate rows** (the same `grid_id` or `key` twice) are merged as the footers of several files are: field by field, a
   field they disagree on being unknown.
 - The export writes it: `to_parquet(layout="normalized")` adds the grid table as one small Parquet file,
-  `grids/grids.parquet`, next to `grid/` and `values/` (one row per grid, the entries of the footers, which are still
+  `grids/grids.parquet`, next to `grid/` and `values/` (one row per `grid_id`, the entries of the footers, which are still
   written). `open_table(directory)` reads the footers as before and does not need `grids/`; `grids/` is not part of the
   data, so an export without it (from before) works, `pq.read_table(directory + "/values")` is unchanged, and a directory
   is still normalized when it has `grid/` and `values/`.
