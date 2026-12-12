@@ -180,6 +180,7 @@ class FieldReader(Protocol[_F_co]):
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
         missing: Missing | None = None,
+        identity_columns: bool = False,
     ) -> pa.Table: ...
 
     def to_parquet(
@@ -206,4 +207,5 @@ class FieldReader(Protocol[_F_co]):
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
         missing: Missing | None = None,
+        identity_columns: bool = False,
     ) -> ParquetResult: ...

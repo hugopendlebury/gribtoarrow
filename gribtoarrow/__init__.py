@@ -51,7 +51,7 @@ from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
 from ._settings import Setting, get_defaults, set_defaults, settings
 from ._summary import Summary
-from ._table import TableField, TableReader, open_table
+from ._table import TableField, TableReader, export_grids, open_table
 from ._table_requirements import TableCheck
 from ._thermo import (
     apparent_temperature,
@@ -120,6 +120,7 @@ __all__ = [
     "ZarrField",
     "ZarrReader",
     "column_names",
+    "export_grids",
     "get_column_names",
     "geometry",
     "get_longitudes",

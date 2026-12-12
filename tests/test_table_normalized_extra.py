@@ -29,7 +29,7 @@ def canon(table: pa.Table) -> pa.Table:
     return table.sort_by([(name, "ascending") for name in table.column_names])
 
 
-def add_tag(directory, skip=("grid",)):
+def add_tag(directory, skip=("grid", "grids")):
     """A column ``tag`` (from ``step``) in every Parquet file of ``directory`` but those of ``skip``: a column which
     the export does not write, so that ``keep=`` can carry it."""
     for root, _, names in os.walk(directory):

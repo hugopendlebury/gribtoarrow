@@ -58,7 +58,10 @@ def same(a: pa.Table, b: pa.Table, *, distance_tolerance=1e-6, idw=False):
         if idw and name == "value":
             assert a[name].null_count == b[name].null_count
             diff = pc.max(pc.abs(pc.subtract(a[name], b[name]))).as_py()
-            assert diff is None or diff <= 1e-9
+            # relative to the values: the weighted sum follows the order of equal distances (a few hundred ulps of
+            # an 8997 value is 1.2e-9 on Windows)
+            scale = pc.max(pc.abs(a[name])).as_py() or 1.0
+            assert diff is None or diff <= 1e-12 * scale
             continue
         assert a[name].equals(b[name]), name
 
