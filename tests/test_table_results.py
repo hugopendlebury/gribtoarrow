@@ -548,7 +548,8 @@ def test_two_parts_equal_the_directory(tmp_path, source):
     table = GribReader(str(source)).to_table()
     values, grid, grids = parts(result.path)
     wanted = results(lambda: open_table(result.path), table)
-    assert open_table(values=values, grid=grid, grids=grids).to_table().equals(open_table(result.path).to_table())
+    # (rows sorted: the order of the files, so of the fields, differs between operating systems)
+    assert canon(open_table(values=values, grid=grid, grids=grids).to_table()).equals(canon(open_table(result.path).to_table()))
     for a, b in zip(wanted, results(lambda: open_table(values=values, grid=grid, grids=grids), table)):
         assert a.equals(b)
     # without grids= a regular grid gives the same shapes (not the distances: its radius is in the footers); any other
