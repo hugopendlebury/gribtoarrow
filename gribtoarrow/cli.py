@@ -29,6 +29,8 @@ import pyarrow.parquet as pa_parquet
 from pyarrow import feather
 
 import gribtoarrow
+from gribtoarrow._filter import FilterError
+from gribtoarrow._view import TableView
 
 EXIT_OK = 0
 EXIT_ERROR = 1  # anything else: an output problem, an unexpected error
@@ -455,6 +457,69 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _split_columns(text: str) -> list[str]:
+    """The names of a comma separated --columns value (blanks around a name are ignored)."""
+    names = [name.strip() for name in text.split(",")]
+    if not all(names):
+        raise ValueError("empty column name in the list")
+    return names
+
+
+def _check_view_columns(text: str, values: bool) -> None:
+    """Validate --columns against the columns the view will have, without reading anything. Raises a usage error."""
+    try:
+        names = _split_columns(text)
+        schema = _CONVERT_SCHEMA if values else _info_schema([])
+        for name in names:
+            if not values and name not in schema.names and name in _CONVERT_SCHEMA.names:
+                raise ValueError(f"unknown column {name!r} (available with --values)")
+        TableView(schema.empty_table()).select_columns(names)
+    except ValueError as error:
+        raise _usage(f"--columns: {error}") from error
+
+
+def _cmd_view(args: argparse.Namespace) -> int:
+    selection = parse_where(args.where)
+    for path in args.inputs:
+        _open(path, selection)  # a missing or unreadable input is reported before anything else
+    if args.columns is not None:
+        _check_view_columns(args.columns, args.values)  # before the Textual check: bad names are reported without it
+    try:
+        import textual  # noqa: F401
+    except ImportError as error:
+        raise CliError(
+            "the terminal browser needs Textual: pip install 'gribtoarrow[tui]'",
+            code="missing_extra",
+            status=EXIT_ERROR,
+        ) from error
+    if args.values:
+        tables = [
+            _read(path, lambda: _open(path, selection).to_table())
+            for path in args.inputs
+        ]
+        table = _combine(args.inputs, tables)
+    else:
+        table = pa.concat_tables(
+            [_info_table(path, selection, []) for path in args.inputs],
+            promote_options="permissive",
+        )
+    _check_match(table.num_rows, args)
+    table = _apply_limit(table, args.limit)
+    try:
+        view = TableView(table, filter=args.filter)
+    except FilterError as error:
+        raise _usage(f"--filter: {error}") from error
+    if args.columns is not None:
+        try:
+            view = view.select_columns(_split_columns(args.columns))
+        except ValueError as error:
+            raise _usage(f"--columns: {error}") from error
+    from ._browse import browse
+
+    browse(view)
+    return EXIT_OK
+
+
 def _fields_kept(paths: Sequence[str], selection: dict[str, Any]) -> int:
     """How many fields the selection keeps, over all inputs. Reads the headers only, no values."""
     return sum(
@@ -763,6 +828,35 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"exit {EXIT_WARNING} when the summary has a warning (a note does not count)",
     )
     summary.set_defaults(handler=_cmd_summary)
+
+    view = commands.add_parser(
+        "view",
+        help="browse the fields (or the decoded values) of GRIB files in an interactive terminal table",
+        description="Opens a terminal browser: scroll, filter with / and sort with s / S. By default one row per "
+        "field (headers only, like info); --values browses the decoded values. Needs pip install 'gribtoarrow[tui]'.",
+    )
+    _add_inputs(view)
+    _add_where(view)
+    _add_limit(view)
+    view.add_argument(
+        "--values",
+        action="store_true",
+        help="browse the decoded values (one row per grid point, like convert) instead of one row per field",
+    )
+    view.add_argument(
+        "--filter",
+        metavar="EXPR",
+        help="the filter to start with, e.g. --filter 'level > 500 and variable == \"t\"'",
+    )
+    view.add_argument(
+        "--columns",
+        metavar="a,b,c",
+        help="the columns to show at the start, in this order (comma separated); press c in the browser to change them. "
+        "The default view has one row per message with the columns file, field, variable, level_type, level, step, "
+        "start_step, step_type, valid_time, reference_time, member, units and grid_id. The decoded columns (shortName, "
+        "typeOfLevel, Latitudes, Longitudes, Values, ...) need --values",
+    )
+    view.set_defaults(handler=_cmd_view)
 
     convert = commands.add_parser(
         "convert",

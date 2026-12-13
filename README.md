@@ -182,6 +182,21 @@ Each row has the location's own columns (plus a `surrogate_key`), then `paramete
 the `distance` (km) to the chosen grid point, `nearestlatitude`, `nearestlongitude` and `value`. On the HRRR file above, London
 is outside the HRRR grid, so it is dropped.
 
+### Browse a table in the terminal
+
+```python
+ds = gribtoarrow.open("forecast.grib2")
+ds.browse()        # scroll, filter ("/": level > 500 and shortName == 't') and sort ("s" / "S") millions of rows
+                   # "c" picks the columns, "H" hides one, "[" / "]" move it; ds.browse(columns=["Values"]) starts with a few
+```
+
+```
+pip install 'gribtoarrow[tui]'
+gribtoarrow view forecast.grib2 --values --filter "Values > 280" --columns shortName,Values
+```
+
+See [docs/browsing.md](docs/browsing.md) for the filter syntax, the keys and `TableView`.
+
 ### Latitude and longitude
 
 One rule normalises the coordinates you pass in, `gribtoarrow.normalise_lonlat`. `with_locations` (GRIB and Zarr), the

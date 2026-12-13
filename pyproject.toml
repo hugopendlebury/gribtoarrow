@@ -36,6 +36,10 @@ grid = ["numpy"]
 xarray = ["xarray>=2023.1", "numpy"]
 # Field.to_geotiff()
 geotiff = ["rasterio>=1.3", "numpy"]
+# gribtoarrow view / reader.browse(): the terminal table browser
+tui = ["textual>=1.0"]
+# the notebook table widget (a later phase)
+notebook = ["anywidget>=0.9"]
 
 [dependency-groups]
 dev = [
@@ -119,6 +123,10 @@ python-version = "3.10"
 [tool.ty.src]
 # `uv run ty check` checks the package and the typing example (which exercises the public API as a user would)
 include = ["gribtoarrow", "tests/typing_example.py"]
+
+[tool.ty.analysis]
+# optional extras that CI does not install (the browser is tested where textual is present, skipped elsewhere)
+allowed-unresolved-imports = ["textual", "textual.**", "rich", "rich.**"]
 
 [tool.ty.rules]
 # warnings fail CI too (`ty check --error-on-warning`), these are made errors explicitly as a reminder
