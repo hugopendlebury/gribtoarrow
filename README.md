@@ -1703,7 +1703,8 @@ of `to_table()`; a database that renames them needs `AS` in the query.) A long t
   a wide table gives) is left to that test and reads everything. It is pushed only for the columns which identify the fields (the
   columns of `field_by`), because only those hold one value over the rows of a field, and not for a table which tells its fields apart
   by identity alone (no `message_id`, no `field_by=`), which is checked for repeated identities over all its rows. `reader.rows_read`,
-  `reader.scans` and `reader.index_rows` show what was read.
+  `reader.scans` and `reader.index_rows` show what was read, and `reader.windows_read` how many windows streaming passes read (0: the
+  table was read whole).
 - **Locations and shapes on a normalized export read only their points.** `to_table()` and `to_parquet()` (long layout, no H3) of
   `open_table("export/")` with `with_locations(...)` or `with_shapes(...)` read `grid/` (small) first, work out which points of each
   grid the results are made of (the nearest points, their candidates with `neighbours=` / `nearest="valid"` / `max_distance=`, the

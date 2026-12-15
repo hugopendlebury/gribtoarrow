@@ -964,11 +964,13 @@ from gribtoarrow import open_table
 path, stream, rows = sys.argv[1], sys.argv[2] == "1", int(sys.argv[3])
 reader = open_table(path, stream=stream)
 reader._window_rows = rows
-most, base = 0, pa.total_allocated_bytes()
-for field in reader:
+most, at, base = 0, 0, pa.total_allocated_bytes()
+for i, field in enumerate(reader):
     field.get_data()
-    most = max(most, pa.total_allocated_bytes() - base)
-print(most, reader.rows_read)
+    now = pa.total_allocated_bytes() - base
+    if now > most:
+        most, at = now, i
+print(most, reader.rows_read, reader.windows_read, at)
 """
 
     def peak(stream):
@@ -976,13 +978,15 @@ print(most, reader.rows_read)
             [sys.executable, "-c", script, str(tmp_path), "1" if stream else "0", str(POINTS)],
             capture_output=True, text=True, check=True,
         )
-        most, rows = done.stdout.split()[-2:]
-        return int(most), int(rows)
+        most, rows, windows, at = done.stdout.split()[-4:]
+        return int(most), int(rows), int(windows), int(at)
 
-    small, rows_read = peak(True)
-    whole, _ = peak(False)
+    small, rows_read, windows, at = peak(True)
+    whole, _, _, _ = peak(False)
+    # the pass streamed (one window a field), so a high peak below is memory held, not a fall back to a whole read
+    assert windows == fields, f"{windows} windows for {fields} fields: the pass did not stream"
     assert whole > total  # (the whole table, every column of it)
-    assert small * 4 < whole
+    assert small * 4 < whole, f"streamed peak {small} at field {at} of {fields}; whole table {whole}"
     assert rows_read == fields * POINTS
 
 

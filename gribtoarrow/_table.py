@@ -1135,6 +1135,8 @@ class TableReader(_BaseReader[TableField]):
         #: the rows of a dataset from which on a pass streams (``stream=None``), and the rows of a window
         self._stream_rows = _STREAM_ROWS
         self._window_rows = _WINDOW_ROWS
+        #: the windows of fields read by streaming passes (0: every pass read the table whole)
+        self.windows_read = 0
         #: private switch: push the ``where`` conditions and the points of the locations to the scan (results are the same)
         self._pushdown = True
         self._where_specs: list[tuple[str, Any]] = []
@@ -1897,6 +1899,7 @@ class TableReader(_BaseReader[TableField]):
                 total += runs[j][1]
                 j += 1
             state = self._build_state(rows.take(total), keys=keys[i:j], ranks=ranks, window=True, first=i)
+            self.windows_read += 1
             yield from self._fields_of(state)
             del state
             i = j
