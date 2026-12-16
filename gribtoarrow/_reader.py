@@ -1379,14 +1379,16 @@ class _BaseReader(Generic[_F]):
         """
         return self._summary_cached(None)
 
-    def browse(self, **kwargs: Any) -> None:
+    def browse(self, **kwargs: Any) -> Any:
         """
-        Open an interactive terminal browser on the decoded rows (``to_table(**kwargs)``): scroll, filter with ``/`` and
-        sort with ``s`` / ``S``. Needs ``pip install 'gribtoarrow[tui]'``.
+        Open an interactive browser on the decoded rows (``to_table(**kwargs)``). In a terminal: scroll, filter with
+        ``/`` and sort with ``s`` / ``S`` (needs ``pip install 'gribtoarrow[tui]'``). In a Jupyter notebook or marimo
+        it returns a table widget (needs ``pip install 'gribtoarrow[notebook]'``): put it last in a cell. ``ui``
+        (``"auto"``, ``"terminal"`` or ``"notebook"``), ``columns`` and ``filter`` are described in `browse`.
         """
         from ._browse import browse
 
-        browse(self, **kwargs)
+        return browse(self, **kwargs)
 
     def _summary_cached(self, limit: int | None) -> Summary:
         key = tuple(id(p) for p in self._predicates)

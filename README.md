@@ -195,7 +195,7 @@ pip install 'gribtoarrow[tui]'
 gribtoarrow view forecast.grib2 --values --filter "Values > 280" --columns shortName,Values
 ```
 
-See [docs/browsing.md](docs/browsing.md) for the filter syntax, the keys and `TableView`.
+See [docs/browsing.md](docs/browsing.md) for the filter syntax, the keys, `TableView` and the notebook widget (`gribtoarrow[notebook]`).
 
 ### Latitude and longitude
 

@@ -37,6 +37,7 @@ from ._derived import (
 )
 from ._longitudes import get_longitudes, longitudes, set_longitudes
 from ._names import column_names, get_column_names, set_column_names
+from ._notebook import table_widget
 from ._open import open, summarize
 from ._parquet import ParquetResult
 from ._precip import (
@@ -141,6 +142,7 @@ __all__ = [
     "set_longitudes",
     "shapes",
     "summarize",
+    "table_widget",
     "timezones",
     "rotate_wind",
     "wind",
