@@ -421,18 +421,37 @@ def _batches_of(
     the scan reads ahead little: batches of at most that many rows, decoded by the consuming thread as they are asked for
     (a scan with threads decodes ahead of a slow consumer without bound: the memory of a stream is a window, not the
     table)."""
-    if expression is not None:
-        dataset = dataset.filter(expression)
     if rows is None:
+        if expression is not None:
+            dataset = dataset.filter(expression)
         return iter(dataset.scanner(columns=list(columns)).to_batches())
     options: dict[str, Any] = {}
     if getattr(dataset, "format", None) is not None and dataset.format.default_extname == "parquet":
         # no buffering ahead of whole files: a row group at a time
         options["fragment_scan_options"] = getattr(_pads, "ParquetFragmentScanOptions")(pre_buffer=False)
+    size = max(1, min(rows, 131_072))
+    if "fragment_scan_options" in options and hasattr(dataset, "get_fragments"):
+        return _row_group_batches(dataset, list(columns), expression, size, options)
+    if expression is not None:
+        dataset = dataset.filter(expression)
     scanner = dataset.scanner(
-        columns=list(columns), batch_size=max(1, min(rows, 131_072)), batch_readahead=2, fragment_readahead=1, use_threads=False, **options
+        columns=list(columns), batch_size=size, batch_readahead=2, fragment_readahead=1, use_threads=False, **options
     )
     return iter(scanner.to_batches())
+
+
+def _row_group_batches(
+    dataset: _pads.Dataset, columns: list[str], expression: Any, size: int, options: dict[str, Any]
+) -> Iterator[pa.RecordBatch]:
+    """The batches of a Parquet dataset one row group at a time, in order: nothing of the next row group (or file) is read
+    before the consumer asks for it. A scanner over the whole dataset reads ahead of a slow consumer by an amount which
+    depends on the machine (a CI runner once held two files of a stream, 20 MB against 2.5 MB), so the memory of a stream
+    would not be a window."""
+    for fragment in dataset.get_fragments(filter=expression):
+        for group in fragment.split_by_row_group(filter=expression, schema=dataset.schema):
+            yield from group.to_batches(
+                schema=dataset.schema, columns=columns, filter=expression, batch_size=size, batch_readahead=1, use_threads=False, **options
+            )
 
 
 class _Source:
