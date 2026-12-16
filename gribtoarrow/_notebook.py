@@ -15,6 +15,8 @@ from collections.abc import Iterable, Sequence
 from importlib import resources
 from typing import Any
 
+import pyarrow as pa
+
 from ._filter import FilterError
 from ._view import TableView, make_view
 
@@ -196,7 +198,8 @@ def _build() -> type:
                     )
                 else:
                     view = view.select_columns(change["new"])
-            except (FilterError, ValueError) as error:
+            except (FilterError, ValueError, TypeError, NotImplementedError, pa.ArrowException) as error:
+                # (pyarrow cannot sort some types, such as lists: ArrowTypeError / ArrowNotImplementedError)
                 # a bad filter stays in its trait (the user is still typing it); the others go back
                 self._fail(str(error), None if trait == "filter" else trait)
                 return
@@ -221,7 +224,7 @@ def _build() -> type:
                 return
             try:
                 start, stop = int(content["start"]), int(content["stop"])
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 return
             start = max(0, min(start, self._view.num_rows))
             stop = max(start, min(stop, start + _MAX_ROWS, self._view.num_rows))

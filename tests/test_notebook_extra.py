@@ -237,23 +237,14 @@ def test_a_sort_key_without_a_direction_sets_the_error_and_reverts(anywidget):
     assert widget.sort == [["level", "ascending"]] and widget.version == version
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="_notebook.py _on_message: int(math.inf) raises OverflowError, which the handler does not catch",
-)
 def test_an_infinite_stop_is_ignored_not_raised(sent, anywidget):
     widget = gribtoarrow.table_widget(small_table())
     widget._on_message(
         widget, {"type": "rows", "start": 0, "stop": math.inf, "request": 1}, []
     )
-    assert len(sent) == 1 and len(sent[0]["cells"]) == 6
+    assert sent == []  # a malformed request, like a nan start: no reply, no exception in the comm handler
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="_notebook.py _apply: only FilterError and ValueError are caught, so pyarrow's ArrowTypeError for a list column escapes the trait handler",
-)
 def test_a_header_sort_on_a_list_column_sets_the_error(anywidget):
     widget = gribtoarrow.table_widget(odd_types_table())
     widget.sort = [["items", "ascending"]]
