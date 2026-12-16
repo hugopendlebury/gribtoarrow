@@ -1707,7 +1707,43 @@ reader = gribtoarrow.open_table(values=values, grid=grid, grids=grids)
 of `to_table()`; a database that renames them needs `AS` in the query.) A long table works the same with
 `open_table(query_result, grids=export_grids("export/"))`.
 
-Not there yet (later phases of issue #43): filter pushdown and streaming.
+**Large inputs.** `where`, locations and the reading itself are pushed down to the scan, so a big export is not read whole:
+
+- **`where` is a filter of the scan.** `where(variable="2t", valid_time=slice(a, b))` becomes a `pyarrow.dataset` filter on the columns
+  which hold those properties (scalar, `None`, list / tuple / set, half-open `slice`, timezone aware datetimes as naive UTC, numbers
+  whatever the stored type, dictionary columns, the v1 or legacy column names, raw keys such as `parameterId`). Parquet row groups
+  that can not match are skipped, and with a hive partitioned export (`to_parquet(partition_by=...)`) the other directories are never
+  opened. The per-field test of `where` still runs on what is read, so the filter can only read more than needed, never select
+  differently; a condition it can not state exactly (a key which is not a column, `step_type`, a text for a number, a key the mapping of
+  a wide table gives) is left to that test and reads everything. It is pushed only for the columns which identify the fields (the
+  columns of `field_by`), because only those hold one value over the rows of a field, and not for a table which tells its fields apart
+  by identity alone (no `message_id`, no `field_by=`), which is checked for repeated identities over all its rows. `reader.rows_read`,
+  `reader.scans` and `reader.index_rows` show what was read, and `reader.windows_read` how many windows streaming passes read (0: the
+  table was read whole).
+- **Locations and shapes on a normalized export read only their points.** `to_table()` and `to_parquet()` (long layout, no H3) of
+  `open_table("export/")` with `with_locations(...)` or `with_shapes(...)` read `grid/` (small) first, work out which points of each
+  grid the results are made of (the nearest points, their candidates with `neighbours=` / `nearest="valid"` / `max_distance=`, the
+  points of a shape for every `cells=`), and then read from `values/` only the rows of those points. A field which has none of them is
+  still there, with null values. The results are the same as with the whole table; `rows_read` is a few rows per field instead of a
+  whole grid. A whole-grid read (`field.get_data()`, iterating the fields, `to_table()` without locations) reads everything.
+  The long layout has no such pushdown: the grid of a field *is* its coordinates (the md5 of all of them, the regular axes inferred
+  from them), so every point of every field is needed; use the normalized layout for big inputs which you query at points.
+- **Streaming.** A Parquet path or dataset of 10 million rows or more is read a window of fields at a time (about a million rows) when
+  you iterate, `map` or `to_parquet`, instead of holding the table: a first pass reads the identifying columns to find the fields (and
+  which rows are each field's), then each window of consecutive fields is read when it is reached, decoded by the consuming thread
+  (so a slow consumer does not make the scan run ahead). Memory is a window plus the results you keep; `to_table()` still builds its
+  whole result. `stream=True` forces it, `stream=False` forbids it, and each pass over a dataset reads it again. It needs the rows of
+  a field to be contiguous (what `to_parquet` writes, and a query with `ORDER BY message_id`); otherwise the table is read whole as
+  before. `TableField` objects keep their window alive, so `list(reader)` still holds everything.
+- **One-shot inputs.** A `RecordBatchReader`, a scanner or an object with `__arrow_c_stream__` (a DuckDB relation, a polars frame) is
+  read whole and kept, unless you say `stream=True` that its rows are grouped by field (`... ORDER BY message_id`). Then it is
+  consumed in one pass, a window of fields at a time, and a second pass raises `RuntimeError` (it is gone). A stream which is not
+  grouped raises a `ValueError` telling you to sort it. Without `stream=True` nothing changes: ungrouped streams work, and are read whole.
+
+Still read in full: an in-memory table (it is filtered in memory, not streamed), `len(reader)` and `with_shapes(cells="touched" | "fraction")`
+on a long table (they need the grids of every field, whatever `where` keeps; a normalized export reads one column of `values/` for
+that), a long-layout table with locations, and any table whose fields are not contiguous. Corrupt rows of fields that `where` or the
+points leave out are not read, so they raise nothing.
 
 ### Export a whole file to Parquet with low memory use
 
