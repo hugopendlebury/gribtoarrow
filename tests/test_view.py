@@ -378,3 +378,18 @@ def test_select_columns_is_immutable(table):
     assert picked.columns == ["name"]
     assert picked.sort_keys == view.sort_keys
     assert picked.num_rows == view.num_rows
+
+
+def test_sorted_by_sets_replaces_and_removes_the_keys():
+    table = pa.table({"a": [2, 1, 2, 1], "b": [1, 2, 3, 4]})
+    view = TableView(table).sorted_by([("a", "ascending"), ("b", "descending")])
+    assert view.sort_keys == (("a", "ascending"), ("b", "descending"))
+    assert view.window(0, 4)["b"].to_pylist() == [4, 2, 3, 1]
+    assert view.sorted_by([]).sort_keys == ()
+    assert view.sorted_by([]).window(0, 4)["b"].to_pylist() == [1, 2, 3, 4]
+    with pytest.raises(ValueError, match="unknown column"):
+        view.sorted_by([("c", "ascending")])
+    with pytest.raises(ValueError, match="once"):
+        view.sorted_by([("a", "ascending"), ("a", "descending")])
+    with pytest.raises(ValueError, match="sort order"):
+        view.sorted_by([("a", "up")])
