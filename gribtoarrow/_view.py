@@ -21,7 +21,7 @@ from ._filter import FilterError, compile_filter
 
 pc: Any = _pc  # the functions of pyarrow.compute are generated at import time, invisible to type checkers
 
-__all__ = ["TableView"]
+__all__ = ["TableView"]  # (make_view is shared by the terminal browser and the widget)
 
 #: rows shown at each end by ``repr`` and in notebooks
 _PREVIEW_ROWS = 5
@@ -275,6 +275,18 @@ class TableView:
             keys = (key,)
         return self._derive(self._filter_text, keys)
 
+    def sorted_by(self, keys: Iterable[tuple[str, str]]) -> TableView:
+        """
+        A view sorted by these ``(column, "ascending" | "descending")`` keys, the main key first (an empty sequence
+        removes the sort). Raises ValueError for an unknown or repeated column or a bad direction.
+        """
+        keys = tuple((name, _direction(order)) for name, order in keys)
+        for name, _ in keys:
+            self._check_column(name)
+        if len({name for name, _ in keys}) != len(keys):
+            raise ValueError("a column can only be a sort key once")
+        return self._derive(self._filter_text, keys)
+
     # rows -----------------------------------------------------------------------------------------------------------
 
     def _visible(self) -> pa.Table:
@@ -357,6 +369,12 @@ class TableView:
             ]
         return "\n".join(lines)
 
+    def widget(self, **kwargs: Any) -> Any:
+        """The interactive notebook widget on this view: ``gribtoarrow.table_widget(self, **kwargs)``."""
+        from ._notebook import table_widget
+
+        return table_widget(self, **kwargs)
+
     def _repr_html_(self) -> str:
         head, tail, hidden = self._preview()
         esc = html.escape
@@ -380,6 +398,39 @@ class TableView:
             f"<div><p>{esc(self._description())}</p><table><thead>{row(names, 'th')}{types}</thead>"
             f"<tbody>{''.join(body)}</tbody></table></div>"
         )
+
+
+def make_view(
+    data: Any,
+    *,
+    columns: Sequence[str] | None = None,
+    filter: str | None = None,
+    sort: Iterable[tuple[str, str]] = (),
+    to_table_kwargs: dict[str, Any] | None = None,
+) -> TableView:
+    """
+    The `TableView` that ``browse`` and ``table_widget`` show: ``data`` may be a view, a table-like or a gribtoarrow
+    reader (decoded with ``to_table(**to_table_kwargs)``). Extra keyword arguments are only valid for a reader.
+    """
+    kwargs = to_table_kwargs or {}
+    if isinstance(data, TableView):
+        if kwargs:
+            raise TypeError("keyword arguments are only used when browsing a reader")
+        view = data
+    elif callable(getattr(data, "to_table", None)):
+        view = TableView(data.to_table(**kwargs))
+    else:
+        if kwargs:
+            raise TypeError("keyword arguments are only used when browsing a reader")
+        view = TableView(data)
+    if filter is not None:
+        view = view.filtered(filter)
+    sort = tuple(sort)
+    if sort:
+        view = view.sorted_by(sort)
+    if columns is not None:
+        view = view.select_columns(columns)
+    return view
 
 
 def _direction(order: str | bool) -> str:

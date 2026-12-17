@@ -38,7 +38,7 @@ xarray = ["xarray>=2023.1", "numpy"]
 geotiff = ["rasterio>=1.3", "numpy"]
 # gribtoarrow view / reader.browse(): the terminal table browser
 tui = ["textual>=1.0"]
-# the notebook table widget (a later phase)
+# gribtoarrow.table_widget / reader.browse() in a Jupyter or marimo notebook
 notebook = ["anywidget>=0.9"]
 
 [dependency-groups]
@@ -82,7 +82,7 @@ wheel.packages = ["gribtoarrow"]
 wheel.py-api = "cp312"
 cmake.version = ">=3.26"
 build-dir = "build/{wheel_tag}"
-sdist.include = ["tests/*.py", "tests/data/zarr/**", "tests/data/shapes/**"]
+sdist.include = ["tests/*.py", "tests/js/*.mjs", "tests/data/zarr/**", "tests/data/shapes/**"]
 sdist.exclude = ["tests/*.grib", "tests/10times*", "temp_*", "*.ipynb", "dist", "build", "docs/images"]
 
 # eccodes + libaec are built by scripts/build_eccodes.sh. No Arrow libraries are linked (data is exchanged
@@ -126,7 +126,7 @@ include = ["gribtoarrow", "tests/typing_example.py"]
 
 [tool.ty.analysis]
 # optional extras that CI does not install (the browser is tested where textual is present, skipped elsewhere)
-allowed-unresolved-imports = ["textual", "textual.**", "rich", "rich.**"]
+allowed-unresolved-imports = ["textual", "textual.**", "rich", "rich.**", "anywidget", "anywidget.**", "traitlets", "traitlets.**"]
 
 [tool.ty.rules]
 # warnings fail CI too (`ty check --error-on-warning`), these are made errors explicitly as a reminder
