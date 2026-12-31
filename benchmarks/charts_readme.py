@@ -24,21 +24,19 @@ FILES = ["GFS 0.25°", "HRRR Lambert", "Multi-grid\nGRIB1 + GRIB2", "Regular +\n
 # --- data -------------------------------------------------------------------------------------------------------------
 # "Metadata scan" table (run 2): wall s, one process
 META = {"gribtoarrow": [0.58, 0.78, 0.84, 0.49], "xarray": [1.87, 18.98, 20.91, 111.0]}
-# "Parallel decoding (1-8 workers)": best wall s of each tool, full decode -> Parquet and 100,000 locations -> Parquet.
-# gribtoarrow: map, 8 threads writing part files (what to_parquet does). xarray: best of sequential / dask threads /
-# dask processes (mixed: no-dask eager run from "xarray: chunks and memory", Dask did not help and needed 7-8.5 GB).
-DECODE = {"gribtoarrow": [2.27, 2.71, 1.51, 2.30], "xarray": [4.07, 25.72, 25.22, 121.5]}
-POINTS = {"gribtoarrow": [2.49, 2.50, 2.49, 1.30], "xarray": [10.06, 44.80, 35.85, 112.5]}
+# "Update: to_parquet, 31 December 2026": wall s, full decode -> Parquet and 100,000 locations -> Parquet.
+# gribtoarrow: to_parquet with 8 workers, a file per worker. xarray: the fastest of its configurations.
+DECODE = {"gribtoarrow": [1.21, 1.62, 1.46, 1.48], "xarray": [4.10, 24.03, 25.33, 122.7]}
+POINTS = {"gribtoarrow": [2.51, 2.64, 2.94, 1.33], "xarray": [9.82, 44.59, 35.88, 114.8]}
 # "Timings" (run 2), one process: peak RSS MB, full decode -> Parquet and 100,000 locations -> Parquet
 MEM_DECODE = {"gribtoarrow": [378, 633, 178, 451], "xarray": [485, 1581, 238, 5208]}
 MEM_POINTS = {"gribtoarrow": [230, 388, 218, 333], "xarray": [1154, 1702, 745, 5310]}
-# "Parallel decoding (1-8 workers)", HRRR full decode -> Parquet, wall s at 1 / 2 / 4 / 8 workers
+# "Update: to_parquet, 31 December 2026", HRRR full decode -> Parquet, wall s at 1 / 2 / 4 / 8 workers
 WORKERS = [1, 2, 4, 8]
 SCALING = {
-    "gribtoarrow, a Parquet file per worker (to_parquet)": [10.58, 6.11, 3.57, 2.71],
-    "gribtoarrow, one Parquet file": [9.25, 8.97, 9.10, 9.06],
-    "xarray + cfgrib + Dask threads": [32.20, 35.11, 28.15, 25.72],
-    "xarray + cfgrib + Dask processes": [33.63, 29.52, 27.53, 27.73],
+    "gribtoarrow to_parquet, one file (a file per worker: the same within 4 %)": [4.62, 2.78, 1.90, 1.62],
+    "xarray + cfgrib + Dask threads": [31.48, 26.81, 24.82, 24.03],
+    "xarray + cfgrib + Dask processes": [32.64, 29.26, 27.02, 28.05],
 }
 
 # --- style (validated categorical slots 1 and 2: blue = gribtoarrow, orange = xarray) ----------------------------------
@@ -117,8 +115,8 @@ def chart_speedup(t, mode):
         _style(ax, t)
     fig.suptitle("How many times faster gribtoarrow is than xarray + cfgrib (log scale)", color=t["text"],
                  fontsize=12, x=0.01, ha="left", fontweight="bold")
-    fig.text(0.01, 0.005, "Wall time of the whole process (decode and locations: each tool's best of 1-8 workers), warm cache, "
-             "Apple M2 Pro 10 cores, the same eccodes 2.41 for both. Source: benchmarks/RESULTS.md", color=t["muted"], fontsize=8)
+    fig.text(0.01, 0.005, "Wall time of the whole process (decode and locations: to_parquet on 8 threads, xarray's fastest configuration), warm cache, "
+             "Apple M2 Pro. Source: benchmarks/RESULTS.md", color=t["muted"], fontsize=8)
     fig.tight_layout(rect=(0, 0.04, 1, 0.95))
     return fig
 
@@ -128,7 +126,7 @@ def chart_time(t, mode):
     _paired_panel(axes[0], t, META, "Open + read all metadata", _fmt_s, "seconds (lower is better)")
     _paired_panel(axes[1], t, DECODE, "Full decode -> Parquet", _fmt_s, "seconds (lower is better)")
     _paired_panel(axes[2], t, POINTS, "100,000 locations -> Parquet", _fmt_s, "seconds (lower is better)")
-    fig.suptitle("Wall time: gribtoarrow vs xarray + cfgrib (each tool's best of 1-8 workers for decode and locations)",
+    fig.suptitle("Wall time: gribtoarrow vs xarray + cfgrib (decode and locations: to_parquet on 8 threads, xarray's fastest configuration)",
                  color=t["text"], fontsize=11.5, x=0.01, ha="left", fontweight="bold")
     _legend(fig, t)
     fig.tight_layout(rect=(0, 0.06, 1, 0.94))
@@ -149,8 +147,7 @@ def chart_memory(t, mode):
 def chart_scaling(t, mode):
     fig, ax = plt.subplots(figsize=(8.5, 4.6), facecolor=t["surface"])
     styles = {
-        "gribtoarrow, a Parquet file per worker (to_parquet)": (t["gribtoarrow"], "-", "o"),
-        "gribtoarrow, one Parquet file": (t["gribtoarrow"], "--", "s"),
+        "gribtoarrow to_parquet, one file (a file per worker: the same within 4 %)": (t["gribtoarrow"], "-", "o"),
         "xarray + cfgrib + Dask threads": (t["xarray"], "-", "o"),
         "xarray + cfgrib + Dask processes": (t["xarray"], "--", "s"),
     }
