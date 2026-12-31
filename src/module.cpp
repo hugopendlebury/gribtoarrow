@@ -131,6 +131,9 @@ NB_MODULE(_core, m)
             setValueExtractionMode(mode == 1 ? ValueExtractionMode::Elements
                                    : mode == 2 ? ValueExtractionMode::FullDecode : ValueExtractionMode::Auto);
         }, "mode"_a);
+    // Test hooks of the simple packing decoder: on / off (all decoding by eccodes), and how many messages it decoded
+    m.def("_setFastDecode", &setFastDecodeEnabled, "enabled"_a);
+    m.def("_fastDecodeCount", &fastDecodeCount);
     m.def("_setNearestRepack", &setNearestRepackEnabled, "enabled"_a);
     // Test hook: 0 = k-d tree (auto), 1 = eccodes nearest search for grids without a bounding box
     m.def("_setNonRegularNearestMode", &setNonRegularNearestMode, "mode"_a);

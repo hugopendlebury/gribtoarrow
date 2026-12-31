@@ -98,6 +98,7 @@ nanobind_add_module(_core STABLE_ABI NB_STATIC
   src/module.cpp
   src/polygons.cpp
   src/arrowdata.cpp
+  src/fastdecode.cpp
   src/gribmessage.cpp
   src/gribreader.cpp
   src/gridarea.cpp
@@ -121,6 +122,10 @@ endif()
 # src/polygons.cpp. No other source (module.cpp, with NearestIndex, included) is affected.
 if(NOT MSVC)
   set_source_files_properties(src/polygons.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+# The same for src/fastdecode.cpp, which must give the same bits as ecCodes.
+if(NOT MSVC)
+  set_source_files_properties(src/fastdecode.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 target_link_libraries(_core PRIVATE ${GTA_ECCODES_TARGET})
 

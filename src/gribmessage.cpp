@@ -19,6 +19,7 @@
 #include "arrowdata.hpp"
 #include "candidates.hpp"
 #include "exceptions/gribexception.hpp"
+#include "fastdecode.hpp"
 #include "exceptions/memoryallocationexception.hpp"
 
 using std::string;
@@ -87,6 +88,24 @@ namespace {
             scratch.resize(size);
         }
         return scratch;
+    }
+
+    std::atomic<bool> fastDecodeEnabled{true};
+    std::atomic<uint64_t> fastDecodes{0};
+
+    // codes_get_double_array(h, "values", ...), but simple packing is decoded here (src/fastdecode.hpp), which is
+    // faster and gives the same bits. ecCodes decodes everything else. `size` must be the size of "values".
+    int getValues(codes_handle* h, double* out, size_t* size) {
+        const void* message = nullptr;
+        size_t length = 0;
+        double missing = 0.0;
+        if (fastDecodeEnabled.load(std::memory_order_relaxed) && codes_get_message(h, &message, &length) == 0 &&
+            codes_get_double(h, "missingValue", &missing) == 0 &&
+            fastdecode::decodeSimple(static_cast<const uint8_t*>(message), length, missing, out, *size)) {
+            fastDecodes.fetch_add(1, std::memory_order_relaxed);
+            return 0;
+        }
+        return codes_get_double_array(h, "values", out, size);
     }
 
     template <typename T>
@@ -324,13 +343,13 @@ namespace {
                 } else {
                     values = allocateShared<double>(numberOfPoints, "values");
                     if (geometry->perm.empty()) {
-                        auto err = codes_get_double_array(h.get(), "values", values->data(), &size);
+                        auto err = getValues(h.get(), values->data(), &size);
                         if (err != 0) {
                             fail(err);
                         }
                     } else {
                         auto& raw = threadScratch(n);
-                        auto err = codes_get_double_array(h.get(), "values", raw.data(), &size);
+                        auto err = getValues(h.get(), raw.data(), &size);
                         if (err != 0) {
                             fail(err);
                         }
@@ -617,6 +636,9 @@ namespace {
         // 0 = k-d tree (auto), 1 = always eccodes
         std::atomic<int> nonRegularNearestMode{0};
     }
+
+    void setFastDecodeEnabled(bool enabled) { fastDecodeEnabled.store(enabled); }
+    uint64_t fastDecodeCount() { return fastDecodes.load(); }
 
     void setValueExtractionMode(ValueExtractionMode mode) { valueExtractionMode.store(mode); }
     void setNearestRepackEnabled(bool enabled) { nearestRepackEnabled.store(enabled); }
@@ -1069,7 +1091,7 @@ namespace {
                 throw GribException("The message has a different number of values than the grid it was cached for");
             }
             auto& scratch = threadScratch(size);
-            ret_code = codes_get_double_array(h.get(), "values", scratch.data(), &size);
+            ret_code = getValues(h.get(), scratch.data(), &size);
             if (ret_code == 0) {
                 const bool hasBitmap = getNumericParameterOrDefault("bitmapPresent", 0) == 1;
                 const double missingValue = hasBitmap ? getDoubleParameterOrDefault("missingValue", 9999.0)
@@ -1357,7 +1379,7 @@ namespace {
                 ret_code = codes_get_size(h.get(), "values", &size);
                 if (ret_code == 0) {
                     auto& scratch = threadScratch(size);
-                    ret_code = codes_get_double_array(h.get(), "values", scratch.data(), &size);
+                    ret_code = getValues(h.get(), scratch.data(), &size);
                     if (ret_code == 0) {
                         const int* indexes = location_data->indexes.data();
                         double* out = values->data();

@@ -2051,6 +2051,35 @@ The full report, with methodology, equivalence checks and the issues found, is i
 | Decode multi-grid (27.8 M rows) to Parquet | **6.3 s** / 178 MB | 6.5 s / 175 MB | 26.8 s / 238 MB |
 | One parameter (2 m temperature) from HRRR | **1.1 s** | 1.1 s | 19.4 s |
 
+### Simple packing
+
+Values stored with simple packing (`packingType` `grid_simple`, GRIB1 and GRIB2, with or without a bitmap) are decoded by
+gribtoarrow itself (`src/fastdecode.cpp`), with the same bits as eccodes. eccodes decodes everything else. There is nothing to
+switch on. **How much it saves depends on the packing of the file**: `grib_ls -p packingType,bitsPerValue,bitmapPresent file`
+shows it.
+
+The same calls with the decoder off and on (one thread, best of 7, Apple M2 Pro, eccodes 2.41):
+
+| file | packing | `get_data()` | 1,000 locations |
+|---|---|---:|---:|
+| synthetic, 20 global 0.25° fields | simple, 16 bit, bitmap | 1.95x | 2.25x |
+| synthetic, 20 global 0.25° fields | simple, 12 bit | 1.35x | 1.65x |
+| synthetic, 20 global 0.25° fields | simple, 16 bit | 1.09x | 1.18x |
+| synthetic, 20 global 0.25° fields | simple, 24 bit | 1.08x | 1.15x |
+| multi-grid (GRIB1 + GRIB2) | simple | 1.15x | 1.03x |
+| regular + Lambert mixed | about half simple | 1.02x | 1.02x |
+| HRRR | almost all complex | 1.01x | 1.01x |
+| GFS 0.25° | complex | 1.00x | 1.00x |
+
+- **No gain:** complex packing (GFS and HRRR as NOAA publishes them), CCSDS (ECMWF open data), JPEG 2000 and PNG. Constant
+  fields, more than 32 bits per value, several fields in one message and GRIB1 messages over 8 MiB also stay with eccodes.
+- **The first message of each grid** gets its values from eccodes with the coordinates, so `get_data()` on a file with one
+  message per grid gains nothing. Locations gain from the first message on.
+- These are whole calls. Opening the message, the coordinates, building the Arrow columns and writing Parquet take the same time
+  as before, so the gain of a whole export is smaller.
+
+`python benchmarks/bench_fast_decode.py FILE...` measures your own files.
+
 ### How much faster?
 
 | compared with | locations (nearest point) | full decode / metadata |
@@ -2216,6 +2245,8 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 
 ## What changed in 0.4 (unreleased)
 
+- **Faster simple packing:** `grid_simple` messages are decoded without eccodes, with the same bits: up to about 2x faster with a
+  bitmap, 1.1 to 1.7x without, and no change for complex or CCSDS packed files (GFS, HRRR, ECMWF open data). See "Simple packing".
 - **Zarr reader:** `ZarrReader` reads Zarr v2 and v3 (including sharding) with blosc, zstd and zlib / gzip codecs, from local paths,
   HTTP(S), `gs://`, `s3://` and fsspec. `extract_points` fetches only the blosc blocks that hold the requested points. See
   "Reading Zarr".
