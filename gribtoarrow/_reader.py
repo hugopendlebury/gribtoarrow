@@ -709,12 +709,13 @@ class GribMessage:
             rows = nearest.column("row_index").combine_chunks()
             passthrough = reader._locations.take(rows)
             if key >= 0:
-                # several threads may get here for the same grid: they build identical tables, the first one wins
-                passthrough = reader._passthrough.setdefault(key, passthrough)
-                # normalised once, like the longitudes of a grid (see `_longitudes.share`)
+                # normalised once, like the longitudes of a grid (see `_longitudes.share`). Before the table: a thread that
+                # finds the table takes it that the longitudes are shared
                 shared = _longitudes.share(nearest.column("nearestlongitude"))
                 if shared is not None:
                     reader._nearest_longitudes.setdefault(key, shared)
+                # several threads may get here for the same grid: they build identical tables, the first one wins
+                passthrough = reader._passthrough.setdefault(key, passthrough)
 
         values = nearest.column("value")
         conversion = reader._conversions.get(self._core.getParameterId())

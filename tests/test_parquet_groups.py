@@ -3,6 +3,7 @@ must read the same as those of pyarrow.parquet.write_table, in every reader."""
 import datetime as dt
 import random
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from gribtoarrow import GribReader
+from gribtoarrow import GribReader, _longitudes
 from gribtoarrow import _parquet_groups as groups
 
 try:
@@ -369,8 +370,30 @@ def test_a_failure_does_not_block_the_threads_that_wait(monkeypatch):
     assert not cache._entries
 
 
+def test_sharing_longitudes_twice_keeps_one_entry():
+    """Two threads that start the same grid: the entry of the one that is dropped must not replace the other's."""
+    lon = pa.array([float(i % 360) for i in range(5000)])
+    kept = _longitudes.share(lon)
+    again = _longitudes.share(lon)
+    assert again is kept
+    del again
+    assert _longitudes.normalised(lon) is _longitudes.normalised(lon) is kept.normalised()
+
+
+@pytest.mark.parametrize("pause", ["no pause", "before", "after"])
 @pytest.mark.parametrize("longitudes", ["normalised", "file", "both"])
-def test_locations_are_encoded_once_per_grid(tmp_path, monkeypatch, longitudes):
+def test_locations_are_encoded_once_per_grid(tmp_path, monkeypatch, longitudes, pause):
+    share = _longitudes.share
+
+    def slow_share(lon):  # so that the threads that start a grid together overlap here
+        if pause == "before":
+            time.sleep(0.05)
+        shared = share(lon)
+        if pause == "after":
+            time.sleep(0.05)
+        return shared
+
+    monkeypatch.setattr(_longitudes, "share", slow_share)
     path = str(HERE / "gep01.t00z.pgrb2a.0p50.f003")
     n = 5000
     stations = pa.table({"surrogate_key": range(n), "lat": [(i * 0.031) % 170 - 85 for i in range(n)], "lon": [(i * 0.077) % 359 - 179 for i in range(n)]})

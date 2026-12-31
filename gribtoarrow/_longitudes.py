@@ -130,8 +130,13 @@ def share(lon: pa.Array | pa.ChunkedArray) -> SharedLongitudes | None:
     address = _address(lon)
     if address is None:
         return None
-    shared = SharedLongitudes(lon)
     with _shared_lock:
+        # threads that start the same grid together get one object: a second would replace the first and then be dropped
+        ref = _shared.get(address)
+        existing = ref() if ref is not None else None
+        if existing is not None and len(existing.lon) == len(lon):
+            return existing
+        shared = SharedLongitudes(lon)
         _shared[address] = weakref.ref(shared)
         if len(_shared) > 64:
             for key in [k for k, ref in _shared.items() if ref() is None]:
