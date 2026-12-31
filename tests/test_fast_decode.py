@@ -174,14 +174,19 @@ def outcome(data, fast):
 
 @pytest.mark.parametrize("edition", [1, 2])
 def test_damaged_messages_behave_as_with_eccodes(edition):
-    """Damage in the sections of the values: the same result or the same error, never a crash."""
+    """Damage in the sections of the values: the decoder never crashes, and what it takes ecCodes decodes the same. What it
+    leaves is not given to ecCodes, which reads past its buffers if a bitmap has more points than there are values."""
     rng = random.Random(edition)
     first = random_message(rng, edition, 8, True)
     # past the grid definition, so both messages keep the same grid
     start = 8 + int.from_bytes(first[8:11], "big") + 32 if edition == 1 else first.index(struct.pack(">IB", 21, 5))
-    for _ in range(300):
+    taken = 0
+    for _ in range(1000):
         damaged = bytearray(random_message(rng, edition, rng.randint(1, 32), rng.random() < 0.5))
         for _ in range(rng.randint(1, 3)):
             damaged[rng.randrange(start, min(len(damaged) - 4, start + 45))] = rng.randrange(256)
-        data = first + bytes(damaged)
-        assert outcome(data, True) == outcome(data, False), bytes(damaged).hex()
+        if _core._fastDecodes(bytes(damaged), POINTS[edition]):
+            taken += 1
+            data = first + bytes(damaged)
+            assert outcome(data, True) == outcome(data, False), bytes(damaged).hex()
+    assert 100 < taken < 900

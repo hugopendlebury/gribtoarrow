@@ -37,6 +37,7 @@ std::shared_ptr<const PolygonSet> polygonSetFromPython(nanobind::handle shapes);
 
 #include "arrowdata.hpp"
 #include "arrowimport.hpp"
+#include "fastdecode.hpp"
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
 #include "nearestindex.hpp"
@@ -137,6 +138,12 @@ NB_MODULE(_core, m)
     // Test hooks of the simple packing decoder: on / off (all decoding by eccodes), and how many messages it decoded
     m.def("_setFastDecode", &setFastDecodeEnabled, "enabled"_a);
     m.def("_fastDecodeCount", &fastDecodeCount);
+    // Test hook: whether the decoder takes a message of `points` values, without ecCodes (which can crash on a damaged one)
+    m.def("_fastDecodes", [](nb::bytes message, size_t points) -> bool {
+        std::vector<double> values(points);
+        return fastdecode::decodeSimple(reinterpret_cast<const uint8_t*>(message.c_str()), message.size(), 9999.0,
+                                        values.data(), values.size());
+    }, "message"_a, "points"_a);
     m.def("_setNearestRepack", &setNearestRepackEnabled, "enabled"_a);
     // Test hook: 0 = k-d tree (auto), 1 = eccodes nearest search for grids without a bounding box
     m.def("_setNonRegularNearestMode", &setNonRegularNearestMode, "mode"_a);
