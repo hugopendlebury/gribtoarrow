@@ -2102,7 +2102,8 @@ The full report, with methodology, equivalence checks and the issues found, is i
 ### Simple packing
 
 Values stored with simple packing (`packingType` `grid_simple`, GRIB1 and GRIB2, with or without a bitmap) are decoded by
-gribtoarrow itself (`src/fastdecode.cpp`), with the same bits as eccodes. eccodes decodes everything else. There is nothing to
+gribtoarrow itself (`src/fastdecode.cpp`), with the same bits as eccodes. (On Windows eccodes gets
+some values of 27, 29, 30 and 31 bits wrong, as its integers have 32 bits there; gribtoarrow does not.) eccodes decodes everything else. There is nothing to
 switch on. **How much it saves depends on the packing of the file**: `grib_ls -p packingType,bitsPerValue,bitmapPresent file`
 shows it.
 

@@ -3,6 +3,7 @@
 Messages are built here (random packed integers behind the header of a small fixture), so every bit width and many scale
 factors are covered without more fixture files. `_setFastDecode(False)` gives the ecCodes result to compare with.
 """
+import ctypes
 import random
 import struct
 from pathlib import Path
@@ -13,6 +14,9 @@ import pytest
 from gribtoarrow import GribReader, _core
 
 HERE = Path(__file__).resolve().parent
+# ecCodes unpacks into an unsigned long. Where that has 32 bits (Windows) it loses the top bits of the integers of these widths
+# that are spread over 5 bytes, so its values are wrong and there is nothing to compare with.
+WRONG_IN_ECCODES = (27, 29, 30, 31) if ctypes.sizeof(ctypes.c_long) == 4 else ()
 GRIB1, GRIB2 = "norway_iscans_negatively.grb", "windows_gfs_f003.grib2"
 
 
@@ -115,13 +119,24 @@ def values(data, fast):
 @pytest.mark.parametrize("edition", [1, 2])
 def test_same_bits_as_eccodes_for_every_width(edition, masked):
     rng = random.Random(100 * edition + masked)
-    messages = [random_message(rng, edition, bits, masked) for bits in [8] + 8 * list(range(1, 33))]
+    messages = [random_message(rng, edition, bits, masked) for bits in [8] + 8 * list(range(1, 33)) if bits not in WRONG_IN_ECCODES]
     data = b"".join(messages)
     fast, decoded = values(data, True)
     reference, by_eccodes = values(data, False)
     assert decoded == len(messages) - 1  # it did not fall back
     assert by_eccodes == 0
     assert fast == reference
+
+
+@pytest.mark.parametrize("bits", range(1, 33))
+def test_integers_of_every_width(bits):
+    """Without scaling the values are the packed integers, on every platform."""
+    rng = random.Random(bits)
+    integers = [2**bits - 1, 0, *(rng.getrandbits(bits) for _ in range(POINTS[2] - 2))]
+    message = grib2(integers, bits, 0.0, 0, 0)
+    (decoded,), count = values(message + message, True)
+    assert count == 1
+    assert decoded == [struct.unpack("<q", struct.pack("<d", x))[0] for x in integers]
 
 
 @pytest.mark.parametrize("name", [
@@ -165,6 +180,15 @@ def test_other_packings_are_left_to_eccodes(name):
     assert decoded == 0
 
 
+def width(message, edition, start):
+    """The bits per value, `start` being the end of the grid definition (GRIB1) or the start of section 5 (GRIB2)."""
+    if edition == 2:
+        return message[start + 19]
+    if message[8 + 7] & 0x40:
+        start += int.from_bytes(message[start:start + 3], "big")
+    return message[start + 10]
+
+
 def outcome(data, fast):
     try:
         return values(data, fast)[0]
@@ -185,7 +209,7 @@ def test_damaged_messages_behave_as_with_eccodes(edition):
         damaged = bytearray(random_message(rng, edition, rng.randint(1, 32), rng.random() < 0.5))
         for _ in range(rng.randint(1, 3)):
             damaged[rng.randrange(start, min(len(damaged) - 4, start + 45))] = rng.randrange(256)
-        if _core._fastDecodes(bytes(damaged), POINTS[edition]):
+        if _core._fastDecodes(bytes(damaged), POINTS[edition]) and width(damaged, edition, start) not in WRONG_IN_ECCODES:
             taken += 1
             data = first + bytes(damaged)
             assert outcome(data, True) == outcome(data, False), bytes(damaged).hex()
