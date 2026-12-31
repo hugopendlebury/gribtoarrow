@@ -711,6 +711,10 @@ class GribMessage:
             if key >= 0:
                 # several threads may get here for the same grid: they build identical tables, the first one wins
                 passthrough = reader._passthrough.setdefault(key, passthrough)
+                # normalised once, like the longitudes of a grid (see `_longitudes.share`)
+                shared = _longitudes.share(nearest.column("nearestlongitude"))
+                if shared is not None:
+                    reader._nearest_longitudes.setdefault(key, shared)
 
         values = nearest.column("value")
         conversion = reader._conversions.get(self._core.getParameterId())
@@ -2460,6 +2464,8 @@ class GribReader(_BaseReader[GribMessage]):
         super()._init_state(longitudes, names, missing)
         # id of a cached nearest point lookup (from the core) -> pass through location columns
         self._passthrough: dict[int, pa.Table] = {}
+        # the same id -> the longitudes of its nearest points, which its messages share
+        self._nearest_longitudes: dict[int, _longitudes.SharedLongitudes] = {}
         # from_url: the remote file and its index, where with_derived looks for the fields it lacks
         self._remote: Any = None
 
@@ -2521,6 +2527,7 @@ class GribReader(_BaseReader[GribMessage]):
         self._core.setLocations(lat, lon)
         self._core.setLocationOptions(options.valid, options.max_distance, options.neighbours, options.idw)
         self._passthrough.clear()
+        self._nearest_longitudes.clear()
 
     def _apply_shapes(self, shape_set: _shapes.ShapeSet, if_empty: str, cells: str) -> None:
         lats, lons = _shapes.representative_points(shape_set)
@@ -2532,6 +2539,7 @@ class GribReader(_BaseReader[GribMessage]):
             pa.array(lons, pa.float64()),
         )
         self._passthrough.clear()
+        self._nearest_longitudes.clear()
 
     def _raw_key(self, field: GribMessage, name: str) -> Any:
         return field.try_get_key(name)
@@ -2753,6 +2761,7 @@ class GribReader(_BaseReader[GribMessage]):
         """
         self._core.withEnabledStationFiltering(bool(enable_filtering))
         self._passthrough.clear()
+        self._nearest_longitudes.clear()
         return self
 
     def with_repeatable_iterator(self, repeatable: bool = True) -> GribReader:

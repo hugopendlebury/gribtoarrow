@@ -2,6 +2,8 @@
 must read the same as those of pyarrow.parquet.write_table, in every reader."""
 import datetime as dt
 import random
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import polars as pl
@@ -234,3 +236,155 @@ def test_single_file_is_that_of_one_pyarrow_writer(tmp_path, name, workers):
     assert result.rows == read.num_rows
     assert read.replace_schema_metadata(None).cast(expected[0].schema.remove_metadata()).equals(expected[0].replace_schema_metadata(None))
     assert pq.ParquetFile(out).metadata.num_row_groups == result.messages
+
+
+# -- ColumnCache ----------------------------------------------------------------------------------------------------
+def shared_tables(count, n=N):
+    """Tables of the messages of a grid: the same coordinates (floats, strings, a dictionary, nulls), other values."""
+    rng = random.Random(1)
+    lat = pa.array([rng.random() for _ in range(n)])
+    name = pa.array([rng.choice(("a", "bb", None)) for _ in range(n)])
+    code = pa.array([rng.choice(("x", "y")) for _ in range(n)]).dictionary_encode()
+    return [
+        pa.table({"id": repeat(i, pa.int64(), n), "lat": lat, "name": name, "code": code, "v": values_column(n, seed=i)})
+        for i in range(count)
+    ]
+
+
+def encode_all(tables, path, cache, row_group_size=None):
+    writer = groups.GroupWriter(path, tables[0].schema, compression="zstd")
+    for table in tables:
+        writer.write(groups.encode(table, row_group_size, cache, compression="zstd"))
+    writer.close()
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("n", [10, N, 2 * N + 5])
+@pytest.mark.parametrize("row_group_size", [None, N])
+def test_cached_columns_give_the_same_file(tmp_path, monkeypatch, n, row_group_size):
+    tables = shared_tables(5, n)
+    expected = encode_all(tables, tmp_path / "a.parquet", None, row_group_size)
+    written = []
+    write_buffer = groups._write_buffer
+    monkeypatch.setattr(groups, "_write_buffer", lambda t, **k: written.append(t.column_names) or write_buffer(t, **k))
+    cache = groups.ColumnCache(exclude=["v"])
+    assert encode_all(tables, tmp_path / "b.parquet", cache, row_group_size) == expected
+    assert sum("lat" in names for names in written if "v" in names) == 1 + 1  # the first table, the empty one of the footer
+    assert pq.read_table(tmp_path / "b.parquet").equals(pa.concat_tables(tables).unify_dictionaries())
+
+
+def test_cache_tells_columns_apart(tmp_path):
+    base = pa.array([float(i % 97) for i in range(3 * N)])
+    text = pa.array([str(i % 7) for i in range(N)])
+    a, b = pa.array(["a", "b"]), pa.array(["c", "d"])
+    indices = pa.array([i % 2 for i in range(N)], pa.int8())
+    tables = [
+        pa.table({"x": base.slice(0, N), "y": text, "z": pa.DictionaryArray.from_arrays(indices, a)}),
+        pa.table({"x": base.slice(1, N), "y": text, "z": pa.DictionaryArray.from_arrays(indices, b)}),  # an offset, a dictionary
+        pa.table({"x": base.slice(0, N + 1), "y": pa.concat_arrays([text, text.slice(0, 1)]), "z": pa.DictionaryArray.from_arrays(indices, b).take(pa.array([*range(N), 0]))}),
+        pa.table({"x": pa.chunked_array([base.slice(0, 5), base.slice(9, N - 5)]), "y": text, "z": pa.DictionaryArray.from_arrays(indices, a)}),
+    ]
+    cache = groups.ColumnCache()
+    for _ in range(2):
+        for table in tables:
+            writer = groups.GroupWriter(tmp_path / "a.parquet", table.schema)
+            writer.write(groups.encode(table, None, cache))
+            writer.close()
+            read = pq.read_table(tmp_path / "a.parquet")
+            for name in ("x", "y", "z"):
+                kind = pa.float64() if name == "x" else pa.string()
+                assert read[name].cast(kind).combine_chunks().equals(table[name].cast(kind).combine_chunks())
+
+
+def test_cache_does_not_confuse_nullable_or_renamed_columns(tmp_path):
+    x = pa.array([float(i % 97) for i in range(N)])
+    cache = groups.ColumnCache()
+    for nullable in (True, False, True):
+        for name in ("x", "w"):
+            table = pa.table([x], schema=pa.schema([pa.field(name, x.type, nullable)]))
+            writer = groups.GroupWriter(tmp_path / "a.parquet", table.schema)
+            writer.write(groups.encode(table, None, cache))
+            writer.close()
+            assert pq.read_table(tmp_path / "a.parquet").equals(table)
+
+
+def test_cache_is_bounded():
+    tables = [pa.table({"x": pa.array([float(i + j) for i in range(N)])}) for j in range(20)]
+    one = groups.ColumnCache()
+    groups.encode(tables[0], None, one)
+    cache = groups.ColumnCache(max_bytes=3 * one._bytes)
+    for table in tables:
+        groups.encode(table, None, cache)
+        assert cache._bytes <= 3 * one._bytes * 1.1 and len(cache._entries) == len(cache._sizes) <= 4
+    # nothing is kept that is larger than the limit
+    tiny = groups.ColumnCache(max_bytes=10)
+    groups.encode(tables[0], None, tiny)
+    assert not tiny._entries and tiny._bytes == 0
+
+
+def test_cache_gives_up_on_columns_that_always_differ():
+    cache = groups.ColumnCache(exclude=["v"])
+    shared = values_column()
+    for i in range(groups.ColumnCache.MAX_MISSES + 10):
+        groups.encode(pa.table({"s": shared, "x": pa.array([float(i)] * 9 + [0.5] * (N - 9)), "v": shared}), None, cache)
+    assert cache._misses["x"] == groups.ColumnCache.MAX_MISSES and cache._misses["s"] < 0 and "v" not in cache._misses
+
+
+def test_cache_from_many_threads(tmp_path):
+    tables = shared_tables(3) + shared_tables(3, N + 1)
+    expected = [groups.encode(t, compression="zstd") for t in tables]
+    for _ in range(5):
+        cache = groups.ColumnCache(exclude=["v"])
+        with ThreadPoolExecutor(8) as pool:
+            got = list(pool.map(lambda t: groups.encode(t, None, cache, compression="zstd"), tables * 8, timeout=60))
+        for i, encoded in enumerate(got):
+            for a, b in zip(encoded.groups, expected[i % len(tables)].groups, strict=True):
+                assert [(bytes(c.data), c.meta) for c in a.chunks] == [(bytes(c.data), c.meta) for c in b.chunks]
+
+
+def test_a_failure_does_not_block_the_threads_that_wait(monkeypatch):
+    table = shared_tables(1)[0]
+    expected = groups.encode(table)
+    cache = groups.ColumnCache(exclude=["v"])
+    encode_columns, waiting, calls = groups._encode_columns, threading.Event(), []
+
+    def fails_first(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            waiting.wait(30)
+            raise MemoryError("the first thread")
+        waiting.set()  # the second thread has claimed nothing: it waits for the first one after this call
+        return encode_columns(*args)
+
+    monkeypatch.setattr(groups, "_encode_columns", fails_first)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(groups.encode, table, None, cache)
+        while not calls:
+            pass
+        second = pool.submit(groups.encode, table, None, cache)
+        with pytest.raises(MemoryError):
+            first.result(30)
+        got = second.result(30)
+    assert [bytes(c.data) for c in got.groups[0].chunks] == [bytes(c.data) for c in expected.groups[0].chunks]
+    assert not cache._entries
+
+
+@pytest.mark.parametrize("longitudes", ["normalised", "file", "both"])
+def test_locations_are_encoded_once_per_grid(tmp_path, monkeypatch, longitudes):
+    path = str(HERE / "gep01.t00z.pgrb2a.0p50.f003")
+    n = 5000
+    stations = pa.table({"surrogate_key": range(n), "lat": [(i * 0.031) % 170 - 85 for i in range(n)], "lon": [(i * 0.077) % 359 - 179 for i in range(n)]})
+    encoded = []
+    encode_columns = groups._encode_columns
+    monkeypatch.setattr(groups, "_encode_columns", lambda t, *a: encoded.append(t.column_names) or encode_columns(t, *a))
+    result = GribReader(path).with_locations(stations).to_parquet(str(tmp_path / "a"), max_workers=4, longitudes=longitudes)
+    assert result.messages > 10
+    for name in ("surrogate_key", "lat", "lon", "distance", "nearestlatitude", "nearestlongitude"):
+        assert sum(name in names for names in encoded) == 1, name
+    read = pq.read_table(tmp_path / "a").sort_by([("message_id", "ascending"), ("surrogate_key", "ascending")])
+    table = GribReader(path).with_locations(stations).to_table(with_locations=True, longitudes=longitudes)
+    table = table.sort_by([("message_id", "ascending"), ("surrogate_key", "ascending")])
+    for name in table.column_names:
+        kind = table.schema.field(name).type
+        kind = kind.value_type if pa.types.is_dictionary(kind) else kind
+        assert read[name].cast(kind).combine_chunks().equals(table[name].cast(kind).combine_chunks()), name

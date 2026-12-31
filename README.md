@@ -1945,6 +1945,21 @@ The columns with one value per message (`message_id`, `shortName`, `step`, `date
 without going through their rows, and the row groups are encoded in the worker threads, also for one file
 (`gribtoarrow/_parquet_groups.py`; pyarrow encodes the other columns). The files are ordinary Parquet.
 
+The columns that messages of one grid share (the coordinates; the locations, their nearest points and distances) are encoded for
+the first message of the grid, and the encoded pages are written again for the others. The pages kept are limited to 256 MB for
+each export. The same exports without and with this, zstd level 3, median of 3, in seconds / peak memory:
+
+| File | 100,000 locations, 1 worker | 100,000 locations, 8 workers | full decode, 1 worker | full decode, 8 workers |
+|---|---|---|---|---|
+| GFS subset | 6.5 → 2.6 s / 248 → 215 MB | 2.1 → 1.0 s / 606 → 523 MB | 11.6 → 7.8 s | 1.9 → 1.5 s / 888 → 888 MB |
+| HRRR | 7.9 → 3.7 s ¹ / 428 → 376 MB | 2.2 → 1.4 s / 843 → 653 MB | 25.2 → 15.1 s | 4.9 → 4.5 s ² / 2.0 → 1.5 GB |
+| Multi-grid | 10.1 → 2.6 s / 284 → 239 MB | 2.5 → 1.4 s / 563 → 495 MB | 2.4 → 1.7 s | 1.0 → 0.9 s / 279 → 272 MB |
+| Mixed types | 1.8 → 1.2 s ¹ / 343 → 333 MB | 1.0 → 0.8 s / 742 → 659 MB | 4.3 → 2.7 s | 1.0 → 0.8 s / 1.8 → 1.3 GB |
+
+The locations also gain from a shorter search for the nearest points of each regular grid (GFS 0.9 → 0.3 s), except in the figures
+marked ¹, which are from before that change. ² The three runs took 3.2 to 7.1 s (4.3 to 5.0 s without). The tables below and in
+[Compared with eccodes-python and xarray](#compared-with-eccodes-python-and-xarray-in-parallel) are from before both changes.
+
 Measured on a 10 core M2 Pro with pyarrow 27, whole files, wall time (median of 3, HRRR of 2), before and after that change:
 
 | File | `single_file=True`, 1 worker | `single_file=True`, 8 | file per worker, 1 | file per worker, 8 | normalized, 8 |
@@ -2297,6 +2312,8 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 
 - **Faster `to_parquet`:** 1.5 to 1.9x faster with one worker, and `single_file=True` is now written in parallel: 4 to 9x faster at 8
   workers (HRRR, 324 M rows, from 35.6 to 4.0 s). The tables read from the files are the same.
+- **Faster `to_parquet` for messages that share a grid:** the coordinates, or the locations and their nearest points, are encoded once
+  per grid. 100,000 locations take 1.1 to 2.1x less time at 8 workers and 1.5 to 3.9x less with one, with less memory.
 - **Faster simple packing:** `grid_simple` messages are decoded without eccodes, with the same bits: up to about 2x faster with a
   bitmap, 1.1 to 1.7x without, and no change for complex or CCSDS packed files (GFS, HRRR, ECMWF open data). See "Simple packing".
 - **Zarr reader:** `ZarrReader` reads Zarr v2 and v3 (including sharding) with blosc, zstd and zlib / gzip codecs, from local paths,

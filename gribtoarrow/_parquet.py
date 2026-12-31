@@ -224,6 +224,8 @@ class _DatasetWriter:
         # single file mode: one writer, fed in file order by the consuming thread
         self._file_writer: _parquet_groups.GroupWriter | None = None
         self._file_meta = _Meta()
+        # the coordinates and the locations are the same columns in every message of a grid
+        self._shared = _parquet_groups.ColumnCache(exclude=_VALUE_COLUMNS)
         #: every grid entry of every message written (the normalized layout's ``grids/`` table is made of them)
         self.grid_entries: list[dict[str, Any]] = []
 
@@ -311,7 +313,8 @@ class _DatasetWriter:
 
     def encode(self, table: pa.Table) -> _parquet_groups.Encoded:
         """The row groups of a table (called from worker threads)."""
-        return _parquet_groups.encode(table, self.options.row_group_size, **self.options.writer_kwargs(table.schema))
+        kwargs = self.options.writer_kwargs(table.schema)
+        return _parquet_groups.encode(table, self.options.row_group_size, self._shared, **kwargs)
 
     def encode_single(self, table: pa.Table) -> _parquet_groups.Encoded:
         return self.encode(self._cast(table))
