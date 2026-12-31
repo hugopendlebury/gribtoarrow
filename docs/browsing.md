@@ -1,4 +1,4 @@
-# Browsing a table in the terminal
+# Browsing a table in the terminal and in a notebook
 
 `gribtoarrow` can open decoded rows (or a header-only listing of the messages) in an interactive terminal table:
 scroll millions of rows, filter them and sort by any column. Only the rows on screen are ever turned into text, so
@@ -100,3 +100,45 @@ A mistake is reported with its position, and an unknown column with the closest 
 The status line shows `N of M rows` (and `N of M columns` when some are hidden; a sort on a hidden column stays active
 and is marked `(hidden)`), or the filter error; a filter that does not parse leaves the rows as they were.
 Filtering and sorting run in a background thread, so the screen stays responsive on large tables.
+
+## In a notebook
+
+The same browser as a widget for Jupyter (JupyterLab, Notebook 7), VS Code, Colab and marimo:
+
+```
+pip install 'gribtoarrow[notebook]'      # adds anywidget
+```
+
+```python
+import gribtoarrow
+
+ds = gribtoarrow.open("forecast.grib2")
+ds.browse()                                    # last expression of a cell: shows the widget
+ds.browse(columns=["shortName", "Values"], filter="Values > 280")
+
+gribtoarrow.table_widget(table, sort=[("Values", "descending")], page_rows=20)   # any table, view or reader
+TableView(table).filtered("level > 500").widget()
+```
+
+`browse()` has `ui="auto"` (the default): inside a Jupyter kernel or marimo it returns the widget, anywhere else it
+opens the terminal browser. Force one with `ui="notebook"` or `ui="terminal"`. `table_widget(data, columns=, filter=,
+sort=, page_rows=, **to_table_kwargs)` takes what `browse` takes, and a reader is decoded with `to_table(**kwargs)`.
+
+The widget uses the same `TableView`, so the filter language is the one described above and sorting puts nulls last.
+Only the rows in and around the visible area are sent to the browser, so millions of rows scroll smoothly (a table
+too tall for the browser's scrolling area is scrolled by scaled steps).
+
+- Type in the box and press `Enter` to filter, `Esc` to clear it. A mistake appears in red under the box and the rows
+  stay as they were.
+- Click a header to sort (ascending, descending, unsorted); shift-click adds a further sort key. Arrows show the
+  direction and, with more than one key, the key's position.
+- The `Columns` button opens a checklist of the columns to show.
+- Hover a cell to see its whole text.
+
+The state is available in Python and survives a page reload: `widget.filter`, `widget.sort` (a list of
+`[column, "ascending" | "descending"]`) and `widget.visible_columns` can be read and set, and `widget.view` is the
+current `TableView` (for example `widget.view.window(0, 100)`).
+
+A notebook that is saved, or viewed where Python cannot run (GitHub, nbviewer, an exported HTML file), shows a static
+table of the first and last rows with the filter and sort that were active. The grid is plain JavaScript shipped with the
+package: it needs no network and no build step.

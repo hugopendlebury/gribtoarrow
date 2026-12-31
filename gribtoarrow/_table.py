@@ -18,20 +18,25 @@ gives its ``(Nj, Ni)`` shape: then it is a 2-D grid like the curvilinear Zarr on
 
 Only the columns the pipeline needs are read (see `_table_requirements`): what the user asked of the reader (its
 configuring calls, ``where``, ``keep``, the terminal call) is checked against the schema of the table, before any data
-is read, and only the columns it uses are scanned from Parquet or selected from a table. The MVP then holds those
-columns in memory (one `pyarrow.Table`). A table needs no value column: without one the results have no ``value``.
+is read, and only the columns it uses are scanned from Parquet or selected from a table. The rows are pruned too: the
+``where`` conditions become a filter of the scan (`_table_scan`), a normalized export read for locations or shapes reads the
+points they need, and a big dataset (or an ordered stream) is read a window of fields at a time (`_State` holds the fields
+of one read, `TableField` the state it belongs to). Otherwise the table is held in memory (one `pyarrow.Table`). A table
+needs no value column: without one the results have no ``value``.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import datetime
+import functools
 import inspect
 import numbers
 import os
 import threading
 import urllib.parse
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from typing import Any
 
 import pyarrow as pa
@@ -39,7 +44,7 @@ import pyarrow.compute as _pc
 import pyarrow.dataset as _pads
 import pyarrow.parquet as _pq
 
-from . import _gridmeta, _longitudes, _missing, _parquet, _zarr_locations
+from . import _gridmeta, _longitudes, _missing, _parquet, _table_scan, _zarr_locations
 from . import _names as colnames
 from ._core import ArrowGenericException
 from ._located import (
@@ -54,7 +59,14 @@ from ._located import (
 from ._longitudes import Longitudes
 from ._missing import Missing
 from ._names import ColumnNames
-from ._reader import _ID_FIELDS, _BaseReader, _prepend_identity, _to_table
+from ._reader import (
+    _ID_FIELDS,
+    _SELECTORS,
+    _BaseReader,
+    _prepend_identity,
+    _to_table,
+    _view_to_plain,
+)
 from ._table_requirements import (
     IDENTITY,
     REQUIREMENTS,
@@ -70,6 +82,21 @@ __all__ = ["TableCheck", "TableField", "TableReader", "export_grids", "open_tabl
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
+
+#: the rows of a Parquet dataset from which on a pass streams (a window of fields at a time) instead of reading it whole,
+#: and the rows of a window (a field is never split: a window holds at least one)
+_STREAM_ROWS = 10_000_000
+_WINDOW_ROWS = 1_000_000
+
+
+def _snapshot(wanted: Any) -> Any:
+    """The value of a ``where`` condition as it is when the call is made (a list the caller changes later is not)."""
+    if isinstance(wanted, list):
+        return list(wanted)
+    if isinstance(wanted, set):
+        return frozenset(wanted)
+    return wanted
+
 
 #: the identifying columns by role, each with the names it is looked for under (see `_table_requirements`)
 _IDENTITY = IDENTITY
@@ -387,16 +414,64 @@ def export_grids(source: Any) -> pa.Table:
     return _gridmeta.TableMetadata(_Source(source).metadata_parts()).grid_table()
 
 
+def _batches_of(
+    dataset: _pads.Dataset, columns: Sequence[str], expression: Any = None, rows: int | None = None
+) -> Iterator[pa.RecordBatch]:
+    """The rows of a dataset in order, as batches of ``columns`` (those of the rows ``expression`` keeps). With ``rows``
+    the scan reads ahead little: batches of at most that many rows, decoded by the consuming thread as they are asked for
+    (a scan with threads decodes ahead of a slow consumer without bound: the memory of a stream is a window, not the
+    table)."""
+    if rows is None:
+        if expression is not None:
+            dataset = dataset.filter(expression)
+        return iter(dataset.scanner(columns=list(columns)).to_batches())
+    options: dict[str, Any] = {}
+    if getattr(dataset, "format", None) is not None and dataset.format.default_extname == "parquet":
+        # no buffering ahead of whole files: a row group at a time
+        options["fragment_scan_options"] = getattr(_pads, "ParquetFragmentScanOptions")(pre_buffer=False)
+    size = max(1, min(rows, 131_072))
+    if "fragment_scan_options" in options and hasattr(dataset, "get_fragments"):
+        return _row_group_batches(dataset, list(columns), expression, size, options)
+    if expression is not None:
+        dataset = dataset.filter(expression)
+    scanner = dataset.scanner(
+        columns=list(columns), batch_size=size, batch_readahead=2, fragment_readahead=1, use_threads=False, **options
+    )
+    return iter(scanner.to_batches())
+
+
+def _row_group_batches(
+    dataset: _pads.Dataset, columns: list[str], expression: Any, size: int, options: dict[str, Any]
+) -> Iterator[pa.RecordBatch]:
+    """The batches of a Parquet dataset one row group at a time, in order: nothing of the next row group (or file) is read
+    before the consumer asks for it. A scanner over the whole dataset reads ahead of a slow consumer by an amount which
+    depends on the machine (a CI runner once held two files of a stream, 20 MB against 2.5 MB), so the memory of a stream
+    would not be a window."""
+    for fragment in dataset.get_fragments(filter=expression):
+        for group in fragment.split_by_row_group(filter=expression, schema=dataset.schema):
+            yield from group.to_batches(
+                schema=dataset.schema, columns=columns, filter=expression, batch_size=size, batch_readahead=1, use_threads=False, **options
+            )
+
+
 class _Source:
     """The input before it is read: its schema (known without reading data) and the means to read some of its columns.
 
-    A path, a dataset and a table can be read again for other columns. A one-shot input (a record batch reader, a
-    scanner) can not: it is read whole the first time, and kept."""
+    A path, a dataset and a table can be read again for other columns, with the rows of an expression only. A one-shot
+    input (a record batch reader, a scanner) can not: it is read whole the first time, and kept, unless it is streamed
+    (``stream=True``: rows grouped by field), when it is read in one pass and then gone.
 
-    def __init__(self, source: Any) -> None:
+    ``scans`` counts the scans of data made, ``rows_read`` the rows the reading scans delivered and ``index_rows`` the
+    rows of the scans which only read the identifying columns (which fields there are)."""
+
+    def __init__(self, source: Any, stream: bool | None = None) -> None:
         self._dataset: _pads.Dataset | None = None
         self._table: pa.Table | None = None
         self._once: Any = None  # a one-shot input not read yet
+        self._spent = False  # a one-shot input which was streamed
+        self.scans = 0
+        self.rows_read = 0
+        self.index_rows = 0
         if isinstance(source, (str, os.PathLike)):
             source = _open_path(os.fspath(source))
         if isinstance(source, _pads.Dataset):
@@ -406,6 +481,13 @@ class _Source:
             self._once, self.schema = source, source.projected_schema
         elif isinstance(source, pa.RecordBatchReader):
             self._once, self.schema = source, source.schema
+        elif (
+            stream
+            and not isinstance(source, (pa.Table, pa.RecordBatch))
+            and hasattr(source, "__arrow_c_stream__")
+        ):
+            self._once = pa.RecordBatchReader.from_stream(source)
+            self.schema = _view_to_plain(self._once.schema.empty_table()).schema
         else:
             self._table = _to_table(source)
             self.schema = self._table.schema
@@ -413,6 +495,15 @@ class _Source:
     @property
     def names(self) -> list[str]:
         return list(self.schema.names)
+
+    @property
+    def is_once(self) -> bool:
+        """A one-shot input which was not read (or streamed) yet."""
+        return self._once is not None or self._spent
+
+    @property
+    def dataset(self) -> _pads.Dataset | None:
+        return self._dataset
 
     def metadata_parts(self) -> list[Mapping[bytes, bytes] | None]:
         """The key-value metadata of the source: of each Parquet file of a path or dataset (the footers only, no data
@@ -422,18 +513,103 @@ class _Source:
             return _footers(dataset)
         return [self.schema.metadata]
 
-    def read(self, wanted: Sequence[str]) -> pa.Table:
-        """The columns ``wanted`` (those the input has), as one chunk each."""
-        keep = [n for n in self.schema.names if n in set(wanted)]
+    def _gone(self) -> RuntimeError:
+        return RuntimeError(
+            "the stream was read already: a stream read with stream=True is consumed by one pass over the reader; "
+            "pass a source which can be read again (a path, a dataset, a table) for more"
+        )
+
+    def _materialise(self) -> None:
+        if self._spent:
+            raise self._gone()
         if self._once is not None:
             once, self._once = self._once, None
             self._table = once.to_table() if isinstance(once, _pads.Scanner) else once.read_all()
+            self._table = _view_to_plain(self._table)
+            self.schema = self._table.schema
+
+    def read(self, wanted: Sequence[str], expression: Any = None) -> pa.Table:
+        """The columns ``wanted`` (those the input has) of the rows ``expression`` keeps, as one chunk each."""
+        keep = [n for n in self.schema.names if n in set(wanted)]
+        self._materialise()
+        self.scans += 1
         if self._table is not None:
             table = self._table.select(keep)
+            if expression is not None:
+                table = table.filter(expression)
         else:
             assert self._dataset is not None
-            table = _scan(self._dataset, keep)
+            table = _scan(self._dataset if expression is None else self._dataset.filter(expression), keep)
+        self.rows_read += table.num_rows
         return table.combine_chunks()
+
+    def _index_batches(self, columns: Sequence[str], expression: Any) -> Iterator[pa.RecordBatch]:
+        """The batches of an identity scan (counted as one, its rows as ``index_rows``)."""
+        self._materialise()
+        self.scans += 1
+        if self._table is not None:
+            table = self._table.select(list(columns))
+            if expression is not None:
+                table = table.filter(expression)
+            batches: Iterator[pa.RecordBatch] = iter(table.to_batches())
+        else:
+            assert self._dataset is not None
+            batches = _batches_of(self._dataset, columns, expression)
+        for batch in batches:
+            self.index_rows += batch.num_rows
+            yield batch
+
+    def distinct(self, columns: Sequence[str], expression: Any = None) -> list[tuple[Any, ...]]:
+        """The distinct values of ``columns`` (python values), in order of first appearance, of the rows ``expression``
+        keeps. Reads those columns only."""
+        if not columns:
+            return _table_scan.distinct_keys(self._index_batches(self.names[:1], expression), ())
+        return _table_scan.distinct_keys(self._index_batches(columns, expression), columns)
+
+    def runs(self, columns: Sequence[str], expression: Any = None) -> list[tuple[tuple[Any, ...], int]] | None:
+        """The fields of the rows ``expression`` keeps as ``(key, rows)`` in order, if the rows of every field are
+        contiguous, else None. Reads the ``columns`` only."""
+        runs: list[list[Any]] = []
+        finished: set[tuple[Any, ...]] = set()
+        for batch in self._index_batches(columns or self.names[:1], expression):
+            if not _table_scan.merge_runs(runs, finished, _table_scan.run_keys(batch, columns)):
+                return None
+        return [(key, count) for key, count in runs]
+
+    def count_rows(self) -> int:
+        """The rows of the input (for a Parquet dataset from the footers, no data page)."""
+        if self._dataset is not None:
+            return int(self._dataset.count_rows())
+        return 0 if self._table is None else self._table.num_rows
+
+    def batches(self, columns: Sequence[str], expression: Any = None, rows: int | None = None) -> Iterator[pa.RecordBatch]:
+        """The rows of a path or dataset, in order, as batches of ``columns`` (counted in ``rows_read``)."""
+        assert self._dataset is not None
+        self.scans += 1
+        keep = [n for n in self.schema.names if n in set(columns)]
+        for batch in _batches_of(self._dataset, keep, expression, rows):
+            self.rows_read += batch.num_rows
+            yield batch
+
+    def stream(self, columns: Sequence[str], expression: Any = None) -> Iterator[pa.RecordBatch]:
+        """The batches of a one-shot input, once, as batches of ``columns`` of the rows ``expression`` keeps; the input is
+        spent afterwards (a second call raises)."""
+        if self._spent or self._once is None:
+            raise self._gone()
+        once, self._once, self._spent = self._once, None, True
+        self.scans += 1
+        keep = [n for n in self.schema.names if n in set(columns)]
+        return self._stream_batches(once, keep, expression)
+
+    def _stream_batches(self, once: Any, keep: list[str], expression: Any) -> Iterator[pa.RecordBatch]:
+        batches = once.to_batches() if isinstance(once, _pads.Scanner) else once
+        for batch in batches:
+            table = _view_to_plain(pa.Table.from_batches([batch]))
+            if expression is not None:
+                table = table.filter(expression)
+            for part in table.select(keep).to_batches():
+                self.rows_read += part.num_rows
+                yield part
 
 
 def _group_ids(table: pa.Table, columns: Sequence[str]) -> pa.Array:
@@ -586,6 +762,32 @@ class _Catalogue:
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+class _State:
+    """The fields of one read of the table: all of them, or a window of a stream, or the points a result needs. A
+    `TableField` holds the state it belongs to, so a field outlives the windows after it."""
+
+    def __init__(self) -> None:
+        #: per field: the (start, rows) of its rows in the columns below
+        self.bounds: list[tuple[int, int]] = []
+        #: per field: the value column it reads (None: the table has none)
+        self.field_value: list[str | None] = []
+        self.values: dict[str, pa.Array] = {}
+        self.carry: dict[str, pa.Array] = {}
+        self.meta: dict[str, list[Any]] = {}
+        self.raw: dict[str, list[Any]] = {}
+        self.lat: pa.Array = pa.array([], pa.float64())
+        self.lon: pa.Array = pa.array([], pa.float64())
+        self.file_lon: pa.Array | None = None
+        self.field_grid: list[_Grid | None] = []
+        #: per field: its position in the whole table (None: the position in this state), for a table without message_id
+        self.numbers: list[int] | None = None
+        #: per field: the grid points its rows hold, sorted (None: all the points of its grid); None if every field has
+        #: all its points (a partial read of the points the locations need sets it)
+        self.points: list[pa.Array | None] | None = None
+        #: a window of a stream: its grids are copied, they must not keep the window's columns alive
+        self.window = False
+
+
 class TableField:
     """
     One field of a `TableReader`: the rows of one group of the table, the whole grid at fixed values of the identifying
@@ -596,21 +798,25 @@ class TableField:
     are None. Creating one reads no data.
     """
 
-    __slots__ = ("_pos", "_reader")
+    __slots__ = ("_pos", "_reader", "_state")
 
-    def __init__(self, reader: TableReader, pos: int) -> None:
+    def __init__(self, reader: TableReader, pos: int, state: _State | None = None) -> None:
         self._reader = reader
         self._pos = pos
+        self._state = reader._state if state is None else state
 
     def _meta(self, role: str) -> Any:
-        column = self._reader._meta.get(role)
+        column = self._state.meta.get(role)
         return None if column is None else column[self._pos]
 
     @property
     def field_id(self) -> int:
         """The ``message_id`` of the field if the table has one, else its position (by first appearance)."""
         value = None if self._reader._variables else self._meta("message_id")  # a wide table's fields share rows
-        return self._pos if value is None else int(value)
+        if value is not None:
+            return int(value)
+        numbers = self._state.numbers
+        return self._pos if numbers is None else numbers[self._pos]
 
     @property
     def variable(self) -> str:
@@ -671,25 +877,43 @@ class TableField:
     @property
     def grid_id(self) -> str:
         """An md5 of the latitude / longitude columns: fields with the same id have the same grid."""
-        return self._reader._grid_of(self._pos).grid_id
+        return self._reader._grid_of(self._pos, self._state).grid_id
+
+    def _positions(self, indexes: pa.Array) -> pa.Array:
+        """The rows of the field which hold the grid positions ``indexes``: themselves, unless the state holds only the
+        points a result needs (see `TableReader._spatial_state`)."""
+        points = None if self._state.points is None else self._state.points[self._pos]
+        if self._state.points is None or points is None:
+            return indexes
+        found = pc.index_in(indexes, value_set=points)
+        if found.null_count != indexes.null_count:
+            raise RuntimeError("internal error: a grid point which was not read was asked for")
+        return found
+
+    def _only_points(self) -> bool:
+        return self._state.points is not None and self._state.points[self._pos] is not None
 
     def _values(self) -> pa.Array | None:
         """The values of the field, None if the table has no value column."""
-        reader = self._reader
-        name = reader._field_value[self._pos]
+        state = self._state
+        name = state.field_value[self._pos]
         if name is None:
             return None
-        start, count = reader._bounds[self._pos]
-        return reader._values[name].slice(start, count)
+        if self._only_points():
+            raise RuntimeError("internal error: the whole grid of a field which was read for its locations only")
+        start, count = state.bounds[self._pos]
+        return state.values[name].slice(start, count)
 
     def _carried(self, indexes: pa.Array | None = None) -> pa.Table:
         """The ``keep=`` columns of the field (all its rows, or the rows at the grid positions ``indexes``)."""
-        reader = self._reader
-        start, count = reader._bounds[self._pos]
+        state = self._state
+        start, count = state.bounds[self._pos]
+        if indexes is None and self._only_points():
+            raise RuntimeError("internal error: the whole grid of a field which was read for its locations only")
         columns = {}
-        for name, column in reader._carry.items():
+        for name, column in state.carry.items():
             part = column.slice(start, count)
-            columns[name] = part if indexes is None else part.take(indexes)
+            columns[name] = part if indexes is None else part.take(self._positions(indexes))
         return pa.table(columns)
 
     def get_data(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None) -> pa.Table:
@@ -710,7 +934,7 @@ class TableField:
             Three float64 columns, like `GribMessage.get_data`: ``Latitudes``, ``Longitudes`` and ``Values``, one row
             per row of the field in the table.
         """
-        grid = self._reader._grid_of(self._pos)
+        grid = self._reader._grid_of(self._pos, self._state)
         columns = {
             colnames.GRID_LATITUDE: grid.lat,
             colnames.GRID_LONGITUDE: grid.file_lon if grid.file_lon is not None else grid.lon,
@@ -718,7 +942,7 @@ class TableField:
         values = self._values()
         if values is not None:
             columns[colnames.GRID_VALUE] = values
-        table = _located_carried(pa.table(columns), self._carried() if self._reader._carry else None)
+        table = _located_carried(pa.table(columns), self._carried() if self._reader._keep else None)
         return colnames.apply(
             table,
             colnames.resolve(names, self._reader),
@@ -732,12 +956,21 @@ class TableField:
 
     def _gather(self, indexes: pa.Array) -> pa.Array | None:
         """The values at the grid positions ``indexes`` (int64), null where missing; None without a value column."""
-        values = self._values()
-        return None if values is None else values.take(indexes)
+        values = self._values_at()
+        return None if values is None else values.take(self._positions(indexes))
+
+    def _values_at(self) -> pa.Array | None:
+        """The rows of the field (all its grid points, or those a partial read kept)."""
+        state = self._state
+        name = state.field_value[self._pos]
+        if name is None:
+            return None
+        start, count = state.bounds[self._pos]
+        return state.values[name].slice(start, count)
 
     def _carry(self) -> Any:
         """The ``carry`` function of the located results (None without ``keep=``)."""
-        return self._carried if self._reader._carry else None
+        return self._carried if self._reader._keep else None
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object:
         """Arrow PyCapsule protocol: the same data as `get_data` with the settings' column names and longitudes."""
@@ -766,7 +999,7 @@ class TableField:
 
     def _data_with_locations(self) -> pa.Table:
         reader = self._reader
-        located = reader._located(reader._grid_of(self._pos), self._pos)
+        located = reader._located(reader._grid_of(self._pos, self._state), self._pos, self._state)
         table = data_with_locations(located, self._gather, self._head(), reader._location_options, self._carry())
         return reader._with_local_time(table)
 
@@ -784,7 +1017,9 @@ class TableField:
         reader = self._reader
         if reader._shapes is None:
             raise ArrowGenericException("No shapes have been set on the reader: use with_shapes")
-        return data_in_shapes(reader._located(reader._grid_of(self._pos), self._pos), self._gather, self._head(), self._carry())
+        return data_in_shapes(
+            reader._located(reader._grid_of(self._pos, self._state), self._pos, self._state), self._gather, self._head(), self._carry()
+        )
 
     def __repr__(self) -> str:
         return f"<TableField {self.variable!r} level={self._meta('level')} valid_time={self.valid_time}>"
@@ -852,6 +1087,13 @@ class TableReader(_BaseReader[TableField]):
         `with_locations` / `with_shapes`, the columns of the grid point of each row (after ``value`` and ``rank``).
         With ``neighbours`` each row carries its own point's columns; ``interpolate="idw"`` raises ``ValueError``
         (ambiguous). Unknown columns, and names which are columns of the results, raise ``ValueError``. Default: none.
+    stream : bool, optional
+        Whether to read the table a window of fields at a time instead of holding it: ``None`` (default) does for a Parquet
+        path or dataset of 10 million rows or more (when its fields are contiguous, else it is read whole), ``True`` always
+        for a path or dataset, and for a one-shot input (a record batch reader, a scanner, ``__arrow_c_stream__``) says that its
+        rows are grouped by field (``ORDER BY`` the identifying columns): it is then consumed in one pass, a second pass
+        raises ``RuntimeError`` and an ungrouped stream raises ``ValueError``. ``False`` reads the table whole. The results
+        are the same. See "Large inputs" in the README.
     variables : mapping, optional
         For a *wide* table, one column per variable: maps each such column to the field(s) it gives, either
         ``{"t2m": "2t"}`` (column -> variable short name) or ``{"t2m": {"variable": "2t", "level": 2,
@@ -901,8 +1143,25 @@ class TableReader(_BaseReader[TableField]):
         missing: Missing | None = None,
         keep: Sequence[str] | None = None,
         variables: Mapping[str, str | Mapping[str, Any]] | None = None,
+        stream: bool | None = None,
     ) -> None:
         self._init_state(longitudes, names, missing)
+        if stream is not None and not isinstance(stream, bool):
+            raise ValueError(f"stream must be True, False or None, got {stream!r}")
+        #: whether to read the table a window of fields at a time (None: for a path or dataset of many rows; a one-shot
+        #: input is read whole), see the class docstring
+        self._stream_mode = stream
+        #: the rows of a dataset from which on a pass streams (``stream=None``), and the rows of a window
+        self._stream_rows = _STREAM_ROWS
+        self._window_rows = _WINDOW_ROWS
+        #: the windows of fields read by streaming passes (0: every pass read the table whole)
+        self.windows_read = 0
+        #: private switch: push the ``where`` conditions and the points of the locations to the scan (results are the same)
+        self._pushdown = True
+        self._where_specs: list[tuple[str, Any]] = []
+        self._spec_expressions: dict[int, Any] = {}
+        self._ranks: dict[tuple[Any, ...], int] | None = None
+        self._spatial_scope = False
         if radius is not None and (isinstance(radius, bool) or not isinstance(radius, (int, float)) or not radius > 0):
             raise ValueError(f"radius must be a positive number of km, got {radius!r}")
         #: the earth radius given to the reader (None: each grid's own, from the metadata of the export, else 6371.229)
@@ -920,7 +1179,7 @@ class TableReader(_BaseReader[TableField]):
         if isinstance(keep, str):
             keep = [keep]
         self._lock = threading.RLock()
-        self._iterator: Iterator[int] | None = None
+        self._iterator: Iterator[TableField] | None = None
         self._location_lat: pa.Array | None = None
         self._location_lon: pa.Array | None = None
         self._located_cache: dict[tuple[str, float], Located] = {}
@@ -949,7 +1208,7 @@ class TableReader(_BaseReader[TableField]):
             raise ValueError(
                 "variables= is for wide tables; a normalized export (grid/ and values/) is long, one value column"
             )
-        self._source = _Source(source)
+        self._source = _Source(source, stream)
         grid_names = [] if self._grid_dataset is None else list(self._grid_dataset.schema.names)
         if self._grid_dataset is not None:
             missing_keys = [k for k in _GRID_KEYS if k not in grid_names or k not in self._source.names]
@@ -996,19 +1255,23 @@ class TableReader(_BaseReader[TableField]):
         else:
             self._group = [n for n in dict.fromkeys(self._by_role.values()) if n is not None]
         self.field_by = tuple(self._group)
-        #: the columns held in memory (None until the first read); `columns_read` shows them
+        #: the columns held in memory (None until the first read) and the ``where`` conditions the rows were read with
         self._loaded: frozenset[str] | None = None
-        self._bounds: list[tuple[int, int]] = []
-        self._field_value: list[str | None] = []
-        self._values: dict[str, pa.Array] = {}
-        self._carry: dict[str, pa.Array] = {}
-        self._meta: dict[str, list[Any]] = {}
-        self._raw: dict[str, list[Any]] = {}
+        self._loaded_conds: frozenset[int] = frozenset()
+        #: every column read from the source, by whatever scan; `columns_read` shows them
+        self._columns_seen: frozenset[str] | None = None
+        #: the fields in memory (every row of the pushed ``where``)
+        self._state = _State()
+        self._carry_types: dict[str, pa.DataType] = {
+            name: self._source.schema.field(name).type for name in self._keep if name in self._source.schema.names
+        }
         self._level_type_: pa.DataType = pa.int64()
-        self._lat = self._lon = pa.array([], pa.float64())
-        self._file_lon: pa.Array | None = None
+        level_column = self._by_role["level"]
+        if level_column is not None and pa.types.is_floating(self._source.schema.field(level_column).type):
+            self._level_type_ = pa.float64()
+        if any(isinstance(spec.get("level"), float) for spec in self._variables.values()):
+            self._level_type_ = pa.float64()
         self._grids: dict[str, _Grid] = {}
-        self._field_grid: list[_Grid | None] = []
 
     def _grid_keys(self) -> tuple[str, ...]:
         return () if self._grid_dataset is None else _GRID_KEYS
@@ -1089,9 +1352,45 @@ class TableReader(_BaseReader[TableField]):
         self._check([*self._needs(), *needs]).raise_if_missing()
         super().where(**selection)
         self._where_needs += needs
+        for name, wanted in selection.items():
+            self._where_specs.append((name, _snapshot(wanted)))
         return self
 
     where.__doc__ = _BaseReader.where.__doc__
+
+    @contextlib.contextmanager
+    def _spatial(self, enabled: bool) -> Generator[None]:
+        """Inside a terminal call whose results are made of the points of the locations only, a normalized export may be
+        read for those points (`_spatial_state`)."""
+        before, self._spatial_scope = self._spatial_scope, enabled
+        try:
+            yield
+        finally:
+            self._spatial_scope = before
+
+    def _points_only(self, method: Any, args: tuple[Any, ...], kwargs: dict[str, Any], parquet: bool) -> bool:
+        """Whether a call of ``to_table`` / ``to_parquet`` uses only the rows at the points of the locations: it writes the
+        location (or shape) results, in the long layout, with no H3 cells."""
+        try:
+            bound = inspect.signature(method).bind(self, *args, **kwargs)
+        except TypeError:
+            return False
+        bound.apply_defaults()
+        arguments = bound.arguments
+        if arguments.get("h3_resolution") is not None or (parquet and arguments.get("layout") != "long"):
+            return False
+        use = arguments.get("with_locations")
+        return bool(self._selects_points() if use is None else use)
+
+    @functools.wraps(_BaseReader.to_table)
+    def to_table(self, *args: Any, **kwargs: Any) -> pa.Table:
+        with self._spatial(self._points_only(_BaseReader.to_table, args, kwargs, False)):
+            return _BaseReader.to_table(self, *args, **kwargs)
+
+    @functools.wraps(_BaseReader.to_parquet)
+    def to_parquet(self, *args: Any, **kwargs: Any) -> Any:
+        with self._spatial(self._points_only(_BaseReader.to_parquet, args, kwargs, True)):
+            return _BaseReader.to_parquet(self, *args, **kwargs)
 
     def _plan_terminal(self, name: str, arguments: dict[str, Any]) -> None:
         self._terminal_needs = []
@@ -1153,80 +1452,249 @@ class TableReader(_BaseReader[TableField]):
 
     @property
     def columns_read(self) -> list[str] | None:
-        """The columns held in memory: only those the pipeline needs. None until the table was first read."""
-        return None if self._loaded is None else [n for n in self._source.names if n in self._loaded]
+        """The columns read from the source: only those the pipeline needs. None until the table was first read."""
+        seen = self._columns_seen
+        return None if seen is None else [n for n in self._source.names if n in seen]
 
-    def _ensure_loaded(self) -> None:
-        """Validates the plan against the schema, then reads the columns it needs (again if it now needs more)."""
-        with self._lock:
-            check = self._check(self._needs())
-            check.raise_if_missing()
-            self._check_carried_names()
-            wanted = self._wanted(check)
-            if self._loaded is not None and wanted <= self._loaded:
-                return
-            self._load(wanted | (self._loaded or set()))
+    @property
+    def rows_read(self) -> int:
+        """The rows the data scans of the table (or of ``values/``) delivered so far, after the rows a pushed ``where`` /
+        the points of the locations left out: what the reader actually pulled off the source. ``grid/`` and the first
+        passes which read only the identifying columns (`index_rows`) are not counted."""
+        return self._source.rows_read
 
-    def _load(self, wanted: set[str]) -> None:
-        table = self._source.read(sorted(wanted))
+    @property
+    def index_rows(self) -> int:
+        """The rows of the scans which read only the identifying columns (to find the fields of a stream, or the grids
+        and fields a partial read needs)."""
+        return self._source.index_rows
+
+    @property
+    def scans(self) -> int:
+        """The scans of the table (or of ``values/``) made so far, the first passes included."""
+        return self._source.scans
+
+    # ---- where, pushed to the scan -----------------------------------------------------------------------------------
+
+    def _filter_column(self, name: str) -> tuple[str, str | None, bool] | None:
+        """The column a ``where`` key is tested on (with the property of the field it is, and whether the test is that of
+        a raw key), if the rows of a field all hold one value of it: the columns the fields are grouped by. Else None: the
+        condition is not pushed."""
+        group = set(self._group_with_grid())
+        names = set(self._source.names)
+
+        def mapped(role: str) -> bool:
+            return bool(self._variables) and any(role in spec for spec in self._variables.values())
+
+        if name in _SELECTORS:
+            if mapped(name):
+                return None
+            column = self._by_role.get(name)
+            role: str | None = name
+            raw = False
+        else:
+            role, raw = None, True
+            columns = {c for c in self._by_role.values() if c is not None} | group
+            columns |= {n.column for n in (*self._where_needs, *self._terminal_needs) if n.column is not None}
+            if name in columns and name in names:
+                column = name
+            else:
+                found = role_of(name)
+                if found is None or mapped(found):
+                    return None
+                column = self._by_role.get(found)
+        if column is None or column not in group or column not in names:
+            return None
+        return column, role, raw
+
+    def _spec_expression(self, index: int) -> Any:
+        """The filter expression of the ``index``-th ``where`` condition, or None (not pushed)."""
+        known = self._spec_expressions
+        if index not in known:
+            name, wanted = self._where_specs[index]
+            expression = None
+            found = self._filter_column(name)
+            if found is not None:
+                column, role, raw = found
+                try:
+                    expression = _table_scan.condition(column, self._source.schema.field(column).type, role, name, wanted, raw)
+                except (TypeError, ValueError, OverflowError, KeyError, pa.ArrowException):
+                    expression = None  # a pushdown which can not be built is no pushdown
+            known[index] = expression
+        return known[index]
+
+    def _pushed_conds(self) -> frozenset[int]:
+        """The ``where`` conditions which are pushed to the scan."""
+        if not self._pushdown or not self._rows_may_be_left_out():
+            return frozenset()
+        return frozenset(i for i in range(len(self._where_specs)) if self._spec_expression(i) is not None)
+
+    def _expression(self, conds: frozenset[int]) -> Any:
+        parts = [self._spec_expression(i) for i in sorted(conds)]
+        return functools.reduce(lambda a, b: a & b, parts) if parts else None
+
+    def _rows_may_be_left_out(self) -> bool:
+        """Whether a read may leave rows of the table unread. A table whose fields are told apart by their identity alone
+        (no ``message_id``, no ``field_by=``) is checked for repeated identities over all its rows (`_check_points_once`):
+        that error is part of the results, so such a table is read whole."""
+        return "message_id" in self._group_with_grid() or self._field_by_arg is not None or not self._group
+
+    def _needs_numbers(self, conds: frozenset[int]) -> bool:
+        """Whether the position of a field in the whole table is needed (a field without ``message_id`` is its position)
+        and the pushed conditions leave some fields out."""
+        return bool(conds) and (bool(self._variables) or self._by_role["message_id"] is None)
+
+    def _group_with_grid(self) -> list[str]:
         normalized = self._grid_dataset is not None
-        group = [*self._group, "grid_id"] if normalized and "grid_id" not in self._group else self._group
-        # the fields: the rows of each, contiguous and in order of first appearance of the field
+        return [*self._group, "grid_id"] if normalized and "grid_id" not in self._group else list(self._group)
+
+    def _global_ranks(self) -> dict[tuple[Any, ...], int]:
+        """The position of every field of the whole table (by first appearance): one scan of the identifying columns."""
+        if self._ranks is None:
+            keys = self._source.distinct(self._group_with_grid(), None)
+            self._ranks = {key: i for i, key in enumerate(keys)}
+        return self._ranks
+
+    # ---- reading --------------------------------------------------------------------------------------------------------
+
+    def _prepare(self) -> set[str]:
+        """Validates the plan against the schema, and returns the columns it needs."""
+        check = self._check(self._needs())
+        check.raise_if_missing()
+        self._check_carried_names()
+        return self._wanted(check)
+
+    def _covers(self, wanted: set[str], conds: frozenset[int]) -> bool:
+        """Whether what is in memory holds every row (of the columns) the pipeline needs: it has the columns, and it was
+        read with no more conditions than the pipeline has now (a ``where`` added since only narrows)."""
+        return self._loaded is not None and wanted <= self._loaded and self._loaded_conds <= conds
+
+    def _ensure_loaded(self, full: bool = False) -> None:
+        """Validates the plan against the schema, then reads the columns it needs (again if it now needs more), the rows
+        which the ``where`` conditions can keep (every row with ``full``)."""
+        with self._lock:
+            wanted = self._prepare()
+            conds = frozenset() if full else self._pushed_conds()
+            if self._covers(wanted, conds):
+                return
+            self._load(wanted | (self._loaded or set()), conds)
+
+    def _load(self, wanted: set[str], conds: frozenset[int]) -> None:
+        table = self._source.read(sorted(wanted), self._expression(conds))
+        ranks = self._global_ranks() if self._needs_numbers(conds) else None
+        self._state = self._build_state(table, ranks=ranks)
+        self._grids = {}
+        self._loaded = frozenset(table.column_names)
+        self._loaded_conds = conds
+        self._columns_seen = self._loaded | (self._columns_seen or frozenset())
+
+    def _plan_ids(self, table: pa.Table, ids: pa.Array, group: Sequence[str], keys: Sequence[tuple[Any, ...]]) -> pa.Array:
+        """The index in ``keys`` of the field of every row (``ids``: the rows numbered by field in this table)."""
+        n = table.num_rows
+        if n == 0:
+            return ids
+        rows = pa.table({"id": ids, "row": _arange(n)}).group_by("id", use_threads=False).aggregate([("row", "min")])
+        firsts = rows.column("row_min")
+        columns = _table_scan._key_columns(table.take(firsts), group)
+        index = {key: i for i, key in enumerate(keys)}
+        try:
+            mapping = [index[key] for key in zip(*(c.to_pylist() for c in columns))]
+        except KeyError as e:
+            raise ValueError(f"the source has rows of a field the first pass did not find ({e}): it changed while it was read") from None
+        lookup = [0] * (int(pc.max(rows.column("id")).as_py()) + 1)
+        for local, planned in zip(rows.column("id").to_pylist(), mapping):
+            lookup[local] = planned
+        return pa.array(lookup, pa.int64()).take(ids)
+
+    def _build_state(
+        self,
+        table: pa.Table,
+        *,
+        keys: Sequence[tuple[Any, ...]] | None = None,
+        ranks: dict[tuple[Any, ...], int] | None = None,
+        points: dict[int, pa.Array | None] | None = None,
+        window: bool = False,
+        first: int = 0,
+    ) -> _State:
+        """The fields of ``table``: the rows of each, contiguous and in order of first appearance of the field. With
+        ``keys`` the fields are those (in that order, one may have no row); ``ranks``: the position of every field in the
+        whole table (else ``first``: the position of the first field of a window of a stream); ``points`` (normalized): the
+        rows hold only these points of each grid."""
+        normalized = self._grid_dataset is not None
+        group = self._group_with_grid()
+        state = _State()
+        state.window = window
         ids = _group_ids(table, group)
         n = table.num_rows
+        if keys is not None:
+            ids = self._plan_ids(table, ids, group, keys)
         if n and not pc.all(pc.greater_equal(ids.slice(1), ids.slice(0, n - 1))).as_py():
             order = pc.sort_indices(ids)  # stable: the rows of a field keep their order
             table = table.take(order).combine_chunks()
             ids = ids.take(order)
         self._check_points_once(table, ids, group, normalized)
         found = pc.value_counts(ids).to_pylist() if n else []
-        counts = [c["counts"] for c in sorted(found, key=lambda c: c["values"])]
+        if keys is None:
+            counts = [c["counts"] for c in sorted(found, key=lambda c: c["values"])]
+        else:
+            counts = [0] * len(keys)
+            for entry in found:
+                counts[entry["values"]] = entry["counts"]
         starts = [0] * len(counts)
         for i in range(1, len(counts)):
             starts[i] = starts[i - 1] + counts[i - 1]
-        self._bounds = list(zip(starts, counts))
+        state.bounds = list(zip(starts, counts))
 
         if normalized:
-            self._lat = self._lon = pa.array([], pa.float64())
             self._read_catalogue()
         else:
-            self._lat = _as_float(table.column(self._lat_name))
-            self._lon = _as_float(table.column(self._lon_name))
-        self._values = {name: _as_float(table.column(name)) for name in self._value_names}
-        self._field_value = [self._value_names[0] if self._value_names else None] * len(self._bounds)
-        self._carry = {name: _combined(table.column(name)) for name in self._keep}
+            state.lat = _as_float(table.column(self._lat_name))
+            state.lon = _as_float(table.column(self._lon_name))
+        state.values = {name: _as_float(table.column(name)) for name in self._value_names}
+        state.field_value = [self._value_names[0] if self._value_names else None] * len(state.bounds)
+        state.carry = {name: _combined(table.column(name)) for name in self._keep}
         # the longitudes as the file stores them, when the table kept them (longitudes="both"): the output of
         # longitudes="file" and of the file column of "both" (the lookups use the table's own longitude column)
         file_name = next((n for n in table.column_names if n in _FILE_LONGITUDE), None)
-        self._file_lon = None if file_name is None else _as_float(table.column(file_name))
+        state.file_lon = None if file_name is None else _as_float(table.column(file_name))
         firsts = pa.array(starts, pa.int64())
-        self._meta = {}
-        self._raw = {}
         raw_needs = [n.column for n in (*self._where_needs, *self._terminal_needs) if n.column is not None]
-        for column in dict.fromkeys([*[c for c in self._by_role.values() if c is not None], *group, *raw_needs]):
+        for column in self._raw_columns(group, raw_needs):
             if column not in table.column_names:
                 continue
+            if keys is not None and column in group:
+                at = group.index(column)
+                state.raw[column] = [key[at] for key in keys]
+                continue
+            if keys is not None and 0 in counts:
+                raise RuntimeError(f"internal error: a field without rows needs the column {column!r}")
             first = _plain(table.column(column)).take(firsts)
             if pa.types.is_timestamp(first.type):
                 first = first.cast(pa.timestamp("us"))
-            self._raw[column] = first.to_pylist()
+            state.raw[column] = first.to_pylist()
         for role, column in self._by_role.items():
             if column is not None:
-                self._meta[role] = self._raw[column]
-        self._level_type_ = pa.int64()
-        level_column = self._by_role["level"]
-        if level_column is not None and pa.types.is_floating(table.schema.field(level_column).type):
-            self._level_type_ = pa.float64()
+                state.meta[role] = state.raw[column]
+        if ranks is not None:
+            field_keys = keys if keys is not None else list(zip(*(state.raw[c] for c in group)))
+            state.numbers = [ranks[tuple(key)] for key in field_keys]
+        elif window:
+            state.numbers = [first + i for i in range(len(counts))]
         if self._variables:
-            self._unpivot()
+            self._unpivot(state)
         else:
-            self._message_metadata()
+            self._message_metadata(state)
         if normalized:
-            self._align_to_grids(table, ids)
-        self._grids = {}
-        self._field_grid = [None] * len(self._bounds)
-        self._located_cache.clear()
-        self._loaded = frozenset(table.column_names)
+            if points is None:
+                self._align_to_grids(state, table, ids)
+            else:
+                self._align_points(state, table, ids, points)
+        state.field_grid = [None] * len(state.bounds)
+        return state
+
+    def _raw_columns(self, group: Sequence[str], raw_needs: Sequence[str]) -> list[str]:
+        """The identifying columns whose value is kept for every field (its first row's)."""
+        return list(dict.fromkeys([*[c for c in self._by_role.values() if c is not None], *group, *raw_needs]))
 
     def _check_points_once(self, table: pa.Table, ids: pa.Array, group: Sequence[str], normalized: bool) -> None:
         """A field holds each point of its grid at most once. Messages which repeat an identity (and, in a long table,
@@ -1261,11 +1729,11 @@ class TableReader(_BaseReader[TableField]):
             "messages apart."
         )
 
-    def _message_metadata(self) -> None:
+    def _message_metadata(self, state: _State) -> None:
         """The reference time and the member of the fields which the table has no column for, from the ``message_id`` of
         each field and the metadata of the export (``forecast_date`` and ``modelNo`` of its messages)."""
         missing = [role for role in ("reference_time", "member") if self._by_role[role] is None]
-        ids = self._meta.get("message_id")
+        ids = state.meta.get("message_id")
         if ids is None:
             return
         messages = self.table_metadata().messages
@@ -1273,12 +1741,12 @@ class TableReader(_BaseReader[TableField]):
             return
         found = [None if i is None else messages.get(int(i)) for i in ids]
         if "reference_time" in missing and any(m is not None and m.forecast_date is not None for m in found):
-            self._meta["reference_time"] = [None if m is None else m.forecast_date for m in found]
+            state.meta["reference_time"] = [None if m is None else m.forecast_date for m in found]
         if "member" in missing and any(m is not None and m.model_no is not None for m in found):
-            self._meta["member"] = [None if m is None else m.model_no for m in found]
+            state.meta["member"] = [None if m is None else m.model_no for m in found]
         if any(m is not None and m.radius_km is not None for m in found):
             # internal, not a role: the earth radius of each field's message (see `_radius_of`)
-            self._meta["_radius"] = [None if m is None else m.radius_km for m in found]
+            state.meta["_radius"] = [None if m is None else m.radius_km for m in found]
 
     def _read_catalogue(self) -> None:
         """The grids of a normalized export (once): ``grid/`` read for its keys and coordinates only."""
@@ -1289,28 +1757,28 @@ class TableReader(_BaseReader[TableField]):
                 self._grid_dataset, self._lat_name, self._lon_name, [n for n in self._file_names if n in in_grid]
             )
 
-    def _align_to_grids(self, table: pa.Table, ids: pa.Array) -> None:
+    def _align_to_grids(self, state: _State, table: pa.Table, ids: pa.Array) -> None:
         """Puts the rows of every field in the point order of its grid, one row per point of the grid: a point the
         field has no row for is a null value. The coordinates are those of ``grid/``, so no row's are needed."""
         assert self._catalogue is not None
         bounds = self._catalogue.bounds
-        gids = [int(g) for g in self._raw["grid_id"]]
+        gids = [int(g) for g in state.raw["grid_id"]]
         unknown = sorted({g for g in gids if g not in bounds})
         if unknown:
             raise ValueError(f"values/ refers to grids which grid/ does not have: grid_id {unknown[:5]}")
         point = _as_int(table.column("point"))
         n = table.num_rows
-        starts = pa.array([s for s, _ in self._bounds], pa.int64())
+        starts = pa.array([s for s, _ in state.bounds], pa.int64())
         sizes = [bounds[g][1] for g in gids]
         if n and not pc.all(pc.greater_equal(point, 0)).as_py():
             raise ValueError("values/ has a negative point")
         if (
-            [c for _, c in self._bounds] == sizes
+            [c for _, c in state.bounds] == sizes
             and (n == 0 or pc.all(pc.equal(point, pc.subtract(_arange(n), starts.take(ids)))).as_py())
         ):
             return  # every field has all the points of its grid, in order: nothing to move
         pieces: list[pa.Array] = []
-        for (start, count), size in zip(self._bounds, sizes):
+        for (start, count), size in zip(state.bounds, sizes):
             mine = point.slice(start, count)
             if count and pc.max(mine).as_py() >= size:
                 raise ValueError(f"values/ has a point beyond the {size} points of its grid")
@@ -1320,67 +1788,288 @@ class TableReader(_BaseReader[TableField]):
                 where = pc.index_in(_arange(size), value_set=mine)  # null: the field has no row for that point
                 pieces.append(pc.add(where, start))
         taken = pa.concat_arrays(pieces) if pieces else pa.array([], pa.int64())
-        self._values = {name: column.take(taken) for name, column in self._values.items()}
-        self._carry = {name: column.take(taken) for name, column in self._carry.items()}
+        state.values = {name: column.take(taken) for name, column in state.values.items()}
+        state.carry = {name: column.take(taken) for name, column in state.carry.items()}
         offsets = [0]
         for size in sizes:
             offsets.append(offsets[-1] + size)
-        self._bounds = [(offsets[i], size) for i, size in enumerate(sizes)]
+        state.bounds = [(offsets[i], size) for i, size in enumerate(sizes)]
 
-    def _unpivot(self) -> None:
+    def _align_points(self, state: _State, table: pa.Table, ids: pa.Array, points: dict[int, pa.Array | None]) -> None:
+        """`_align_to_grids` of a table which has only the points ``points`` of each grid (None: all of them): every field
+        then has one row per point of its grid which was read, in point order, null where the field has no row for it."""
+        assert self._catalogue is not None
+        bounds = self._catalogue.bounds
+        gids = [int(g) for g in state.raw["grid_id"]]
+        unknown = sorted({g for g in gids if g not in bounds})
+        if unknown:
+            raise ValueError(f"values/ refers to grids which grid/ does not have: grid_id {unknown[:5]}")
+        point = _as_int(table.column("point"))
+        n = table.num_rows
+        if n and not pc.all(pc.greater_equal(point, 0)).as_py():
+            raise ValueError("values/ has a negative point")
+        pieces: list[pa.Array] = []
+        sizes: list[int] = []
+        for (start, count), gid in zip(state.bounds, gids):
+            size = bounds[gid][1]
+            mine = point.slice(start, count)
+            if count and pc.max(mine).as_py() >= size:
+                raise ValueError(f"values/ has a point beyond the {size} points of its grid")
+            wanted = points[gid]
+            asked = _arange(size) if wanted is None else wanted
+            sizes.append(len(asked))
+            where = pc.index_in(asked, value_set=mine)  # null: the field has no row for that point
+            pieces.append(pc.add(where, start))
+        taken = pa.concat_arrays(pieces) if pieces else pa.array([], pa.int64())
+        state.values = {name: column.take(taken) for name, column in state.values.items()}
+        state.carry = {name: column.take(taken) for name, column in state.carry.items()}
+        offsets = [0]
+        for size in sizes:
+            offsets.append(offsets[-1] + size)
+        state.bounds = [(offsets[i], size) for i, size in enumerate(sizes)]
+        state.points = [points[gid] for gid in gids]
+
+    def _unpivot(self, state: _State) -> None:
         """The fields of a wide table: each group of rows once for every mapped column, which is that field's value
         column; the rows are not copied (a field is a slice of its column). The metadata of the mapping overrides the
         table's, per field."""
         columns = list(self._variables)
         k = len(columns)
-        groups = len(self._bounds)
-        self._bounds = [bound for bound in self._bounds for _ in columns]
-        self._field_value = [column for _ in range(groups) for column in columns]
-        self._raw = {name: [v for v in values for _ in columns] for name, values in self._raw.items()}
-        self._meta = {role: [v for v in values for _ in columns] for role, values in self._meta.items()}
+        groups = len(state.bounds)
+        state.bounds = [bound for bound in state.bounds for _ in columns]
+        state.field_value = [column for _ in range(groups) for column in columns]
+        state.raw = {name: [v for v in values for _ in columns] for name, values in state.raw.items()}
+        state.meta = {role: [v for v in values for _ in columns] for role, values in state.meta.items()}
+        if state.numbers is not None:
+            state.numbers = [g * k + j for g in state.numbers for j in range(k)]
         for role in _MAPPABLE:
             if not any(role in spec for spec in self._variables.values()):
                 continue
-            values = self._meta.setdefault(role, [None] * (groups * k))
+            values = state.meta.setdefault(role, [None] * (groups * k))
             for pos in range(groups * k):
                 spec = self._variables[columns[pos % k]]
                 if role in spec:
                     values[pos] = spec[role]
-        if any(isinstance(spec.get("level"), float) for spec in self._variables.values()):
-            self._level_type_ = pa.float64()
+
+    # ---- streaming: the fields of a big table, a window at a time --------------------------------------------------------
+
+    def _fields_of(self, state: _State) -> Iterator[TableField]:
+        return (TableField(self, pos, state) for pos in range(len(state.bounds)))
+
+    def _open_fields(self) -> Iterator[TableField]:
+        """The fields of a pass: those in memory if they hold what the pipeline needs, else the points the locations need
+        (inside `to_table` / `to_parquet`), else a stream of windows of fields for a big or one-shot input, else the
+        whole table, read."""
+        with self._lock:
+            wanted = self._prepare()
+            conds = self._pushed_conds()
+            if self._covers(wanted, conds):
+                return self._fields_of(self._state)
+            if self._spatial_scope:
+                partial = self._spatial_state(wanted, conds)
+                if partial is not None:
+                    return self._fields_of(partial)
+            streamed = self._stream(wanted, conds)
+            if streamed is not None:
+                return streamed
+            self._ensure_loaded()
+            return self._fields_of(self._state)
+
+    def _stream(self, wanted: set[str], conds: frozenset[int]) -> Iterator[TableField] | None:
+        """The windows of fields of a pass which does not hold the table, or None: the table is read whole (an input in
+        memory; a dataset below ``stream_rows`` rows; rows which are not contiguous by field)."""
+        mode = self._stream_mode
+        source = self._source
+        if mode is False or self._derived is not None:
+            return None
+        group = self._group_with_grid()
+        columns = sorted(wanted)
+        if source.is_once:
+            if mode is not True:
+                return None
+            if self._needs_numbers(conds):
+                conds = frozenset()  # (the position of a field in the whole stream is not known without a second pass)
+            return self._stream_once(columns, group, conds)
+        if source.dataset is None:
+            return None
+        if mode is None and source.count_rows() < self._stream_rows:
+            return None
+        expression = self._expression(conds)
+        runs = source.runs(group, expression)
+        if runs is None:
+            return None
+        ranks = self._global_ranks() if self._needs_numbers(conds) else None
+        self._columns_seen = frozenset(columns) | (self._columns_seen or frozenset())
+        return self._stream_dataset(runs, columns, expression, ranks)
+
+    def _stream_dataset(
+        self,
+        runs: list[tuple[tuple[Any, ...], int]],
+        columns: list[str],
+        expression: Any,
+        ranks: dict[tuple[Any, ...], int] | None,
+    ) -> Iterator[TableField]:
+        rows = _table_scan.Rows(self._source.batches(columns, expression, self._window_rows))
+        keys = [key for key, _ in runs]
+        i = 0
+        while i < len(runs):
+            j, total = i, 0
+            while j < len(runs) and (j == i or total + runs[j][1] <= self._window_rows):
+                total += runs[j][1]
+                j += 1
+            state = self._build_state(rows.take(total), keys=keys[i:j], ranks=ranks, window=True, first=i)
+            self.windows_read += 1
+            yield from self._fields_of(state)
+            del state
+            i = j
+
+    def _stream_once(self, columns: list[str], group: list[str], conds: frozenset[int]) -> Iterator[TableField]:
+        batches = self._source.stream(columns, self._expression(conds))
+        self._columns_seen = frozenset(columns) | (self._columns_seen or frozenset())
+        return self._windows_of_stream(batches, group)
+
+    def _windows_of_stream(self, batches: Iterator[pa.RecordBatch], group: list[str]) -> Iterator[TableField]:
+        runs: list[list[Any]] = []
+        finished: set[tuple[Any, ...]] = set()
+        rows = _table_scan.Rows()
+
+        emitted = 0
+
+        def windows(table: pa.Table, done: list[list[Any]]) -> Iterator[TableField]:
+            nonlocal emitted
+            state = self._build_state(table, keys=[key for key, _ in done], window=True, first=emitted)
+            emitted += len(done)
+            yield from self._fields_of(state)
+
+        for batch in batches:
+            if not _table_scan.merge_runs(runs, finished, _table_scan.run_keys(batch, group)):
+                raise ValueError(
+                    "stream=True needs the rows of every field to be contiguous (a query with ORDER BY the identifying "
+                    "columns, such as message_id), but a field came back after another one. Sort the rows, or leave "
+                    "stream=False: the stream is then read whole"
+                )
+            rows.push(batch)
+            complete = rows.rows - runs[-1][1]
+            if complete >= self._window_rows:
+                done, runs = runs[:-1], runs[-1:]
+                yield from windows(rows.take(complete), done)
+        if runs:
+            yield from windows(rows.take(rows.rows), runs)
+
+    # ---- the points the locations need -------------------------------------------------------------------------------------
+
+    def _spatial_state(self, wanted: set[str], conds: frozenset[int]) -> _State | None:
+        """The fields of a normalized export with only the rows the locations (or shapes) need, for `to_table` and
+        `to_parquet`: the grids are known from ``grid/``, so the points each field's results are made of are known before
+        ``values/`` is read, and only those are. Every field is there, as with the whole table (a field with none of the
+        points has null values). None where that does not hold exactly: the whole table is then read."""
+        if (
+            self._grid_dataset is None
+            or not self._pushdown
+            or self._derived is not None
+            or not self._selects_points()
+            or self._source.is_once
+            or not self._rows_may_be_left_out()
+        ):
+            return None
+        group = self._group_with_grid()
+        raw_needs = [n.column for n in (*self._where_needs, *self._terminal_needs) if n.column is not None]
+        if any(c not in group for c in self._raw_columns(group, raw_needs) if c in self._source.names):
+            return None  # a column which is not constant over a field: its first row is read
+        expression = self._expression(conds)
+        keys = self._source.distinct(group, expression)
+        self._read_catalogue()
+        assert self._catalogue is not None
+        at = group.index("grid_id")
+        gids = list(dict.fromkeys(int(key[at]) for key in keys))
+        unknown = sorted(g for g in gids if g not in self._catalogue.bounds)
+        if unknown:
+            raise ValueError(f"values/ refers to grids which grid/ does not have: grid_id {unknown[:5]}")
+        radii: dict[int, set[float]] = {g: set() for g in gids}
+        messages = self.table_metadata().messages if "message_id" in group else {}
+        for key in keys:
+            gid = int(key[at])
+            message = messages.get(int(key[group.index("message_id")])) if messages and key[group.index("message_id")] is not None else None
+            radii[gid].add(self._radius_with(self._normalized_grid(gid), None if message is None else message.radius_km))
+        points: dict[int, pa.Array | None] = {}
+        clauses: list[tuple[int, pa.Array | None]] = []
+        for gid in gids:
+            grid = self._normalized_grid(gid)
+            needed = [pc.drop_null(self._locate(grid, radius).fetch_index) for radius in sorted(radii[gid])]
+            found = pc.unique(pa.concat_arrays([a.cast(pa.int64()) for a in needed])) if needed else pa.array([], pa.int64())
+            found = found.take(pc.array_sort_indices(found))
+            if len(found) * 2 < grid.size:
+                points[gid] = found
+                if len(found):
+                    clauses.append((gid, found))
+            else:
+                points[gid] = None
+                clauses.append((gid, None))
+        if all(p is None for p in points.values()):
+            return None  # nothing to leave out
+        scan = _table_scan.point_filter(clauses)
+        table = self._source.read(sorted(wanted), scan if expression is None else expression & scan)
+        self._columns_seen = frozenset(table.column_names) | (self._columns_seen or frozenset())
+        ranks = self._global_ranks() if self._needs_numbers(conds) else None
+        return self._build_state(table, keys=keys, ranks=ranks, points=points)
 
     # ---- structure -------------------------------------------------------------------------------------------------
 
     def __len__(self) -> int:
-        """The number of fields of the table (reads the table the first time)."""
-        self._ensure_loaded()
-        return len(self._bounds)
+        """The number of fields of the table (reads the table the first time; with ``where`` conditions pushed to the
+        scan, counts the fields of the whole table from their identifying columns). A stream read with ``stream=True``
+        and already consumed has no length: TypeError, which ``list(reader)`` (it asks the length after starting the
+        pass) takes as "unknown"."""
+        try:
+            return self._len()
+        except RuntimeError as e:
+            if self._source._spent:
+                raise TypeError(str(e)) from None
+            raise
 
-    def _grid_of(self, pos: int) -> _Grid:
-        """The grid of field ``pos``, one `_Grid` for all the fields with the same coordinates."""
-        grid = self._field_grid[pos]
+    def _len(self) -> int:
+        with self._lock:
+            wanted = self._prepare()
+            conds = self._pushed_conds()
+            if not conds or (self._loaded is not None and not self._loaded_conds and wanted <= self._loaded):
+                self._ensure_loaded(full=bool(conds))
+                return len(self._state.bounds)
+            self._columns_seen = frozenset(self._wanted(self._check(self._needs()))) | (self._columns_seen or frozenset())
+            return len(self._global_ranks()) * (len(self._variables) or 1)
+
+    def _normalized_grid(self, gid: int) -> _Grid:
+        """The grid ``gid`` of ``grid/``."""
+        assert self._catalogue is not None
+        with self._lock:
+            grid = self._grids.get(str(gid))
+            if grid is None:
+                grid = self._grids[str(gid)] = self._catalogue.grid(gid, self.table_metadata().by_id.get(gid), self._grid_shape)
+            return grid
+
+    def _grid_of(self, pos: int, state: _State | None = None) -> _Grid:
+        """The grid of field ``pos`` (of ``state``, the table's by default), one `_Grid` for all the fields with the same
+        coordinates."""
+        state = self._state if state is None else state
+        grid = state.field_grid[pos]
         if grid is not None:
             return grid
-        if self._catalogue is not None:
-            gid = int(self._raw["grid_id"][pos])
-            with self._lock:
-                grid = self._grids.get(str(gid))
-                if grid is None:
-                    grid = self._grids[str(gid)] = self._catalogue.grid(
-                        gid, self.table_metadata().by_id.get(gid), self._grid_shape
-                    )
-                self._field_grid[pos] = grid
-                return grid
-        start, count = self._bounds[pos]
-        lat, lon = self._lat.slice(start, count), self._lon.slice(start, count)
-        file_lon = None if self._file_lon is None else self._file_lon.slice(start, count)
+        if self._grid_dataset is not None:
+            grid = self._normalized_grid(int(state.raw["grid_id"][pos]))
+            state.field_grid[pos] = grid
+            return grid
+        start, count = state.bounds[pos]
+        lat, lon = state.lat.slice(start, count), state.lon.slice(start, count)
+        file_lon = None if state.file_lon is None else state.file_lon.slice(start, count)
         grid_id = _gridmeta.table_key(lat, lon, file_lon)
         with self._lock:
             grid = self._grids.get(grid_id)
             if grid is None:
                 info = self.table_metadata().grids.get(grid_id)
+                if state.window:  # a copy: the grid is kept, the window's columns must not be
+                    lat, lon = pa.concat_arrays([lat]), pa.concat_arrays([lon])
+                    file_lon = None if file_lon is None else pa.concat_arrays([file_lon])
                 grid = self._grids[grid_id] = _Grid(lat, lon, grid_id, file_lon, info, self._grid_shape)
-            self._field_grid[pos] = grid
+            state.field_grid[pos] = grid
             return grid
 
     def table_metadata(self) -> _gridmeta.TableMetadata:
@@ -1404,44 +2093,61 @@ class TableReader(_BaseReader[TableField]):
             return self._grids_arg.by_id.get(int(grid.grid_id))
         return self._grids_arg.grids.get(grid.grid_id)
 
-    def _radius_of(self, grid: _Grid, pos: int | None = None) -> float:
+    def _radius_of(self, grid: _Grid, pos: int | None = None, state: _State | None = None) -> float:
         """The earth radius (km) of the distances on ``grid``: ``radius=`` if given, else the one the export recorded for
         the message of the field at ``pos``, else the one it recorded for the grid, else 6371.229."""
+        radii = (self._state if state is None else state).meta.get("_radius")
+        message = None if pos is None or radii is None else radii[pos]
+        return self._radius_with(grid, message)
+
+    def _radius_with(self, grid: _Grid, message_radius: float | None) -> float:
         if self._radius_arg is not None:
             return self._radius_arg
         given = self._given_grid(grid)
         if given is not None and given.radius_km is not None:
             return given.radius_km  # the grid table is the user's: it wins over what the files say of a message
-        radii = self._meta.get("_radius")
-        if pos is not None and radii is not None and radii[pos] is not None:
-            return radii[pos]
+        if message_radius is not None:
+            return message_radius
         if grid.info is not None and grid.info.radius_km is not None:
             return grid.info.radius_km
         return _zarr_locations.DEFAULT_RADIUS_KM
 
     def _all_grids(self) -> list[_Grid]:
-        self._ensure_loaded()
-        for pos in range(len(self._bounds)):
+        """The grids of every field of the table (whatever ``where`` keeps). A normalized export gives them from ``grid/``
+        and one column of ``values/``, not its rows."""
+        if self._grid_dataset is not None:
+            with self._lock:
+                self._prepare()
+                self._read_catalogue()
+                assert self._catalogue is not None
+                gids = [int(key[0]) for key in self._source.distinct(["grid_id"], None)]
+                unknown = sorted(g for g in gids if g not in self._catalogue.bounds)
+                if unknown:
+                    raise ValueError(f"values/ refers to grids which grid/ does not have: grid_id {unknown[:5]}")
+                for gid in gids:
+                    self._normalized_grid(gid)
+                return list(self._grids.values())
+        self._ensure_loaded(full=True)
+        for pos in range(len(self._state.bounds)):
             self._grid_of(pos)
         return list(self._grids.values())
 
     # ---- hooks of _BaseReader --------------------------------------------------------------------------------------
 
     def _start_iteration(self) -> None:
-        self._ensure_loaded()
-        self._iterator = iter(range(len(self._bounds)))
+        self._iterator = iter(self._open_fields())
 
     def _next_field(self) -> TableField:
         if self._iterator is None:
             self._start_iteration()
         assert self._iterator is not None
-        return TableField(self, next(self._iterator))
+        return next(self._iterator)
 
     def _field_id(self, field: TableField) -> int:
         return field.field_id
 
     def _export_grid(self, field: TableField) -> dict[str, Any] | None:
-        grid = self._grid_of(field._pos)
+        grid = self._grid_of(field._pos, field._state)
         known = grid.info
         nj, ni = grid.shape if len(grid.shape) == 2 else (None, None)
         return {
@@ -1470,7 +2176,7 @@ class TableReader(_BaseReader[TableField]):
         else:
             data = field.get_data_with_locations(names="legacy", longitudes="file", missing=missing)
         n = data.num_rows
-        for name in self._carry:
+        for name in self._keep:
             if name in _ID_FIELDS:
                 raise ValueError(f"keep= column {name!r} is already a column of the result: rename it in the source table")
         level = field.level
@@ -1492,26 +2198,26 @@ class TableReader(_BaseReader[TableField]):
         for name in (colnames.GRID_LATITUDE, colnames.GRID_LONGITUDE, colnames.GRID_VALUE):
             if name != colnames.GRID_VALUE or self._value_names:
                 columns[name] = pa.array([], pa.float64())
-        for name, column in self._carry.items():
-            columns[name] = pa.array([], column.type)
+        for name, kind in self._carry_types.items():
+            columns[name] = pa.array([], kind)
         return pa.table(columns)
 
     def _empty_selection(self) -> pa.Table:
         table = super()._empty_selection()
         if not self._value_names:
             table = table.remove_column(table.column_names.index("value"))
-        if self._carry:
+        if self._carry_types:
             # after the value (and the rank), before the local time columns
             names = table.column_names
             at = names.index("timezone") if "timezone" in names else len(names)
-            for name, column in self._carry.items():
-                table = table.add_column(at, name, pa.array([], column.type))
+            for name, kind in self._carry_types.items():
+                table = table.add_column(at, name, pa.array([], kind))
                 at += 1
         return table
 
     def _raw_key(self, field: TableField, name: str) -> Any:
         """The value of an identifying column (by its name in the table) of the field."""
-        column = self._raw.get(name)
+        column = field._state.raw.get(name)
         if column is None:
             role = role_of(name)  # shortName, variable ... of a table which has the other naming, or a mapping
             return None if role is None else field._meta(role)
@@ -1544,13 +2250,16 @@ class TableReader(_BaseReader[TableField]):
         with self._lock:
             self._located_cache.clear()
 
-    def _located(self, grid: _Grid, pos: int | None = None) -> Located:
+    def _located(self, grid: _Grid, pos: int | None = None, state: _State | None = None) -> Located:
         """The locations (or shapes) inside ``grid`` with their nearest grid points, computed once per grid (and earth
-        radius) and shared by every field on it; ``pos`` is the field's, whose message may record its own radius."""
+        radius) and shared by every field on it; ``pos`` is the field's (of ``state``), whose message may record its own
+        radius."""
+        return self._locate(grid, self._radius_of(grid, pos, state))
+
+    def _locate(self, grid: _Grid, radius: float) -> Located:
         selection = self._shapes
         if selection is None and (self._location_lat is None or self._locations is None):
             raise ArrowGenericException("No locations have been set on the reader")
-        radius = self._radius_of(grid, pos)
         with self._lock:
             found = self._located_cache.get((grid.grid_id, radius))
             if found is not None:
@@ -1607,7 +2316,8 @@ class TableReader(_BaseReader[TableField]):
     def __repr__(self) -> str:
         if self._loaded is None:
             return f"<TableReader {len(self._columns)} columns, not read yet>"
-        return f"<TableReader {len(self._bounds)} fields, {sum(c for _, c in self._bounds)} rows>"
+        bounds = self._state.bounds
+        return f"<TableReader {len(bounds)} fields, {sum(c for _, c in bounds)} rows>"
 
 
 def open_table(source: Any = None, **kwargs: Any) -> TableReader:
