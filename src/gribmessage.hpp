@@ -18,6 +18,11 @@ class ArrowData;
 // How getLocationValues reads the values at the nearest points (selectable so tests can compare the paths)
 enum class ValueExtractionMode { Auto, Elements, FullDecode };
 void setValueExtractionMode(ValueExtractionMode mode);
+
+// Test / benchmark hooks of the simple packing decoder (src/fastdecode.hpp): switching it off leaves all decoding to
+// ecCodes, and the number of messages it has decoded in this process
+void setFastDecodeEnabled(bool enabled);
+uint64_t fastDecodeCount();
 // Whether the nearest point search uses a simple packed copy of non simple packed messages
 void setNearestRepackEnabled(bool enabled);
 // How grids without a lat / lon bounding box find their nearest points: 0 = k-d tree (default), 1 = eccodes

@@ -1,0 +1,187 @@
+"""The simple packing decoder (src/fastdecode.cpp) must give the same bits as ecCodes, and leave the rest to it.
+
+Messages are built here (random packed integers behind the header of a small fixture), so every bit width and many scale
+factors are covered without more fixture files. `_setFastDecode(False)` gives the ecCodes result to compare with.
+"""
+import random
+import struct
+from pathlib import Path
+
+import pyarrow as pa
+import pytest
+
+from gribtoarrow import GribReader, _core
+
+HERE = Path(__file__).resolve().parent
+GRIB1, GRIB2 = "norway_iscans_negatively.grb", "windows_gfs_f003.grib2"
+
+
+@pytest.fixture(autouse=True)
+def restore():
+    yield
+    _core._setFastDecode(True)
+
+
+def first_message(name):
+    data = (HERE / name).read_bytes()
+    start = data.index(b"GRIB")
+    size = int.from_bytes(data[start + 4:start + 7], "big") if data[start + 7] == 1 else int.from_bytes(data[start + 8:start + 16], "big")
+    return data[start:start + size]
+
+
+def sign_magnitude(x):
+    return struct.pack(">H", abs(x) | (0x8000 if x < 0 else 0))
+
+
+def pack(integers, bits):
+    """The integers end to end, zero padded to whole bytes, and the number of padding bits."""
+    total = len(integers) * bits
+    padding = -total % 8
+    joined = 0
+    for x in integers:
+        joined = joined << bits | x
+    return (joined << padding).to_bytes((total + padding) // 8, "big"), padding
+
+
+def grib2(integers, bits, reference, binary, decimal, mask=None):
+    template = first_message(GRIB2)
+    out, at = template[:16], 16
+    while template[at:at + 4] != b"7777":
+        size = int.from_bytes(template[at:at + 4], "big")
+        if template[at + 4] < 5:
+            out += template[at:at + size]
+        at += size
+    out += struct.pack(">IBIHf", 21, 5, len(integers), 0, reference) + sign_magnitude(binary) + sign_magnitude(decimal) + bytes([bits, 0])
+    if mask is None:
+        out += struct.pack(">IBB", 6, 6, 255)
+    else:
+        packed_mask = pack(mask, 1)[0]
+        out += struct.pack(">IBB", 6 + len(packed_mask), 6, 0) + packed_mask
+    data = pack(integers, bits)[0]
+    out += struct.pack(">IB", 5 + len(data), 7) + data + b"7777"
+    return out[:8] + struct.pack(">Q", len(out)) + out[16:]
+
+
+def grib1(integers, bits, reference, binary, decimal, mask=None):
+    """`reference` is the 4 bytes of an IBM float."""
+    template = first_message(GRIB1)
+    pds_size = int.from_bytes(template[8:11], "big")
+    pds = bytearray(template[8:8 + pds_size])
+    pds[7] = 128 | (64 if mask is not None else 0)
+    pds[26:28] = sign_magnitude(decimal)
+    grid = 8 + pds_size
+    body = bytes(pds) + template[grid:grid + int.from_bytes(template[grid:grid + 3], "big")]
+    if mask is not None:
+        packed_mask, unused = pack(mask, 1)
+        if len(packed_mask) % 2:  # sections have an even length
+            packed_mask, unused = packed_mask + b"\0", unused + 8
+        body += (6 + len(packed_mask)).to_bytes(3, "big") + bytes([unused, 0, 0]) + packed_mask
+    data, unused = pack(integers, bits)
+    if len(data) % 2 == 0:
+        data, unused = data + b"\0", unused + 8
+    body += (11 + len(data)).to_bytes(3, "big") + bytes([unused]) + sign_magnitude(binary) + reference + bytes([bits]) + data
+    return b"GRIB" + (8 + len(body) + 4).to_bytes(3, "big") + b"\1" + body + b"7777"
+
+
+POINTS = {1: 1029, 2: 20}
+
+
+def random_message(rng, edition, bits, masked):
+    n = POINTS[edition]
+    mask = [int(rng.random() < 0.6) for _ in range(n)] if masked else None
+    if mask is not None:
+        mask[0] = 1  # not empty
+    count = sum(mask) if mask is not None else n
+    integers = [rng.choice((0, 2**bits - 1, rng.getrandbits(bits))) for _ in range(count)]
+    binary, decimal = rng.randint(-40, 20), rng.randint(-12, 12)
+    if edition == 2:
+        return grib2(integers, bits, rng.uniform(-1e4, 1e4), binary, decimal, mask)
+    return grib1(integers, bits, bytes([rng.choice((0, 128)) + rng.randint(60, 70), *rng.randbytes(3)]), binary, decimal, mask)
+
+
+def values(data, fast):
+    """The bits (None: missing) of every message after the first, whose values come with the coordinates from
+    ecCodes, and how many messages the decoder handled."""
+    _core._setFastDecode(fast)
+    before = _core._fastDecodeCount()
+    out = []
+    for message in GribReader.from_bytes(data):
+        column = message.get_data()["Values"].combine_chunks()
+        out.append(column.cast(pa.float64()).view(pa.int64()).to_pylist())
+    return out[1:], _core._fastDecodeCount() - before
+
+
+@pytest.mark.parametrize("masked", [False, True], ids=["plain", "bitmap"])
+@pytest.mark.parametrize("edition", [1, 2])
+def test_same_bits_as_eccodes_for_every_width(edition, masked):
+    rng = random.Random(100 * edition + masked)
+    messages = [random_message(rng, edition, bits, masked) for bits in [8] + 8 * list(range(1, 33))]
+    data = b"".join(messages)
+    fast, decoded = values(data, True)
+    reference, by_eccodes = values(data, False)
+    assert decoded == len(messages) - 1  # it did not fall back
+    assert by_eccodes == 0
+    assert fast == reference
+
+
+@pytest.mark.parametrize("name", [
+    "norway.grb", "missing_values.grib", "multi_version_multi_grids.grib", "lambert_mixed_regular.grib",
+    "other_grids_small.grib2", "wind_polar_stereo_grid_relative.grib2", "windows_masked.grib2", "ecmwfaifs0h.grib",
+    "rate_parameters.grib2", "gep01.t00z.pgrb2a.0p50.f003",
+])
+def test_files_do_not_change(name):
+    path = str(HERE / name)
+    tables = {}
+    for fast in (True, False):
+        _core._setFastDecode(fast)
+        whole = [m.get_data() for m in GribReader(path)]
+        corner = pa.table({"lat": whole[0]["Latitudes"][:50], "lon": whole[0]["Longitudes"][:50]})
+        located = [m.get_data_with_locations() for m in GribReader(path).with_locations(corner)]
+        tables[fast] = whole + located
+    assert len(tables[True]) == len(tables[False])
+    for a, b in zip(tables[True], tables[False]):
+        assert a.equals(b)
+
+
+def test_locations_use_the_decoder_from_the_first_message():
+    rng = random.Random(5)
+    data = random_message(rng, 2, 12, False)
+    table = next(iter(GribReader.from_bytes(data))).get_data()
+    locations = pa.table({"lat": table["Latitudes"], "lon": table["Longitudes"]})
+    results = {}
+    for fast in (True, False):
+        _core._setFastDecode(fast)
+        before = _core._fastDecodeCount()
+        (message,) = GribReader.from_bytes(data).with_locations(locations)
+        results[fast] = message.get_data_with_locations()
+        assert (_core._fastDecodeCount() > before) == fast
+    assert results[True].equals(results[False])
+
+
+@pytest.mark.parametrize("name", ["ecmwfaifs0h.grib", "gep01.t00z.pgrb2a.0p50.f003"], ids=["ccsds", "complex"])
+def test_other_packings_are_left_to_eccodes(name):
+    data = (HERE / name).read_bytes()
+    _, decoded = values(data + data, True)
+    assert decoded == 0
+
+
+def outcome(data, fast):
+    try:
+        return values(data, fast)[0]
+    except Exception as e:
+        return type(e).__name__
+
+
+@pytest.mark.parametrize("edition", [1, 2])
+def test_damaged_messages_behave_as_with_eccodes(edition):
+    """Damage in the sections of the values: the same result or the same error, never a crash."""
+    rng = random.Random(edition)
+    first = random_message(rng, edition, 8, True)
+    # past the grid definition, so both messages keep the same grid
+    start = 8 + int.from_bytes(first[8:11], "big") + 32 if edition == 1 else first.index(struct.pack(">IB", 21, 5))
+    for _ in range(300):
+        damaged = bytearray(random_message(rng, edition, rng.randint(1, 32), rng.random() < 0.5))
+        for _ in range(rng.randint(1, 3)):
+            damaged[rng.randrange(start, min(len(damaged) - 4, start + 45))] = rng.randrange(256)
+        data = first + bytes(damaged)
+        assert outcome(data, True) == outcome(data, False), bytes(damaged).hex()
