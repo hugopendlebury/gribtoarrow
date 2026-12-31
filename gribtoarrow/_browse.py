@@ -11,12 +11,14 @@ import functools
 from collections.abc import Sequence
 from typing import Any
 
+from . import _notebook
 from ._filter import FilterError
-from ._view import TableView
+from ._view import TableView, make_view
 
 __all__ = ["browse"]
 
 _INSTALL_HINT = "pip install 'gribtoarrow[tui]'"
+_UIS = ("auto", "terminal", "notebook")
 #: widest a column is drawn, in characters
 _MAX_CELL = 40
 #: rows measured to choose the column widths
@@ -37,33 +39,35 @@ def browse(
     *,
     columns: Sequence[str] | None = None,
     filter: str | None = None,
+    ui: str = "auto",
     **to_table_kwargs: Any,
-) -> None:
+) -> Any:
     """
     Open an interactive browser on a table, a `TableView` or a gribtoarrow reader.
 
     A reader is decoded with ``to_table(**to_table_kwargs)`` first. ``columns`` are the columns to show at the start
-    (in this order) and ``filter`` the filter to start with; neither is passed on to ``to_table``. Keys: ``/`` filter,
-    ``s`` / ``S`` sort the column under the cursor, ``c`` choose the columns, ``H`` hide the cursor column,
-    ``[`` / ``]`` move it, ``q`` quit. Raises ImportError when Textual is not installed, ValueError for an unknown
-    column and FilterError for a filter that cannot be compiled.
+    (in this order) and ``filter`` the filter to start with; neither is passed on to ``to_table``. ``ui`` is
+    ``"terminal"`` (the Textual browser; returns None when it closes), ``"notebook"`` (returns the notebook widget,
+    see `table_widget`: put it last in a cell to show it) or ``"auto"``, the notebook inside a Jupyter kernel or
+    marimo and the terminal elsewhere. Terminal keys: ``/`` filter, ``s`` / ``S`` sort the column under the cursor,
+    ``c`` choose the columns, ``H`` hide the cursor column, ``[`` / ``]`` move it, ``q`` quit. Raises ImportError when
+    the needed extra (``tui`` or ``notebook``) is not installed, ValueError for an unknown column or ``ui`` and
+    FilterError for a filter that cannot be compiled.
     """
+    if ui not in _UIS:
+        raise ValueError(f"ui must be one of {', '.join(map(repr, _UIS))}, not {ui!r}")
+    if ui == "auto":
+        ui = "notebook" if _notebook._in_notebook() else "terminal"
+    if ui == "notebook":
+        return _notebook.table_widget(
+            data, columns=columns, filter=filter, **to_table_kwargs
+        )
     _require_textual()
-    if isinstance(data, TableView):
-        if to_table_kwargs:
-            raise TypeError("keyword arguments are only used when browsing a reader")
-        view = data
-    elif callable(getattr(data, "to_table", None)):
-        view = TableView(data.to_table(**to_table_kwargs))
-    else:
-        if to_table_kwargs:
-            raise TypeError("keyword arguments are only used when browsing a reader")
-        view = TableView(data)
-    if filter is not None:
-        view = view.filtered(filter)
-    if columns is not None:
-        view = view.select_columns(columns)
+    view = make_view(
+        data, columns=columns, filter=filter, to_table_kwargs=to_table_kwargs
+    )
     _build()[1](view).run()
+    return None
 
 
 @functools.lru_cache(maxsize=1)

@@ -42,5 +42,7 @@ jobs:
           if command -v cygpath >/dev/null 2>&1; then echo "GRIBTOARROW_DLL_DIRS=$(cygpath -w "$HOME/eccodes-prefix/bin")" >> "$GITHUB_ENV"; fi
       - run: uv sync
       - run: uv run pytest -q
+      # the optional extras: the notebook widget, and the Textual browser tests that are skipped without Textual
+      - run: uv run --with anywidget --with textual pytest -q tests/test_notebook.py tests/test_browse.py
       - run: uv run ty check --error-on-warning
       - run: uv run ruff check gribtoarrow
