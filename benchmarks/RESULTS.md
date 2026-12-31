@@ -1146,6 +1146,14 @@ code this feature replaces: iterate the reader, build each message's table, `Par
 default encodings, one row group per message). Everything else uses `to_parquet` with its defaults (zstd, default level,
 default encodings) unless named.
 
+> **Superseded in part.** The numbers below are from before `gribtoarrow/_parquet_groups.py`: constant columns are now stored as
+> one run and row groups are encoded in the worker threads, so one file is no longer limited by one writer. The current times,
+> before and after on the same machine and pyarrow 27, are in the README ("to_parquet"). What changed them: of the 186 ms pyarrow
+> took to write one HRRR message, about 110 ms went to its eight constant columns (14 ms each, hashing 1.9 M equal values).
+>
+> `BYTE_STREAM_SPLIT` for the coordinates only was tried as well: HRRR 24 % smaller, but a DuckDB latitude / longitude filter on
+> GFS took 176 instead of 49 ms, so the coordinates keep their dictionary.
+
 ### Why one writer is the ceiling
 
 * pyarrow 20 has no multi-threaded column encoding for the writer (`write_table` / `ParquetWriter` take no `use_threads`; the

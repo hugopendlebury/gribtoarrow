@@ -2274,8 +2274,9 @@ class _BaseReader(Generic[_F]):
         Writes every message to a Parquet dataset, decoding *and* writing in parallel.
 
         A single ``pyarrow.parquet.ParquetWriter`` is serial, so after `map` made decoding fast the Parquet write
-        becomes the bottleneck. Here every worker thread writes its own file(s) (one row group per message), and
-        pyarrow encodes and compresses with the GIL released, so the whole export scales with ``max_workers``.
+        becomes the bottleneck. Here every worker thread encodes the row groups of its messages (one per message) and
+        appends them to its own file or, with ``single_file=True``, hands them to the one that writes the file, so
+        the whole export scales with ``max_workers``.
         Only about ``prefetch`` messages are in memory at a time.
 
         Parameters
@@ -2299,8 +2300,8 @@ class _BaseReader(Generic[_F]):
         with_locations : bool, optional
             As in `to_table`: write `GribMessage.get_data_with_locations`. Defaults to True if locations were set.
         single_file : bool, default False
-            Write one Parquet file at ``path``, in file order, instead of a directory. Decoding is still parallel,
-            but there is one writer so the write is not. Not with ``partition_by`` or ``layout="normalized"``.
+            Write one Parquet file at ``path``, in file order, instead of a directory. Decoding and
+            encoding are parallel, only appending the bytes is not. Not with ``partition_by`` or ``layout="normalized"``.
         existing : {"error", "overwrite"}, default "error"
             What to do if ``path`` exists: raise `FileExistsError` or replace it.
         compression : str, default "zstd"

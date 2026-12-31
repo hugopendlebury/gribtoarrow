@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -14,6 +15,8 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/shared_ptr.h>
+#include <nanobind/stl/tuple.h>
+#include <nanobind/stl/vector.h>
 
 #include <cstring>
 #include <stdexcept>
@@ -421,6 +424,17 @@ NB_MODULE(_core, m)
             return data;
         }, "address"_a, "length"_a, nb::call_guard<nb::gil_scoped_release>());
 
+    // For each (address, length, width): whether the buffer is one value of `width` bytes, repeated. The caller keeps the
+    // buffers alive. One call for all columns of a table, so that threads do not queue for the GIL (_parquet_groups.py).
+    m.def("_repeatedValues", [](const std::vector<std::tuple<uintptr_t, size_t, size_t>>& buffers) -> std::vector<bool> {
+        std::vector<bool> repeated;
+        nb::gil_scoped_release release;
+        for (const auto& [address, length, width] : buffers) {
+            const auto* bytes = reinterpret_cast<const uint8_t*>(address);
+            repeated.push_back(length <= width || std::memcmp(bytes, bytes + width, length - width) == 0);
+        }
+        return repeated;
+    }, "buffers"_a);
     m.def("_crc32c", [](nb::bytes data) -> uint32_t {
             return gta::zarr::crc32c(reinterpret_cast<const uint8_t*>(data.c_str()), data.size());
         }, "data"_a);

@@ -1933,18 +1933,22 @@ pl.scan_parquet("gfs/")                                        # a directory fin
   and renamed to `path` only when everything succeeded, so a failure never leaves a half written dataset that looks complete
   (a hard kill can leave the `.name.tmp-*` directory behind).
 
-Measured on a 10 core M2 Pro, whole files, wall time (median of 3), the output being the `to_table` columns. "Before" is the loop
-above: one `ParquetWriter`, zstd 3, decode in the same thread.
+The columns with one value per message (`message_id`, `shortName`, `step`, `datetime`, ...) are stored as that value and a count,
+without going through their rows, and the row groups are encoded in the worker threads, also for one file
+(`gribtoarrow/_parquet_groups.py`; pyarrow encodes the other columns). The files are ordinary Parquet.
 
-| File | Before | `single_file=True` at 8 | `to_parquet` 1 | 2 | 4 | 8 | Speedup at 8 | Normalized at 8 |
-|---|---|---|---|---|---|---|---|---|
-| HRRR, 170 messages, 324 M rows (5.0 GB) | 33.5 s | 26.3 s | 32.9 s | 16.7 s | 8.9 s | 5.5 s | 6.1x | 4.6 s (233 MB) |
-| GFS subset (251 MB) | 15.7 s | 11.7 s | 15.0 s | 8.0 s | 4.1 s | 2.6 s | 6.1x | 2.5 s (250 MB) |
-| Multi-grid, 714 messages, 27.8 M rows (56 MB) | 3.4 s | 2.7 s | 3.3 s | 1.8 s | 1.0 s | 0.7 s | 4.7x | 0.75 s (54 MB) |
-| Mixed types, 52 messages, 50.6 M rows (785 MB) | 5.6 s | 4.4 s | 5.4 s | 2.9 s | 1.7 s | 1.2 s | 4.8x | 1.1 s (79 MB) |
+Measured on a 10 core M2 Pro with pyarrow 27, whole files, wall time (median of 3, HRRR of 2), before and after that change:
 
-- One file cannot be written in parallel: `single_file=True` plateaus at the time of the write (HRRR 26 s at 1 to 8 workers).
-  A file per worker does scale. Peak memory grows with the workers (HRRR: 0.4 GB before, 1.6 GB at 8 workers); `prefetch` limits it.
+| File | `single_file=True`, 1 worker | `single_file=True`, 8 | file per worker, 1 | file per worker, 8 | normalized, 8 |
+|---|---|---|---|---|---|
+| HRRR, 170 messages, 324 M rows (5.0 GB) | 36.8 → 23.1 s | 35.6 → 4.0 s | 43.9 → 23.6 s | 7.1 → 4.1 s | 6.5 → 2.9 s (239 MB) |
+| GFS subset, 154 messages (267 MB) | 17.4 → 11.3 s | 17.4 → 1.9 s | 21.6 → 11.4 s | 3.5 → 1.9 s | 3.4 → 1.6 s (248 MB) |
+| Mixed types, 52 messages, 50.6 M rows (791 MB) | 7.1 → 4.0 s | 6.0 → 1.0 s | 7.3 → 4.1 s | 1.6 → 1.0 s | 1.6 → 0.9 s (82 MB) |
+| Multi-grid, 714 small messages, 27.8 M rows (57 MB) | 3.6 → 2.4 s | 3.6 → 1.0 s | 4.5 → 2.4 s | 1.0 → 1.0 s | 1.0 → 1.1 s (53 MB) |
+
+- One file is now written as fast as a file per worker. Many small messages do not gain at 8 workers: there the time goes to the
+  Python work of each message.
+- Peak memory grows with the workers (HRRR in one file: 0.6 GB at 1, 2.1 GB at 8 workers); `prefetch` limits it.
 - The normalized layout writes the coordinates once: HRRR shrinks from 5.0 GB to 233 MB and mixed types from 785 to 79 MB.
   On files whose coordinates already compress well (GFS, multi-grid) it is no smaller.
 - `byte_stream_split` is off by default: it made HRRR 29 % smaller but GFS 2.5x and multi-grid 2x larger. lz4 / snappy were about
@@ -2281,6 +2285,8 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 
 ## What changed in 0.4 (unreleased)
 
+- **Faster `to_parquet`:** 1.5 to 1.9x faster with one worker, and `single_file=True` is now written in parallel: 4 to 9x faster at 8
+  workers (HRRR, 324 M rows, from 35.6 to 4.0 s). The tables read from the files are the same.
 - **Faster simple packing:** `grid_simple` messages are decoded without eccodes, with the same bits: up to about 2x faster with a
   bitmap, 1.1 to 1.7x without, and no change for complex or CCSDS packed files (GFS, HRRR, ECMWF open data). See "Simple packing".
 - **Zarr reader:** `ZarrReader` reads Zarr v2 and v3 (including sharding) with blosc, zstd and zlib / gzip codecs, from local paths,
