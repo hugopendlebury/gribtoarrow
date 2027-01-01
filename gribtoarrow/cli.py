@@ -744,8 +744,9 @@ def _add_points_options(
     )
     parser.add_argument(
         "--interpolate",
-        choices=("idw",),
-        help="one row per location: inverse distance weighted mean of its neighbours (needs --neighbours 2 or more)",
+        choices=("idw", "bilinear"),
+        help="one row per location: idw: inverse distance weighted mean of its neighbours (needs --neighbours 2 or "
+        "more); bilinear: between the corners of its grid cell (lat / lon and Gaussian grids)",
     )
     parser.add_argument(
         "--local-time",

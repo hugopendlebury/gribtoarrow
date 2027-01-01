@@ -43,6 +43,7 @@ std::shared_ptr<const PolygonSet> polygonSetFromPython(nanobind::handle shapes);
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
 #include "nearestindex.hpp"
+#include "bilinear.hpp"
 #include "candidates.hpp"
 #include "exceptions/nosuchgribfileexception.hpp"
 #include "exceptions/nosuchlocationsfileexception.hpp"
@@ -260,7 +261,8 @@ NB_MODULE(_core, m)
     // value (NaN for a missing value). Returns the row_index (location), distance, nearestlatitude, nearestlongitude,
     // value and (if neighbours > 1 and not idw) rank columns.
     m.def("_selectCandidates", [](size_t locations, nb::object query, nb::object distance, nb::object lat,
-                                  nb::object lon, nb::object values, size_t neighbours, bool valid, bool idw) {
+                                  nb::object lon, nb::object values, size_t neighbours, bool valid, bool idw,
+                                  nb::object weights) {
             auto q = importDoubles(query, "query");
             auto d = importDoubles(distance, "distance");
             auto la = importDoubles(lat, "lat");
@@ -269,6 +271,14 @@ NB_MODULE(_core, m)
             if (d.size() != q.size() || la.size() != q.size() || lo.size() != q.size() || v.size() != q.size()) {
                 throw InvalidSchemaException("the candidate columns must have the same length");
             }
+            const bool weighted = !weights.is_none();
+            const auto w = weighted ? importDoubles(weights, "weights") : std::vector<double>();
+            if (weighted && w.size() != q.size()) {
+                throw InvalidSchemaException("the candidate columns must have the same length");
+            }
+            // (data() of an empty vector may be null, which would mean no weights)
+            const double none = 0.0;
+            const double* weight = !weighted ? nullptr : w.empty() ? &none : w.data();
             std::shared_ptr<ArrowData> data;
             {
                 nb::gil_scoped_release release;
@@ -284,11 +294,50 @@ NB_MODULE(_core, m)
                     idx[i] = static_cast<int32_t>(i);
                 }
                 auto selection = selectCandidates(locations, offsets.data(), idx.data(), d.data(), la.data(),
-                                                  lo.data(), v.data(), std::nan(""), neighbours, valid, idw);
-                data = selectionToArrow(std::move(selection), nullptr, neighbours > 1 && !idw);
+                                                  lo.data(), v.data(), std::nan(""), neighbours, valid, idw, weight);
+                data = selectionToArrow(std::move(selection), nullptr, neighbours > 1 && !idw && !weighted);
             }
             return data;
-        }, "locations"_a, "query"_a, "distance"_a, "lat"_a, "lon"_a, "values"_a, "neighbours"_a, "valid"_a, "idw"_a);
+        }, "locations"_a, "query"_a, "distance"_a, "lat"_a, "lon"_a, "values"_a, "neighbours"_a, "valid"_a, "idw"_a,
+        "weights"_a = nb::none());
+
+    // Internal: the grid points and weights of a bilinear interpolation (see bilinear.hpp). The grid points are in rows of
+    // constant latitude, else ValueError. A table of one row per point: `query`, `index`, `distance` (km) and `weight`.
+    m.def("_bilinearPoints", [](nb::object gridLats, nb::object gridLons, double radiusKm, nb::object lats,
+                                nb::object lons) {
+            auto glats = importDoubles(gridLats, "grid lats");
+            auto glons = importDoubles(gridLons, "grid lons");
+            auto qlats = importDoubles(lats, "lats");
+            auto qlons = importDoubles(lons, "lons");
+            if (glats.size() != glons.size() || qlats.size() != qlons.size()) {
+                throw InvalidSchemaException("lats and lons must have the same length");
+            }
+            auto query = std::make_shared<std::vector<int64_t>>();
+            auto index = std::make_shared<std::vector<int64_t>>();
+            auto distance = std::make_shared<std::vector<double>>();
+            auto weight = std::make_shared<std::vector<double>>();
+            {
+                nb::gil_scoped_release release;
+                BilinearGrid grid(glats.data(), glons.data(), glats.size(), radiusKm);
+                std::vector<BilinearGrid::Point> corners;
+                for (size_t i = 0; i < qlats.size(); ++i) {
+                    corners.clear();
+                    grid.query(qlats[i], qlons[i], corners);
+                    for (const auto& corner : corners) {
+                        query->push_back(static_cast<int64_t>(i));
+                        index->push_back(corner.index);
+                        distance->push_back(corner.distance);
+                        weight->push_back(corner.weight);
+                    }
+                }
+            }
+            auto data = std::make_shared<ArrowData>(static_cast<int64_t>(query->size()));
+            data->addInt64s("query", query);
+            data->addInt64s("index", index);
+            data->addDoubles("distance", distance);
+            data->addDoubles("weight", weight);
+            return data;
+        }, "grid_lats"_a, "grid_lons"_a, "radius"_a, "lats"_a, "lons"_a);
 
     bind_polygons(m);
     bind_h3(m);
@@ -323,14 +372,15 @@ NB_MODULE(_core, m)
             }, "lat"_a, "lon"_a)
         .def("withEnabledStationFiltering", &GribReader::withEnabledStationFiltering, "enableFiltering"_a)
         .def("setLocationOptions", [](GribReader& r, bool valid, std::optional<double> maxDistance, size_t neighbours,
-                                      bool idw) {
+                                      bool idw, bool bilinear) {
                 GribReader::LocationOptions options;
                 options.valid = valid;
                 options.maxDistanceKm = maxDistance.value_or(std::numeric_limits<double>::infinity());
                 options.neighbours = neighbours;
                 options.idw = idw;
+                options.bilinear = bilinear;
                 r.setLocationOptions(options);
-            }, "valid"_a, "max_distance"_a, "neighbours"_a, "idw"_a)
+            }, "valid"_a, "max_distance"_a, "neighbours"_a, "idw"_a, "bilinear"_a = false)
         .def("hasLocations", &GribReader::hasLocations)
         .def("setShapes", [](GribReader& r, nb::object shapes, bool nearestIfEmpty, int cells,
                              nb::object representativeLats, nb::object representativeLons) {

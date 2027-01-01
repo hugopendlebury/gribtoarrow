@@ -1685,7 +1685,7 @@ class _BaseReader(Generic[_F]):
         nearest: Literal["cell", "valid"] = "cell",
         max_distance: float | None = None,
         neighbours: int = 1,
-        interpolate: Literal["idw"] | None = None,
+        interpolate: Literal["idw", "bilinear"] | None = None,
         local_time: bool = False,
         invalid_lat: _coords.InvalidLocationLat = "drop",
     ) -> _R:
@@ -1711,10 +1711,18 @@ class _BaseReader(Generic[_F]):
             neighbour, nearest first, and an extra last column ``rank``, unless ``interpolate`` is used.
             With ``nearest="valid"`` they are the nearest ``neighbours`` points that have a value.
             A location has fewer rows if fewer grid points are within ``max_distance``.
-        interpolate : {"idw"}, optional
-            Needs ``neighbours >= 2``. One row per location with the inverse distance weighted (weights
+        interpolate : {"idw", "bilinear"}, optional
+            ``"idw"`` needs ``neighbours >= 2``. One row per location with the inverse distance weighted (weights
             ``1 / distance ** 2``) mean of the values of the neighbours that have one (a neighbour at distance 0
             gives its own value); null if none has. There is no ``rank`` column.
+
+            ``"bilinear"``: one row per location with the value interpolated linearly in longitude and latitude between
+            the corners of the grid cell around it (``neighbours`` and ``max_distance`` do not apply). For regular and
+            reduced lat / lon and Gaussian grids, also across the antimeridian; other grids (projected, rotated,
+            unstructured) raise ``ValueError``. The value is null if a corner is masked, or with ``nearest="valid"``
+            the weighted mean of the corners which have a value (null if none has; there is no 75 km limit). A corner
+            without weight, because the location is on the edge of its cell, does not count. A location without a cell
+            around it has a null row.
         local_time : bool
             Default False. If True, two columns are appended last to every location result: ``timezone`` (utf8,
             the IANA name of the zone of the location's own ``lat`` / ``lon``, null if there is none, e.g.
@@ -1855,7 +1863,7 @@ class _BaseReader(Generic[_F]):
         cells_or_shapes: Any,
         resolution: int | None = None,
         *,
-        method: Literal["nearest", "bilinear"] = "nearest",
+        method: Literal["nearest", "bilinear", "idw"] = "nearest",
         invalid_lat: _coords.InvalidLocationLat = "drop",
     ) -> _R:
         """
@@ -1872,10 +1880,11 @@ class _BaseReader(Generic[_F]):
         resolution : int, optional
             The H3 resolution (0 to 15) of the cells covering shapes: required for shapes (see
             `gribtoarrow.h3.suggest_h3_resolution` with ``method="sample"``), not allowed for cells.
-        method : {"nearest", "bilinear"}, default "nearest"
-            ``"nearest"``: the value of the grid point nearest to the centre. ``"bilinear"``: the weighted mean of the
-            four nearest grid points (``neighbours=4, interpolate="idw"`` of `with_locations`: inverse distance
-            weights, which for a regular grid is close to, but not the same as, bilinear interpolation).
+        method : {"nearest", "bilinear", "idw"}, default "nearest"
+            ``"nearest"``: the value of the grid point nearest to the centre. ``"bilinear"``: the bilinear interpolation
+            between the corners of the grid cell around the centre (``interpolate="bilinear"`` of `with_locations`:
+            regular and reduced lat / lon and Gaussian grids only, null if a corner is masked). ``"idw"``: the inverse
+            distance weighted mean of the four nearest grid points (``neighbours=4, interpolate="idw"``), on any grid.
         invalid_lat
             As in `with_locations`; the centres of valid cells are always valid, so this only matters for
             consistency.
@@ -1889,12 +1898,14 @@ class _BaseReader(Generic[_F]):
             there are also ``shape_id`` and ``shape``. Mutually exclusive with `with_shapes`, and `to_table`'s
             ``h3_resolution=`` can not be added to it (the column exists).
         """
-        if method not in ("nearest", "bilinear"):
-            raise ValueError(f"method must be 'nearest' or 'bilinear', not {method!r}")
+        if method not in ("nearest", "bilinear", "idw"):
+            raise ValueError(f"method must be 'nearest', 'bilinear' or 'idw', not {method!r}")
         if resolution is not None:
             resolution = _h3._check_resolution(resolution)
         locations = _h3.location_table(cells_or_shapes, resolution)
         if method == "bilinear":
+            return self.with_locations(locations, interpolate="bilinear", invalid_lat=invalid_lat)
+        if method == "idw":
             return self.with_locations(locations, neighbours=4, interpolate="idw", invalid_lat=invalid_lat)
         return self.with_locations(locations, invalid_lat=invalid_lat)
 
@@ -2638,7 +2649,7 @@ class GribReader(_BaseReader[GribMessage]):
 
     def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: LocationOptions) -> None:
         self._core.setLocations(lat, lon)
-        self._core.setLocationOptions(options.valid, options.max_distance, options.neighbours, options.idw)
+        self._core.setLocationOptions(options.valid, options.max_distance, options.neighbours, options.idw, options.bilinear)
         self._passthrough.clear()
         self._nearest_longitudes.clear()
 

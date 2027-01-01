@@ -593,10 +593,10 @@ def test_with_h3_joins_datasets_cell_to_cell():
     assert pc.max(b["distance"]).as_py() < 40.0
 
 
-def test_with_h3_bilinear_uses_four_neighbours():
+def test_with_h3_idw_uses_four_neighbours():
     cells = h3.cells([51.5], [-1.0], 5)
     near = GribReader(GLOBAL).with_h3(cells).to_table()
-    four = GribReader(GLOBAL).with_h3(cells, method="bilinear").to_table()
+    four = GribReader(GLOBAL).with_h3(cells, method="idw").to_table()
     assert near.num_rows == four.num_rows == 1
     assert four["value"][0].as_py() == pytest.approx(near["value"][0].as_py(), abs=3.0)
     assert four["value"][0].as_py() != near["value"][0].as_py()

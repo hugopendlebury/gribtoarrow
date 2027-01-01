@@ -320,6 +320,7 @@ takes the same arguments). These helpers are inspired by polarsgeotools (https:/
 | `max_distance=km` | none (75 km for `"valid"`) | grid points farther away are never used; a location inside the grid with none gets a row with null values (a location outside the grid gets no row) |
 | `neighbours=k` | 1 | the k nearest grid points, one row each, with a `rank` column (1 is the nearest) |
 | `interpolate="idw"` | none | one row per location: the inverse distance weighted mean (weights `1 / distance ** 2`) of its neighbours that have a value; if all are masked, a null value at the nearest one (a masked point) |
+| `interpolate="bilinear"` | none | one row per location: interpolated between the corners of the grid cell around it, on lat / lon and Gaussian grids (see below) |
 | `local_time=True` | `False` | adds `timezone` and `local_datetime` columns |
 
 `nearest="valid"` takes the value of the nearest of the 48 nearest grid points (or of `neighbours` points, if that is more)
@@ -351,6 +352,22 @@ idw = GribReader("tests/ecmwfaifs0h.grib").with_locations(cities, neighbours=4, 
 ```
 
 `by_rank` has 4 rows per city and `rank` as its last column. `idw` has one row per city and no `rank`.
+
+Bilinear interpolation is linear in longitude along the grid rows either side of the location, then linear in latitude between them,
+so a field that is linear in latitude and longitude is reproduced exactly, which inverse distance weighting does not do:
+
+```python
+bilinear = GribReader("tests/ecmwfaifs0h.grib").with_locations(cities, interpolate="bilinear")
+```
+
+- **Grids:** regular and reduced lat / lon and Gaussian grids, in GRIB, Zarr and tables. Projected (Lambert, polar stereographic),
+  rotated and unstructured grids raise `ValueError`: use `interpolate="idw"` there.
+- **Missing corners:** the value is null if a corner is masked. With `nearest="valid"` it is the weighted mean of the corners that have
+  a value, and null if none has. A corner with no weight (the location is on the edge of its cell) does not count.
+- **Edges:** a global grid has no edge in longitude, also across the antimeridian. A location inside the bounds of the grid with no cell
+  around it, such as in a gap of a filtered table, gets a row with null values. Poleward of the
+  last row of a global grid without a row at the pole (Gaussian grids), the value is that of the last row at the location's longitude.
+- `distance`, `nearestlatitude` and `nearestlongitude` describe the nearest corner used. `neighbours` and `max_distance` do not apply.
 
 Local time: `local_time=True` appends `timezone` (the IANA name of the zone of the location, e.g. `Europe/London`, or an
 `Etc/GMT` zone at sea; null if there is none) and `local_datetime` (the row's UTC `datetime` as naive wall time in that zone).
@@ -939,7 +956,7 @@ GribReader("gfs.grib2").to_parquet("gfs_geo/", geometry="wkb")   # GeoParquet: Q
 
 - With locations, `geometry_point=` chooses the point of each row: `"location"` (the default) is the location itself, such
   as the station (`lat` / `lon`); `"grid"` is the grid point its value came from (`nearestlatitude` / `nearestlongitude`).
-  That is one point per rank with `neighbours=k`, the nearest one with `interpolate="idw"`, and null where no grid point
+  That is one point per rank with `neighbours=k`, the nearest one with `interpolate=`, and null where no grid point
   was within `max_distance`. Without locations every row is a grid point (`Latitudes` / `Longitudes`, or `latitude` /
   `longitude` for shapes), so the option has no effect.
 
@@ -1027,8 +1044,9 @@ it has no empty hexagons when the hexagon is at least about twice as large as th
 resolution 4 (1,770 km2, about 3.7 grid points a hexagon) and 0.5 degrees resolution 3. With **B** (`with_h3`) every
 hexagon gets one value and none are empty when the hexagon is no larger than the grid cell: resolution 5 (253 km2) for
 0.25 degrees, 4 for 0.5. `suggest_h3_resolution(spacing_deg_or_message, method="bin" | "sample")` works this out from the
-cell area. `with_h3(..., method="bilinear")` averages the four nearest grid points with inverse distance weights
-(`neighbours=4, interpolate="idw"`), which is close to, but not, a bilinear interpolation. Edge lengths and areas:
+cell area. `with_h3(..., method="bilinear")` interpolates between the corners of the grid cell around the centre (lat / lon and
+Gaussian grids), and `method="idw"` averages the four nearest grid points with inverse distance weights (any grid), as
+`interpolate=` of `with_locations` does. Edge lengths and areas:
 
 | resolution | mean edge | mean hexagon area |
 |---|---|---|
@@ -1677,7 +1695,7 @@ have no `value` column). Each operation adds its own:
 | any read | latitude, longitude (`Latitudes` / `Longitudes` or `latitude` / `longitude`) |
 | `with_locations(...)`, `with_shapes(...)` | nothing more |
 | `with_locations(local_time=True)` | a valid time (`datetime` / `valid_time`) |
-| `with_locations(nearest="valid")`, `interpolate="idw"` | a value column |
+| `with_locations(nearest="valid")`, `interpolate=` | a value column |
 | `where(level=2)` etc. | the column of that key (`shortName` / `variable`, `level`, `typeOfLevel` / `level_type`, `step`, `startStep`, `datetime` / `valid_time`, `forecast_date` / `reference_time`, `modelNo` / `member`, `parameterId`; any other name is a column of that name) |
 | `to_parquet(partition_by=[...])`, `field_by=[...]`, `keep=[...]` | those columns |
 | `variables={...}` (wide table) | the mapped columns, numeric, and no value column |
@@ -1689,7 +1707,7 @@ with columns you do not use costs nothing (`reader.columns_read` shows what was 
 
 `keep=["site", ...]` carries extra columns of the table into the results: `get_data` / `to_table` (after the value), and, for
 `with_locations` / `with_shapes`, the columns of the grid point each row came from (after `value`, and `rank`; before the local time
-columns). With `neighbours=` each row carries its own point's columns; `interpolate="idw"` rejects `keep=` (a row is a mean of several
+columns). With `neighbours=` each row carries its own point's columns; `interpolate=` rejects `keep=` (a row is a mean of several
 points). A name which is already a column of the result is a `ValueError`.
 
 **Wide tables (one column per variable).** A table with a column for each variable (`t2m`, `u10`, ...) is read with an explicit mapping
@@ -2139,7 +2157,7 @@ $ gribtoarrow points forecast.grib2 --locations stations.csv --neighbours 4 --in
 - `info` lists one row per field (variable, level, step, valid and reference time, member, grid) without decoding values.
 - `convert` writes every grid point of every field, one row each.
 - `points` writes the values at the locations of a CSV file (columns `lat` and `lon`, other columns are kept). It takes the
-  same options as `with_locations`: `--nearest valid`, `--max-distance`, `--neighbours`, `--interpolate idw` and `--local-time`.
+  same options as `with_locations`: `--nearest valid`, `--max-distance`, `--neighbours`, `--interpolate idw` or `bilinear`, and `--local-time`.
 - `summary` prints what the files hold and what looks odd (see above): `--format json`, `--fail-on-warning`.
 - `describe` prints the columns (name and type) of a command's output without the rows, so a script or an agent can read the
   schema first: `gribtoarrow describe convert`, or `gribtoarrow describe points forecast.grib2 --locations stations.csv`.
@@ -2436,6 +2454,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 - **Derived thermodynamic variables:** `relative_humidity` / `dewpoint` (and their `*_fields` streaming forms) pair temperature with dewpoint, relative humidity or specific humidity (with the level's pressure or a pressure field), using the IFS's saturation vapour pressure over water, ice or the mixed phase. `wind_chill` (JAG/TI index of the NWS and Environment Canada, from 2t and 10u / 10v or a wind speed; null above 10 degC or at 4.8 km/h and less) and `heat_index` (NWS algorithm, from 2t with 2r or 2d) follow the same pattern, as do `apparent_temperature` (Steadman as the BoM, or the NWS: wind chill, heat index, else the temperature), `potential_temperature` and `equivalent_potential_temperature` (Bolton 1980), with the array functions `mixing_ratio_from_specific_humidity` and `specific_humidity_from_mixing_ratio`. See "Humidity, temperature indices and potential temperature".
 - **`NearestIndex`:** the exact k-d tree for nearest grid points is now grid-agnostic (curvilinear and unstructured grids too) and exported for direct use. `NearestIndex.query_k` gives the k nearest grid points of each query.
 - **Station helpers:** `with_locations` (and `ZarrReader.extract_points`) take `nearest="valid"` (the nearest grid point that has a value, within `max_distance`), `neighbours=k` (with a `rank` column) and `interpolate="idw"`. See "Station helpers". These helpers are inspired by polarsgeotools (https://github.com/hugopendlebury/polarsgeotools).
+- **Bilinear interpolation:** `with_locations(interpolate="bilinear")` (also `ZarrReader.extract_points`, `TableReader` and `points --interpolate bilinear`) interpolates between the corners of the grid cell, on regular and reduced lat / lon and Gaussian grids. `with_h3(method="bilinear")` now uses it; the inverse distance weighting it gave before is `method="idw"`, which also works on projected grids. See "Station helpers".
 - **Coordinate normalisation:** new `gribtoarrow.normalise_lonlat(lat, lon, lon_range=..., invalid_lat=...)` wraps longitudes into [-180, 180) or [0, 360) and handles a latitude outside [-90, 90] (raise, clamp or null). `with_locations` uses it for the lookups; a new `invalid_lat="drop" | "raise" | "clamp"` option says what happens to a location whose latitude is outside [-90, 90] (default `"drop"`, as before). A location on the antimeridian is now found whether it, or the grid's edge, is written 180 or -180. See "Latitude and longitude".
 - **Missing points in whole grids are null (breaking):** `get_data()` (so `to_table`, `to_parquet`, `__arrow_c_stream__` and the derived fields) now gives null for points missing under a GRIB bitmap, as `get_data_with_locations()` already did, instead of the message's `missingValue` (e.g. 9999). Without a bitmap a value equal to `missingValue` is data and stays. The key is read per message. `to_numpy_grid`, `to_xarray` and `to_geotiff` still give NaN / nodata there. Code which compared `Values` with 9999 should use `is_null()` / `null_count`. The new `missing` setting chooses the replacement: `missing="file"` gives the file's `missingValue` as before, `missing=-999.0` your own value (`get_defaults()`, `set_defaults`, `settings`, `GRIBTOARROW_MISSING`; see "Missing points").
 - **Output longitudes:** every longitude of a grid point in the output (`Longitudes`, `nearestlongitude`, the `longitude` of shapes) is now in [-180, 180) by default, whatever the file uses (GRIB2 grids came back 0..360). `longitudes="file"` (per call, or `set_longitudes` / the `longitudes` context manager for the process) gives the earlier output, and `"both"` adds the file's value as `FileLongitudes` / `nearestfilelongitude` / `file_longitude`. Lookups are unchanged. A Zarr latitude coordinate in radians, a colatitude, a rotated pole `grid_latitude` or with values beyond +-90 now raises `ValueError` (`coords=` replaces it). See "Output longitudes".

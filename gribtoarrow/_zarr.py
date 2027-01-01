@@ -1913,7 +1913,11 @@ class ZarrReader(_BaseReader[ZarrField]):
                 )
                 options = self._location_options
                 candidates = None
-                if not options.is_default:
+                if options.bilinear:
+                    candidates = _zarr_locations.find_bilinear(
+                        grid.lat, grid.lon, grid.axes, radius, hits, self._location_lat, self._location_lon
+                    )
+                elif not options.is_default:
                     depth = max(options.neighbours, _zarr_locations.VALID_CANDIDATE_DEPTH) if options.valid else options.neighbours
                     candidates = _zarr_locations.find_candidates(
                         grid.lat, grid.lon, radius, hits, self._location_lat, self._location_lon, depth, options.max_distance
@@ -1930,7 +1934,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         nearest: Literal["cell", "valid"] = "cell",
         max_distance: float | None = None,
         neighbours: int = 1,
-        interpolate: Literal["idw"] | None = None,
+        interpolate: Literal["idw", "bilinear"] | None = None,
         local_time: bool = False,
         invalid_lat: Literal["drop", "raise", "clamp"] = "drop",
         geometry: Literal["point", "wkb"] | None = None,

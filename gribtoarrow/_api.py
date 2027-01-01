@@ -129,7 +129,7 @@ class FieldReader(Protocol[_F_co]):
         nearest: Literal["cell", "valid"] = "cell",
         max_distance: float | None = None,
         neighbours: int = 1,
-        interpolate: Literal["idw"] | None = None,
+        interpolate: Literal["idw", "bilinear"] | None = None,
         local_time: bool = False,
         invalid_lat: Literal["drop", "raise", "clamp"] = "drop",
     ) -> _R: ...
@@ -148,7 +148,7 @@ class FieldReader(Protocol[_F_co]):
         cells_or_shapes: Any,
         resolution: int | None = None,
         *,
-        method: Literal["nearest", "bilinear"] = "nearest",
+        method: Literal["nearest", "bilinear", "idw"] = "nearest",
         invalid_lat: Literal["drop", "raise", "clamp"] = "drop",
     ) -> _R: ...
 

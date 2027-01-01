@@ -69,6 +69,7 @@ class Candidates(NamedTuple):
     distance: pa.Array  # float64, km
     latitude: pa.Array
     longitude: pa.Array
+    weight: pa.Array | None = None  # float64: of a bilinear interpolation (`find_bilinear`)
 
 
 #: how many candidates per location nearest="valid" keeps at least (the same constant as ``kValidCandidateDepth`` in
@@ -371,8 +372,45 @@ def find_candidates(
     )
 
 
+def find_bilinear(
+    lat: pa.Array,
+    lon: pa.Array,
+    axes: GridAxes | None,
+    radius: float,
+    hits: Hits,
+    locations_lat: pa.Array,
+    locations_lon: pa.Array,
+) -> Candidates:
+    """The corners of the grid cell around each location inside the grid (``hits.rows``) and their bilinear weights, as
+    GRIB finds them (see ``src/bilinear.hpp``). ValueError if the grid is not in rows of constant latitude."""
+    qlat, qlon = _f64(locations_lat).take(hits.rows), _f64(locations_lon).take(hits.rows)
+    order = None
+    if axes is not None and not axes.lat_major:  # (lon, lat): the points row by row
+        n_lat, n_lon = len(axes.lat), len(axes.lon)
+        order = pa.array([j * n_lat + i for i in range(n_lat) for j in range(n_lon)], pa.int64())
+    grid_lat, grid_lon = (lat, lon) if order is None else (lat.take(order), lon.take(order))
+    found = pa.table(_core._bilinearPoints(_f64(grid_lat), _f64(grid_lon), radius, qlat, qlon))
+    index = found.column("index").combine_chunks()
+    if order is not None:
+        index = order.take(index)
+    return Candidates(
+        found.column("query").combine_chunks(),
+        index,
+        found.column("distance").combine_chunks(),
+        lat.take(index),
+        lon.take(index),
+        found.column("weight").combine_chunks(),
+    )
+
+
 def select(
-    candidates: Candidates, values: pa.Array, locations: int, neighbours: int, valid: bool, idw: bool
+    candidates: Candidates,
+    values: pa.Array,
+    locations: int,
+    neighbours: int,
+    valid: bool,
+    idw: bool,
+    bilinear: bool = False,
 ) -> pa.Table:
     """The rows of the locations from the values at their candidates (aligned with ``candidates.index``): the same
     choice as GRIB makes (see ``src/candidates.hpp``). Columns ``row_index`` (position in `Hits`), ``distance``,
@@ -388,5 +426,6 @@ def select(
             neighbours,
             valid,
             idw,
+            candidates.weight if bilinear else None,
         )
     )

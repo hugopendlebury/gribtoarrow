@@ -7,13 +7,14 @@
 #include <vector>
 
 // The k nearest grid points within max_distance of each location of a GribLocationData (nearest first), the
-// per grid cache behind nearest="valid" and neighbours=k. Grid points are numbered as in the "values" array.
+// per grid cache behind nearest="valid" and neighbours=k, or the points a bilinear interpolation uses. Grid points are numbered as in the "values" array.
 struct GribCandidateTable
 {
     // candidates of the location at position i of GribLocationData::rows: offsets[i] .. offsets[i + 1]
     std::vector<int64_t> offsets;
     std::vector<int32_t> indexes;
     std::vector<double> distance;  // km
+    std::vector<double> weight;    // interpolate="bilinear" only (see bilinear.hpp), else empty
     // coordinates of every grid point, indexed like the "values" array
     std::vector<double> gridLatitude;
     std::vector<double> gridLongitude;

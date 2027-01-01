@@ -82,14 +82,16 @@ public:
     // What each location gets from a field (see candidates.hpp). The default is the nearest grid point, exactly
     // as without options. `valid`: the nearest point with a value. `maxDistanceKm`: candidates farther than this are
     // not used. `neighbours`: how many points per location. `idw`: one inverse distance weighted value per location.
+    // `bilinear`: one bilinearly interpolated value per location (the distance and neighbours are not used).
     struct LocationOptions
     {
         bool valid = false;
         double maxDistanceKm = std::numeric_limits<double>::infinity();
         size_t neighbours = 1;
         bool idw = false;
+        bool bilinear = false;
         bool isDefault() const {
-            return !valid && std::isinf(maxDistanceKm) && neighbours == 1 && !idw;
+            return !valid && std::isinf(maxDistanceKm) && neighbours == 1 && !idw && !bilinear;
         }
     };
     // Discards the cached lookups
