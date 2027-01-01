@@ -25,8 +25,14 @@ LIBAEC_URL="https://github.com/MathisRosenhauer/libaec/releases/download/v${LIBA
 LIBAEC_SHA256=1b9f3b913d9111469a83820ab62bb6a9f3ec7a5f9b6d681761776aecbc7fefbe
 
 ECCODES_VERSION=2.41.0
-ECCODES_URL="https://confluence.ecmwf.int/download/attachments/45757960/eccodes-${ECCODES_VERSION}-Source.tar.gz"
-ECCODES_SHA256=a1467842e11ed7f62a2f5cc1982e04eec62398f4962e6ba03ace7646f32cf270
+# From GitHub: ECMWF's own download (confluence.ecmwf.int) answers 403 to CI machines. The GitHub archive is the same
+# release without the bundled ecbuild (ECMWF's CMake macros), so that is fetched too, in the version eccodes asks for.
+ECCODES_URL="https://github.com/ecmwf/eccodes/archive/refs/tags/${ECCODES_VERSION}.tar.gz"
+ECCODES_SHA256=62e3fb8c2e261bdb26468c216bedaa81942ca44ebcc9a664f09606eed1024f22
+
+ECBUILD_VERSION=3.8.5
+ECBUILD_URL="https://github.com/ecmwf/ecbuild/archive/refs/tags/${ECBUILD_VERSION}.tar.gz"
+ECBUILD_SHA256=aa0c44cab0fffec4c0b3542e91ebcc736b3d41b68a068d30c023ec0df5f93425
 
 if ! command -v cmake >/dev/null 2>&1; then
   if command -v dnf >/dev/null 2>&1; then
@@ -74,6 +80,22 @@ fetch() { # url sha256 dest
   fi
 }
 
+unpack() { # archive dest
+  mkdir "$2"
+  if [ "$WINDOWS" = 1 ]; then
+    # Git Bash makes a copy in place of a symbolic link, which fails if the target is not there yet. So: files first, links last.
+    tar -tvz < "$1" | sed -n 's/^l.* \([^ ]*\) -> .*$/\1/p' > "$1.links"
+    tar -xz -C "$2" --strip-components=1 --exclude-from="$1.links" < "$1"
+    # (Not those of the tests, which are not built: one in ecbuild points at its own parent, an endless copy.)
+    grep -v '^[^/]*/tests/' "$1.links" > "$1.copies" || true
+    if [ -s "$1.copies" ]; then
+      tar -xz -C "$2" --strip-components=1 -T "$1.copies" < "$1"
+    fi
+  else
+    tar -xz -C "$2" --strip-components=1 < "$1"
+  fi
+}
+
 EXTRA=()
 if [ "$(uname -s)" = "Darwin" ] && [ -n "${MACOSX_DEPLOYMENT_TARGET:-}" ]; then
   EXTRA+=("-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET}")
@@ -84,7 +106,7 @@ fi
 
 # ---- libaec -----------------------------------------------------------------
 fetch "$LIBAEC_URL" "$LIBAEC_SHA256" "$WORK/libaec.tar.gz"
-mkdir "$WORK/libaec-src" && tar -xz -C "$WORK/libaec-src" --strip-components=1 < "$WORK/libaec.tar.gz"
+unpack "$WORK/libaec.tar.gz" "$WORK/libaec-src"
 cmake -S "$WORK/libaec-src" -B "$WORK/libaec-build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
   -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF ${EXTRA[@]+"${EXTRA[@]}"}
@@ -104,7 +126,10 @@ else
 fi
 # JPG (openjpeg) is OFF: only affects JPEG2000-packed GRIB; CCSDS/AEC (via libaec) and simple/complex packing are supported.
 fetch "$ECCODES_URL" "$ECCODES_SHA256" "$WORK/eccodes.tar.gz"
-mkdir "$WORK/eccodes-src" && tar -xz -C "$WORK/eccodes-src" --strip-components=1 < "$WORK/eccodes.tar.gz"
+unpack "$WORK/eccodes.tar.gz" "$WORK/eccodes-src"
+# eccodes looks for ecbuild in ../ecbuild
+fetch "$ECBUILD_URL" "$ECBUILD_SHA256" "$WORK/ecbuild.tar.gz"
+unpack "$WORK/ecbuild.tar.gz" "$WORK/ecbuild"
 cmake -S "$WORK/eccodes-src" -B "$WORK/eccodes-build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_PREFIX_PATH="$PREFIX" \

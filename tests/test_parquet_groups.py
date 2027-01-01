@@ -93,9 +93,9 @@ def assert_same_metadata(ours, theirs):
             if x.is_stats_set:
                 assert x.statistics.null_count == y.statistics.null_count
                 assert x.statistics.has_min_max == y.statistics.has_min_max
-                # (nanoseconds would need pandas)
-                if x.statistics.has_min_max and "nano" not in str(x.statistics.logical_type).lower():
-                    assert repr((x.statistics.min, x.statistics.max)) == repr((y.statistics.min, y.statistics.max))
+                # (raw: as Python values, nanoseconds need pandas and UTC needs a time zone database, which Windows lacks)
+                if x.statistics.has_min_max:
+                    assert repr((x.statistics.min_raw, x.statistics.max_raw)) == repr((y.statistics.min_raw, y.statistics.max_raw))
 
 
 def is_run(column):
