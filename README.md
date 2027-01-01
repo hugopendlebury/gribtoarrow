@@ -1913,6 +1913,22 @@ On a machine with little memory, such as a Raspberry Pi, a small VM or container
 `max_workers` (1 or 2) or a small `prefetch`. Plain iteration (`for m in reader`) holds one message at a time. Fewer workers make
 it slower, but the results are the same.
 
+**Less memory for locations:** Arrow's default allocator keeps freed memory for later use. For an export with locations, its `system`
+allocator lowers the peak by 25 to 40 % at 8 workers on Linux, in about the same time:
+
+    ARROW_DEFAULT_MEMORY_POOL=system python export.py
+
+| `to_parquet`, 100,000 locations, 8 workers | x86, default → `system` | ARM, default → `system` |
+|---|---|---|
+| GFS | 453 → 337 MB | 442 → 297 MB |
+| HRRR | 493 → 369 MB | 479 → 346 MB |
+| Multi-grid | 459 → 301 MB | 442 → 266 MB |
+| Mixed grids | 462 → 309 MB | 425 → 273 MB |
+
+Set it in the environment, before pyarrow is imported: `pa.set_memory_pool` does not have the same effect. With one worker the
+difference is small (9 to 53 MB). Leave the default for whole grids: there `system` was 8 % slower and saved little or nothing. All the
+variants are in [benchmarks/RESULTS.md](benchmarks/RESULTS.md#update-memory-allocators-on-linux-1-january-2027).
+
 #### Compared with eccodes-python and xarray in parallel
 
 <picture>

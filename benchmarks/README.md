@@ -19,6 +19,7 @@ Results and analysis: [RESULTS.md](RESULTS.md).
 | `run_parallel.py`, `tool_parallel.py`, `tool_parallel_xr.py`, `verify_parallel.py`, `report_parallel.py` | the parallel benchmark (1/2/4/8 workers, all three tools) and the xarray chunk experiments, see [Parallel benchmark](#parallel-benchmark) |
 | `probe_gil.py`, `probe_xarray_memory.py` | does eccodes-python release the GIL / where does cfgrib's memory go |
 | `bench_fast_decode.py` | the simple packing decoder on and off, on any GRIB files |
+| `allocator.py` | time and peak memory of `to_parquet` by memory allocator (Linux) |
 | `report.py` | markdown tables (`results/tables.md`) and PNG charts |
 | `remote_bench.py` | remote subsetting benchmark, `GribReader.from_url` vs Herbie (+ xarray / cfgrib) on live NOAA data (needs network) |
 | `remote_verify.py` | equivalence checks for `remote_bench.py` (messages, values, nearest points vs a brute-force search) |

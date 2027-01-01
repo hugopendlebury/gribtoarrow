@@ -1258,7 +1258,7 @@ Before (`main` at `a5b292a`) and after were run in one session, 100,000 location
 * **"Before" is lower than in the session above** (GFS 522, multi-grid 498 MB there): that session ran before the fix of a race which could leave
   a copy of one column per message in the column cache (36 instead of 7.6 MB on GFS).
 * **What is left on GFS at 8 workers:** about 114 MB is Python and the libraries before the export starts. With Arrow's `system` allocator instead of `mimalloc` a
-  prototype took another 90 MB less on macOS; that is not part of this change and was not measured on Linux.
+  prototype took another 90 MB less on macOS. Linux: see "Update: memory allocators on Linux" below.
 * **One process, one writer** (`run.py`, `results/points_one_process_at.json`), 31 December -> now: GFS 1,000 locations 1.80 -> 1.18 s, 100,000
   6.21 -> 5.59 s; HRRR 3.02 -> 2.08 and 8.44 -> 7.51 s; mixed 1.32 -> 1.15 and 2.20 -> 2.03 s; multi-grid 9.83 -> 9.81 s.
 * **Equivalence:** the 64 parallel outputs of this session equal the sequential output, and the values of all 1,090 messages at 100,000 locations have the
@@ -1308,6 +1308,57 @@ Before (`main` at `a5b292a`) and after were run in one session, 100,000 location
 | gribtoarrow `to_parquet`, a file per worker | | 1.43 s / 337 MB / 1.0x | 1.29 s / 362 MB / 1.1x | 1.23 s / 386 MB / 1.2x | 1.22 s / 430 MB / 1.3x | 1.18x | 1.00x |
 | gribtoarrow `to_parquet(single_file=True)` | | 1.43 s / 342 MB / 1.0x | 1.29 s / 353 MB / 1.1x | 1.23 s / 392 MB / 1.2x | 1.22 s / 421 MB / 1.2x | 1.17x | 1.00x |
 | xarray + cfgrib, sequential | 114.83 s / 6037 MB / 0.9x (single run) | | | | | | |
+
+### Update: memory allocators on Linux, 1 January 2027
+
+Arrow keeps freed memory for later use, and how much depends on its allocator. `allocator.py` runs `to_parquet` (a file per worker) with each in a
+fresh process, 100,000 locations, on GitHub's Linux machines with 4 CPUs (AMD EPYC 7763, glibc 2.43; Neoverse-N2, glibc 2.39), pyarrow 26.0.1 and the
+wheels built from `e025e8f`. Medians of 5 runs, the variants interleaved; the peak is the kernel's (`VmHWM`) during the export. The files have
+the checksums of `data/manifest.json`. Raw data: `results/allocator-linux-2027-01-01/`.
+
+**`ARROW_DEFAULT_MEMORY_POOL=system` against the default:**
+
+| | 1 worker, default | `system` | 4 workers, default | `system` | 8 workers, default | `system` |
+|---|---|---|---|---|---|---|
+| x86, GFS | 3.36 s / 246 MB | 3.38 s / 206 MB | 1.71 s / 346 MB | 1.71 s / 271 MB | 1.71 s / 453 MB | 1.72 s / 337 MB |
+| x86, HRRR | 4.71 s / 318 MB | 4.64 s / 309 MB | 2.58 s / 395 MB | 2.57 s / 313 MB | 2.61 s / 493 MB | 2.58 s / 369 MB |
+| x86, multi-grid | 3.89 s / 281 MB | 3.95 s / 262 MB | 2.25 s / 370 MB | 2.30 s / 276 MB | 2.36 s / 459 MB | 2.38 s / 301 MB |
+| x86, mixed | 1.65 s / 311 MB | 1.64 s / 302 MB | 1.28 s / 377 MB | 1.27 s / 292 MB | 1.26 s / 462 MB | 1.26 s / 309 MB |
+| ARM, GFS | 3.00 s / 226 MB | 3.00 s / 173 MB | 1.29 s / 309 MB | 1.32 s / 236 MB | 1.50 s / 442 MB | 1.55 s / 297 MB |
+| ARM, HRRR | 3.90 s / 289 MB | 3.91 s / 272 MB | 1.91 s / 384 MB | 1.89 s / 277 MB | 2.16 s / 479 MB | 2.12 s / 346 MB |
+| ARM, multi-grid | 4.40 s / 251 MB | 4.54 s / 221 MB | 2.43 s / 337 MB | 2.50 s / 246 MB | 3.29 s / 442 MB | 3.15 s / 266 MB |
+| ARM, mixed | 1.47 s / 285 MB | 1.48 s / 271 MB | 1.05 s / 344 MB | 1.08 s / 260 MB | 1.10 s / 425 MB | 1.11 s / 273 MB |
+
+**Every variant at 8 workers:**
+
+| | x86, GFS | x86, HRRR | ARM, GFS | ARM, HRRR |
+|---|---|---|---|---|
+| default (`mimalloc`) | 1.71 s / 453 MB | 2.61 s / 493 MB | 1.50 s / 442 MB | 2.16 s / 479 MB |
+| `system` | 1.72 s / 337 MB | 2.58 s / 369 MB | 1.55 s / 297 MB | 2.12 s / 346 MB |
+| `jemalloc` | 1.75 s / 350 MB | 2.61 s / 395 MB | not in this pyarrow | |
+| `pa.set_memory_pool(pa.system_memory_pool())` | 1.72 s / 454 MB | 2.62 s / 464 MB | 1.50 s / 405 MB | 2.15 s / 436 MB |
+| `MIMALLOC_PURGE_DELAY=0` | 1.88 s / 372 MB | 2.77 s / 414 MB | 1.66 s / 347 MB | 2.33 s / 406 MB |
+| `MALLOC_ARENA_MAX=2` | 1.73 s / 454 MB | 2.61 s / 443 MB | 1.49 s / 435 MB | 2.19 s / 456 MB |
+| fixed glibc thresholds | 1.84 s / 448 MB | 2.76 s / 433 MB | 1.54 s / 416 MB | 2.23 s / 423 MB |
+| `system`, `MALLOC_ARENA_MAX=2` | 1.74 s / 314 MB | 2.61 s / 322 MB | 1.55 s / 276 MB | 2.14 s / 292 MB |
+| `system`, fixed glibc thresholds | 2.18 s / 261 MB | 3.05 s / 278 MB | 1.81 s / 229 MB | 2.45 s / 248 MB |
+
+**Whole grids, GFS, 4 workers** (median of 3):
+
+| | x86 | ARM |
+|---|---|---|
+| default | 3.96 s / 598 MB | 2.31 s / 566 MB |
+| `system` | 4.29 s / 600 MB | 2.49 s / 520 MB |
+| `pa.set_memory_pool` | 4.21 s / 662 MB | 2.46 s / 624 MB |
+| `system`, fixed glibc thresholds | 6.62 s / 437 MB | 4.26 s / 418 MB |
+
+* **`system` takes 25 to 40 % less memory with locations at 8 workers**, in about the same time. With one worker it is 9 to 53 MB less.
+* **Not for whole grids:** 8 % slower, and no less memory on x86.
+* **Setting it from Python is not the same:** `pa.set_memory_pool` leaves the pool of Arrow's own C++ functions as it is. It saved 0 to 67 MB at 8 workers
+  and took more on whole grids, so `to_parquet` does not do it. The environment variable has to be there before `import pyarrow`.
+* **The least memory costs time:** `MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072` with `system` makes glibc return big buffers at once, and
+  takes up to 28 % longer at 8 workers with locations, 67 to 85 % on whole grids.
+* **`jemalloc`** is nearly as good on x86. The ARM wheel of pyarrow does not have it and uses `mimalloc` instead (the rows named `jemalloc` in `aarch64.jsonl`).
 
 ### Caveats (parallel benchmark)
 
