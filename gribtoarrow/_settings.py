@@ -1,4 +1,5 @@
-"""User settable defaults and overrides: ``longitudes``, ``names``, ``missing``, ``max_workers`` and ``prefetch``.
+"""User settable defaults and overrides: ``longitudes``, ``names``, ``missing``, ``variable_names``,
+``max_workers`` and ``prefetch``.
 
 Where the value of a setting comes from, highest precedence first:
 
@@ -7,7 +8,7 @@ Where the value of a setting comes from, highest precedence first:
 3. an enclosing ``with gribtoarrow.settings(...)`` block (a `contextvars.ContextVar`: per thread and per asyncio task);
 4. the process wide defaults, `set_defaults` (and `set_longitudes` / `set_column_names`);
 5. the environment, read once at import (``GRIBTOARROW_LONGITUDES``, ``GRIBTOARROW_NAMES``,
-   ``GRIBTOARROW_MISSING``, ``GRIBTOARROW_MAX_WORKERS``, ``GRIBTOARROW_PREFETCH``);
+   ``GRIBTOARROW_MISSING``, ``GRIBTOARROW_VARIABLE_NAMES``, ``GRIBTOARROW_MAX_WORKERS``, ``GRIBTOARROW_PREFETCH``);
 6. the library default.
 
 This module imports nothing from the package, so every other module may import it.
@@ -71,6 +72,22 @@ def _missing_check(value: object) -> Any:
     return value
 
 
+def _variable_names_check(value: object) -> Any:
+    if isinstance(value, str) and value in ("off", "eccodes", "noaa", "canonical"):
+        return value
+    if not isinstance(value, Mapping):
+        raise ValueError(
+            f"variable_names must be 'off', 'eccodes', 'noaa', 'canonical' or a mapping of paramId / shortName to name, "
+            f"not {value!r}"
+        )
+    for key, name in value.items():
+        if isinstance(key, bool) or not isinstance(key, (int, str)):
+            raise ValueError(f"the keys of variable_names must be a paramId (int) or a shortName (str), not {key!r}")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"the names of variable_names must be non-empty strings, not {name!r} (for {key!r})")
+    return dict(value)  # a copy: changing the caller's mapping later changes nothing
+
+
 def _parse_missing(text: str) -> object:
     if text in ("null", "file"):
         return text
@@ -115,6 +132,7 @@ _SPECS: dict[str, _Spec] = {
         str,
     ),
     "missing": _Spec(_missing_check, "null", "GRIBTOARROW_MISSING", _parse_missing),
+    "variable_names": _Spec(_variable_names_check, "off", "GRIBTOARROW_VARIABLE_NAMES", str),
     "max_workers": _Spec(
         _count("max_workers"), None, "GRIBTOARROW_MAX_WORKERS", _parse_int
     ),
@@ -168,6 +186,7 @@ def set_defaults(
     longitudes: Any = None,
     names: Any = None,
     missing: Any = None,
+    variable_names: Any = None,
     max_workers: int | None = None,
     prefetch: int | None = None,
 ) -> None:
@@ -184,6 +203,9 @@ def set_defaults(
         What a point missing under a GRIB bitmap holds in the table outputs: null (``"null"``, the default), the
         field's own missing value marker (``"file"``: GRIB ``missingValue``; Zarr ``_FillValue`` / ``missing_value``,
         else null) or a number (the ``missing`` setting).
+    variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+        Whether `to_table` and `to_parquet` add a ``variable`` column with the name of the variable in this convention,
+        and a ``units`` column (see `GribReader.to_table`). ``"off"``, the default, adds neither.
     max_workers : int, optional
         Threads of `map`, `to_table` and `to_parquet` (at least 1). By default the number of CPUs, at most 32.
     prefetch : int, optional
@@ -200,6 +222,7 @@ def set_defaults(
                 longitudes=longitudes,
                 names=names,
                 missing=missing,
+                variable_names=variable_names,
                 max_workers=max_workers,
                 prefetch=prefetch,
             ).items()
@@ -227,6 +250,7 @@ def settings(
     longitudes: Any = None,
     names: Any = None,
     missing: Any = None,
+    variable_names: Any = None,
     max_workers: int | None = None,
     prefetch: int | None = None,
 ) -> Generator[None]:
@@ -247,6 +271,7 @@ def settings(
                 longitudes=longitudes,
                 names=names,
                 missing=missing,
+                variable_names=variable_names,
                 max_workers=max_workers,
                 prefetch=prefetch,
             ).items()
@@ -296,12 +321,16 @@ def resolve(name: str, call_value: object = None, reader: Any = None) -> Any:
     return _lookup(name).value
 
 
-def reader_settings(longitudes: object = None, names: object = None, missing: object = None) -> dict[str, Any]:
+def reader_settings(
+    longitudes: object = None, names: object = None, missing: object = None, variable_names: object = None
+) -> dict[str, Any]:
     """The validated per reader settings of the constructor arguments (only those given)."""
     return _check_names(
         {
             k: v
-            for k, v in dict(longitudes=longitudes, names=names, missing=missing).items()
+            for k, v in dict(
+                longitudes=longitudes, names=names, missing=missing, variable_names=variable_names
+            ).items()
             if v is not None
         }
     )

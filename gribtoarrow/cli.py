@@ -534,6 +534,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     h3_resolution = args.h3_resolution
     # only passed when asked for: other readers of the CLI (not every one has the conservative remapping) keep working
     options: dict[str, Any] = {"h3_method": args.h3_method} if args.h3_method != "point" else {}
+    options.update(_variable_names(args))
     tables = [
         _read(
             path,
@@ -555,7 +556,7 @@ def _cmd_points(args: argparse.Namespace) -> int:
     tables = [
         _read(
             path,
-            lambda: _points_reader(path, selection, args).to_table(),
+            lambda: _points_reader(path, selection, args).to_table(**_variable_names(args)),
             points=True,
         )
         for path in args.inputs
@@ -696,6 +697,21 @@ def _add_limit(parser: argparse.ArgumentParser) -> None:
         help="write at most N rows (0 writes only the header); a note on stderr says how many were left out. "
         "The input is still decoded in full, so this limits the output, not the time taken",
     )
+
+
+def _add_variable_names(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--variable-names",
+        choices=("off", "eccodes", "noaa", "canonical"),
+        default=None,
+        help="add the columns variable (its name in this convention, e.g. total_precipitation for canonical and APCP for "
+        "noaa) and units; no value is converted",
+    )
+
+
+def _variable_names(args: argparse.Namespace) -> dict[str, Any]:
+    """The option as an argument of `to_table`, only if it was given."""
+    return {} if args.variable_names is None else {"variable_names": args.variable_names}
 
 
 def _add_points_options(
@@ -882,6 +898,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --h3-resolution: 'point' (default) indexes every grid point; 'conservative' writes one row per "
         "hexagon with the area-weighted mean of the grid cells overlapping it and a coverage column",
     )
+    _add_variable_names(convert)
     convert.set_defaults(handler=_cmd_convert)
 
     points = commands.add_parser(
@@ -894,6 +911,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_output(points, default_output="CSV on stdout")
     _add_limit(points)
     _add_points_options(points, locations_required=True)
+    _add_variable_names(points)
     points.set_defaults(handler=_cmd_points)
 
     describe = commands.add_parser(

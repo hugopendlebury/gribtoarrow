@@ -38,7 +38,7 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _longitudes, _means, _missing, _names, _rates
+from . import _longitudes, _means, _missing, _names, _rates, _variables
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
@@ -594,7 +594,7 @@ def _combine(
 def _identity(output: _Output, template: pa.Table, values: pa.Array) -> pa.Table:
     """The template's table with the output's window, valid time, member and values."""
     n = template.num_rows
-    table = template
+    table = _variables.strip(template)
     names = table.column_names
 
     def put(name: str, array: pa.Array, after: str | None) -> None:

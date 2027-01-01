@@ -23,7 +23,14 @@ from urllib.parse import quote
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import _gridmeta, _longitudes, _names, _parquet_groups, _zarr_locations
+from . import (
+    _gridmeta,
+    _longitudes,
+    _names,
+    _parquet_groups,
+    _variables,
+    _zarr_locations,
+)
 from . import geometry as _geometry
 from . import h3 as _h3
 from ._reader import IDENTITY_COLUMNS
@@ -540,11 +547,19 @@ class _Annotator:
         return described
 
 
-def _partition_dir(reader: _BaseReader[Any], message: Any, keys: Sequence[str], identity: bool = False) -> str:
+def _partition_dir(
+    reader: _BaseReader[Any],
+    message: Any,
+    keys: Sequence[str],
+    identity: bool = False,
+    named: dict[str, str | None] | None = None,
+) -> str:
     parts = []
     for key in keys:
         if identity and key in IDENTITY_COLUMNS:  # the run and member columns which identity_columns writes
             value = reader._export_message(message).get(key)
+        elif named is not None and key in named:  # the columns which variable_names adds
+            value = named[key]
         else:
             value = reader._raw_key(message, key)
         if value is None:
@@ -588,6 +603,7 @@ def to_parquet(
     longitudes: _longitudes.Longitudes = "normalised",
     missing: Any = "null",
     identity_columns: bool = False,
+    namer: _variables.Namer | None = None,
 ) -> ParquetResult:
 
     if layout not in ("long", "normalized"):
@@ -647,14 +663,19 @@ def to_parquet(
     def work(message: Any) -> tuple[_parquet_groups.Encoded, _Described | None] | None:
         if conservative:
             assert h3_resolution is not None
-            table = reader._conservative_table(message, h3_resolution)
+            table = reader._conservative_table(message, h3_resolution, namer)
         else:
-            table = reader._field_table(message, use_locations, missing, identity_columns=identity_columns)
+            table = reader._field_table(
+                message, use_locations, missing, identity_columns=identity_columns, namer=namer
+            )
             if row_geometry is not None:
                 table = reader._geometry_table(table, row_geometry, geometry_point, message)
             if grids is None:
                 table = reader._h3_table(table, h3_resolution, field=message)
-        partition = _partition_dir(reader, message, keys, identity_columns) if keys else None
+        named = None
+        if namer is not None and keys:
+            named = dict(zip(("variable", "units"), reader._named(message, use_locations, namer), strict=True))
+        partition = _partition_dir(reader, message, keys, identity_columns, named) if keys else None
         described: _Described | None = None
         if single_file:
             table = _names.apply(table, names, longitudes)  # appended by the consumer in file order
@@ -687,10 +708,14 @@ def to_parquet(
 
             if conservative:
                 empty = reader._empty_conservative_table()
+                if namer is not None:
+                    empty = _variables.add_columns(empty, "", "")
             else:
                 empty = reader._empty_table(use_locations)
                 if identity_columns:
                     empty = reader._with_identity_columns(empty)
+                if namer is not None:
+                    empty = _variables.add_columns(empty, "", "")
                 if row_geometry is not None:
                     empty = _geometry._for_reader(empty, row_geometry, geometry_point)
                 empty = reader._h3_table(empty, h3_resolution if grids is None else None)
