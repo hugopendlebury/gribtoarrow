@@ -45,6 +45,7 @@ duckdb.sql("select file, avg(Values) from forecast where shortName = '2t' group 
 The rows are those of the files one after another, in the order of the list, or of the names for a pattern. A pattern leaves out
 `.idx` and `.index` files, which often lie next to the GRIB files.
 
+- **`message_id`** is not that of `to_table` of a [reader of several files](../getting-started.md#read-several-files), which runs on.
 - **`include_file_paths="file"`** adds a last column of that name with the path. `message_id` starts at 0 in every file, so the two
     together identify a message. A filter on the path leaves out whole files without reading their headers.
 - **`configure=`** sets up the reader of the files. It is called once, and the nearest points of a grid are computed once for all
