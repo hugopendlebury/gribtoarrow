@@ -1,10 +1,12 @@
 // The gribtoarrow._core extension module: everything that needs eccodes. Arrow data crosses the
 // boundary through the Arrow C Data / C Stream interfaces (PyCapsule protocol), built with nanoarrow,
 // so no Arrow C++ (or pyarrow) library is linked.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -130,12 +132,13 @@ NB_MODULE(_core, m)
                 return streamCapsule(d);
             }, "requested_schema"_a = nb::none());
 
-    // Test hooks: 0 = auto, 1 = codes_get_double_elements, 2 = full decode and gather
+    // Test hooks: 0 = auto (only the values at the points, if our decoder takes the message, else 2),
+    // 1 = codes_get_double_elements, 2 = full decode and gather
     m.def("_setValueExtractionMode", [](int mode) {
             setValueExtractionMode(mode == 1 ? ValueExtractionMode::Elements
                                    : mode == 2 ? ValueExtractionMode::FullDecode : ValueExtractionMode::Auto);
         }, "mode"_a);
-    // Test hooks of the simple packing decoder: on / off (all decoding by eccodes), and how many messages it decoded
+    // Test hooks of our own decoder: on / off (all decoding by eccodes), and how many messages it decoded
     m.def("_setFastDecode", &setFastDecodeEnabled, "enabled"_a);
     m.def("_fastDecodeCount", &fastDecodeCount);
     // Test hook: whether the decoder takes a message of `points` values, without ecCodes (which can crash on a damaged one)
@@ -144,6 +147,18 @@ NB_MODULE(_core, m)
         return fastdecode::decodeSimple(reinterpret_cast<const uint8_t*>(message.c_str()), message.size(), 9999.0,
                                         values.data(), values.size());
     }, "message"_a, "points"_a);
+    // The same for the values at some points: None if it does not take the message
+    m.def("_decodeAt", [](nb::bytes message, size_t points, std::vector<int> indexes) -> std::optional<std::vector<double>> {
+        std::vector<uint32_t> order(indexes.size());
+        std::iota(order.begin(), order.end(), uint32_t(0));
+        std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return indexes[a] < indexes[b]; });
+        std::vector<double> values(indexes.size());
+        if (!fastdecode::decodeAt(reinterpret_cast<const uint8_t*>(message.c_str()), message.size(), 9999.0, indexes.data(),
+                                  order.data(), indexes.size(), values.data(), points)) {
+            return std::nullopt;
+        }
+        return values;
+    }, "message"_a, "points"_a, "indexes"_a);
     m.def("_setNearestRepack", &setNearestRepackEnabled, "enabled"_a);
     // Test hook: 0 = k-d tree (auto), 1 = eccodes nearest search for grids without a bounding box
     m.def("_setNonRegularNearestMode", &setNonRegularNearestMode, "mode"_a);
