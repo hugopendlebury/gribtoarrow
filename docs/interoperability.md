@@ -101,7 +101,7 @@ The `with_shapes` output fits the common choropleth workflow: label, area-weight
 
 The grid itself can be drawn the same way: `to_table(geometry="polygon")` (or `"polygon_wkb"`) returns the cell of every grid point as a GeoArrow polygon, the bounds `cells="touched"` uses, for lonboard, GeoPandas and QGIS choropleths, and `to_parquet(geometry="polygon_wkb")` writes them as GeoParquet for DuckDB spatial (`ST_Area`, `ST_Intersects`) and PostGIS. On projected grids the cells are the true, skewed quadrilaterals in longitude / latitude.
 
-H3 is the compact way to put different grids on one footing: see the README section "H3 hexagons" for choosing the resolution (hexagons about twice the grid cell to bin points, no larger than it to sample), mixing resolutions, and the DuckDB and Databricks SQL.
+H3 is the compact way to put different grids on one footing: see [H3 hexagons](guide/h3.md) for choosing the resolution (hexagons about twice the grid cell to bin points, no larger than it to sample), mixing resolutions, and the DuckDB and Databricks SQL.
 
 ## Storage, serving and pipelines
 
@@ -116,7 +116,7 @@ Parquet output plus remote subsetting turns a weather feed into an ordinary data
 
 ## Recipes
 
-Each recipe is a few lines from GRIB or Zarr to a chart, map or table. They use the public API as documented in the README. The third-party calls are standard usage of those libraries and have not been run against this repo.
+Each recipe is a few lines from GRIB or Zarr to a chart, map or table. They use the public API as documented in the guides. The third-party calls are standard usage of those libraries and have not been run against this repo.
 
 **Meteogram for three cities from the latest GFS run (Plotly)**
 
