@@ -49,8 +49,8 @@ Any tool that accepts Arrow can take gribtoarrow output directly, usually withou
 
 | Tool | How it connects | What it makes possible |
 | --- | --- | --- |
-| Polars | `pl.DataFrame(message)`, `pl.from_arrow(table)`, `pl.scan_parquet` | Fast group-bys (regional means, daily max/min), joins of forecasts to sales or energy data, lazy queries over a whole Parquet archive |
-| DuckDB | `duckdb.sql("select ... from table")` on Arrow variables, `read_parquet('dir/**/*.parquet')` | SQL over forecasts; the spatial extension (`ST_Point`, `ST_Within`, joins to shapes); window functions for accumulations and anomalies |
+| Polars | `gribtoarrow.scan_grib(path)` (a `LazyFrame`: filters decide which messages are decoded), `pl.DataFrame(message)`, `pl.from_arrow(table)`, `pl.scan_parquet` | Fast group-bys (regional means, daily max/min), joins of forecasts to sales or energy data, lazy queries over a whole Parquet archive |
+| DuckDB | `gribtoarrow.grib_dataset(path)` (a `WHERE` decides which messages are decoded), `duckdb.sql("select ... from table")` on Arrow variables, `read_parquet('dir/**/*.parquet')` | SQL over forecasts; the spatial extension (`ST_Point`, `ST_Within`, joins to shapes); window functions for accumulations and anomalies |
 | pandas | `table.to_pandas()`, or `ArrowDtype` for no copy | Access to the whole pandas stack: statsmodels, scikit-learn, seaborn |
 | PyArrow compute and Acero | `pyarrow.compute`, `Table.group_by`, `Dataset` | Filtering and aggregation with no extra dependency |
 | DataFusion, chDB, Ibis | Arrow tables or Parquet | SQL or dataframe APIs that run on several backends |

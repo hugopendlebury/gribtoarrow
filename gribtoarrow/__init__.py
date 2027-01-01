@@ -50,6 +50,7 @@ from ._precip import (
 )
 from ._reader import GribMessage, GribReader
 from ._remote import RangeRequestError
+from ._scan import GribDataset, grib_dataset, scan_grib
 from ._settings import Setting, get_defaults, set_defaults, settings
 from ._summary import Summary
 from ._table import TableField, TableReader, export_grids, open_table
@@ -104,6 +105,7 @@ __all__ = [
     "FieldReader",
     "GribException",
     "Grid",
+    "GribDataset",
     "GribMessage",
     "GribReader",
     "InvalidCSVException",
@@ -126,6 +128,7 @@ __all__ = [
     "export_grids",
     "get_column_names",
     "geometry",
+    "grib_dataset",
     "get_longitudes",
     "h3",
     "index",
@@ -134,6 +137,7 @@ __all__ = [
     "open",
     "open_table",
     "read_index",
+    "scan_grib",
     "set_column_names",
     "set_defaults",
     "get_defaults",

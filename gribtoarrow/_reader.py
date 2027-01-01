@@ -241,6 +241,22 @@ def _grib_grid_info(message: GribMessage) -> dict[str, Any]:
     }
 
 
+def _message_identity(message: GribMessage) -> dict[str, Any]:
+    """The values of the columns of `to_table` which identify a message (`_ID_FIELDS`), from its header."""
+    core = message._core
+    level = message.try_get_key("level")
+    return {
+        "message_id": core.getGribMessageId(),
+        "shortName": core.getShortName(),
+        "parameterId": core.getParameterId(),
+        "step": core.getStep(),
+        "startStep": core.getStartStep(),
+        "level": level if isinstance(level, int) else None,
+        "typeOfLevel": message.get_string_parameter_or_default("typeOfLevel", ""),
+        "datetime": core.getObsDateMicros(),
+    }
+
+
 def _message_table(message: GribMessage, with_locations: bool, missing: Missing = "null") -> pa.Table:
     """The data of a message with columns identifying it in front (used by `GribReader.to_table`)."""
     if not with_locations:
@@ -250,17 +266,9 @@ def _message_table(message: GribMessage, with_locations: bool, missing: Missing 
     else:
         data = message.get_data_with_locations(names="legacy", longitudes="file", missing=missing)
     n = data.num_rows
-    core = message._core
-    level = message.try_get_key("level")
-    identity: dict[str, pa.Array] = {
-        "message_id": repeat(core.getGribMessageId(), pa.int64(), n),
-        "shortName": repeat_string(core.getShortName(), n),
-        "parameterId": repeat(core.getParameterId(), pa.int32(), n),
-        "step": repeat(core.getStep(), pa.int64(), n),
-        "startStep": repeat(core.getStartStep(), pa.int64(), n),
-        "level": repeat(level if isinstance(level, int) else None, pa.int64(), n),
-        "typeOfLevel": repeat_string(message.get_string_parameter_or_default("typeOfLevel", ""), n),
-        "datetime": repeat(core.getObsDateMicros(), pa.timestamp("us"), n),
+    identity = {
+        name: repeat_string(value, n) if pa.types.is_dictionary(_ID_FIELDS[name]) else repeat(value, _ID_FIELDS[name], n)
+        for name, value in _message_identity(message).items()
     }
     return _prepend_identity(data, identity)
 
