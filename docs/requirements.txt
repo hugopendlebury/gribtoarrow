@@ -1,0 +1,4 @@
+# The documentation site (mkdocs.yml). The API reference is read from the source, so gribtoarrow itself is not installed.
+zensical==0.1.8
+mkdocstrings[python]==1.0.8
+mkdocstrings-python==2.0.12

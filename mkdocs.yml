@@ -1,0 +1,122 @@
+# The documentation site, built by Zensical, which reads this MkDocs format. Preview:
+# uv run --no-project --with-requirements docs/requirements.txt zensical serve
+site_name: gribtoarrow
+site_description: Read GRIB and Zarr weather data as Apache Arrow tables
+site_url: !ENV READTHEDOCS_CANONICAL_URL
+repo_url: https://github.com/hugopendlebury/gribtoarrow
+repo_name: hugopendlebury/gribtoarrow
+edit_uri: edit/main/docs/
+
+exclude_docs: |
+  plans/
+  examples/
+  requirements.txt
+
+theme:
+  name: material
+  # the system fonts: nothing is fetched from elsewhere
+  font: false
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - toc.follow
+    - content.code.copy
+    - content.action.edit
+  # follows the system without a switch: the charts choose their dark version by the system setting too
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [.]
+          options:
+            docstring_style: numpy
+            # read from the source: the compiled module is not needed
+            allow_inspection: false
+            show_root_heading: true
+            show_root_full_path: false
+            show_source: false
+            show_signature_annotations: true
+            separate_signature: true
+            inherited_members: true
+            heading_level: 2
+            # not the private names, nor the old camelCase aliases (getData, withLocations ...)
+            filters: ["!^_", "!^[a-z]+[A-Z]"]
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Guides:
+      - Explore:
+          - Summary of a file: guide/summary.md
+          - Table viewer: browsing.md
+          - Lazy queries: guide/lazy.md
+          - Command line: guide/cli.md
+      - Places:
+          - Values at stations: guide/stations.md
+          - Regions and shapes: guide/shapes.md
+          - H3 hexagons: guide/h3.md
+          - Latitude and longitude: guide/coordinates.md
+      - Weather variables:
+          - Accumulations, means and extremes: guide/accumulations.md
+          - Wind: guide/wind.md
+          - Precipitation type and snow: guide/precipitation.md
+          - Humidity and temperature indices: guide/humidity.md
+      - Maps:
+          - Maps and 2-D grids: guide/grids.md
+          - Geometry for maps and GIS: guide/geometry.md
+      - Sources and output:
+          - Remote GRIB files: guide/remote.md
+          - Zarr stores: guide/zarr.md
+          - Parquet and Arrow tables: guide/tables.md
+          - Grid and message metadata: table-metadata.md
+          - Writing Parquet: guide/parquet.md
+          - Parallel decoding: guide/parallel.md
+          - Interoperability: interoperability.md
+  - Reference:
+      - Column and variable names: reference/names.md
+      - Settings and missing points: reference/settings.md
+      - API:
+          - Readers and messages: reference/api/readers.md
+          - Queries, summary and viewer: reference/api/queries.md
+          - Derived fields: reference/api/derived.md
+          - Meteorology: reference/api/meteorology.md
+          - Settings and coordinates: reference/api/settings.md
+          - Modules: reference/api/modules.md
+          - Exceptions: reference/api/exceptions.md
+  - About:
+      - Why gribtoarrow: about/why.md
+      - How it works: about/how-it-works.md
+      - Benchmarks: about/benchmarks.md
+      - Building from source: about/building.md
+      - Changelog: about/changelog.md

@@ -44,3 +44,7 @@ tests__TEST__MISSING_CONVERSION_COL.csv
 benchmarks/data/
 benchmarks/results/tmp/
 benchmarks/.venv/
+
+# the built documentation site
+/site/
+/.cache/

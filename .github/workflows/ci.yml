@@ -10,6 +10,16 @@ on:
   workflow_dispatch:
 
 jobs:
+  # the documentation site, as Read the Docs builds it: a broken link fails
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv run --no-project --with-requirements docs/requirements.txt zensical build --clean --strict
+
   test:
     runs-on: ${{ matrix.os }}
     defaults:
