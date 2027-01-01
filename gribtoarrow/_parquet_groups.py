@@ -8,6 +8,9 @@ Two things make ``pyarrow.parquet.ParquetWriter`` slow for the tables of message
 - One writer is serial. Here `encode`, the expensive part, runs in any thread and gives the bytes of finished row groups;
   `GroupWriter` only appends them and writes the footer.
 
+- The messages of a grid share columns: the coordinates of a full decode; the locations, their nearest points and distances. They
+  are the same Arrow buffers in every table, so a `ColumnCache` keeps their encoded pages for the next message.
+
 pyarrow still encodes every other column, and anything unusual about a constant column (a null, an unexpected page) leaves
 it to pyarrow as well. What this module writes itself is the pages of the constant columns and the footer, which is made of
 the parts of pyarrow's footers with the offsets moved. The footer is a Thrift struct in the compact protocol:
@@ -19,6 +22,10 @@ from __future__ import annotations
 import functools
 import os
 import struct
+import threading
+from collections import OrderedDict
+from collections.abc import Collection
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import Any
 
@@ -346,8 +353,110 @@ def _by_column(group: Struct) -> dict[str, list[Struct]]:
     return columns
 
 
-def encode(table: pa.Table, row_group_size: int | None = None, **kwargs: Any) -> Encoded:
-    """``table`` as row groups of at most ``row_group_size`` rows (default: one); ``kwargs``: of ``ParquetWriter``."""
+#: What identifies the contents of a column while its buffers are alive: its name, its type, whether it is nullable, the
+#: row group size, and the offset, the length and the buffer addresses of its chunks
+_Key = tuple[Any, ...]
+#: The chunks of a column: a list for each row group
+_Pages = list[list[_Chunk]]
+
+
+def _is_flat(kind: pa.DataType) -> bool:
+    if pa.types.is_dictionary(kind):
+        return _is_flat(kind.value_type)
+    return not pa.types.is_nested(kind) and not isinstance(kind, pa.BaseExtensionType)
+
+
+class ColumnCache:
+    """The encoded pages of the columns that tables share, for the calls of `encode` with the same ``kwargs``.
+
+    A column is recognised by the addresses of its buffers. An entry holds the column, so its addresses cannot be used
+    by other data while the entry is there (Arrow data is immutable). The first thread to need a column encodes it and
+    the others wait for it. The entries used last are kept, up to ``max_bytes`` of pages and columns.
+    """
+
+    #: a column that was new this many times and never found again is left out: it differs from table to table
+    MAX_MISSES = 32
+
+    def __init__(self, exclude: Collection[str] = (), max_bytes: int = 256 << 20) -> None:
+        self._exclude = frozenset(exclude)
+        self._max_bytes = max_bytes
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[_Key, tuple[Future[_Pages], pa.ChunkedArray]] = OrderedDict()
+        self._sizes: dict[_Key, int] = {}
+        self._bytes = 0
+        self._misses: dict[str, int] = {}
+
+    @staticmethod
+    def _key(field: pa.Field, column: pa.ChunkedArray, size: int) -> _Key:
+        chunks = []
+        for chunk in column.chunks:
+            buffers = chunk.buffers()
+            if isinstance(chunk, pa.DictionaryArray):
+                buffers = [*buffers, *chunk.dictionary.buffers()]
+                chunks.append((chunk.dictionary.offset, len(chunk.dictionary)))
+            chunks.append((chunk.offset, len(chunk), *(None if b is None else b.address for b in buffers)))
+        return (field.name, field.type, field.nullable, size, *chunks)
+
+    def claim(self, table: pa.Table, names: Collection[str], size: int) -> tuple[dict[str, Future[_Pages]], dict[str, _Key]]:
+        """Of the columns ``names``: the pages that are known or that another thread is encoding, and the keys of those
+        the caller has to encode and `put` (or `drop`)."""
+        keys: dict[str, _Key] = {}
+        for name in names:
+            field = table.schema.field(name)
+            if name not in self._exclude and self._misses.get(name, 0) < self.MAX_MISSES and _is_flat(field.type):
+                keys[name] = self._key(field, table.column(name), size)
+        known: dict[str, Future[_Pages]] = {}
+        mine: dict[str, _Key] = {}
+        with self._lock:
+            for name, key in keys.items():
+                entry = self._entries.get(key)
+                if entry is None:
+                    self._entries[key] = (Future(), table.column(name))
+                    self._misses[name] = self._misses.get(name, 0) + 1
+                    mine[name] = key
+                else:
+                    self._entries.move_to_end(key)
+                    self._misses[name] = -(2**62)  # it is shared: never left out
+                    known[name] = entry[0]
+        return known, mine
+
+    def put(self, key: _Key, pages: _Pages) -> None:
+        with self._lock:
+            future, column = self._entries[key]
+            self._sizes[key] = column.nbytes + sum(len(chunk.data) for group in pages for chunk in group)
+            self._bytes += self._sizes[key]
+            for old in list(self._entries) if self._bytes > self._max_bytes else ():
+                if self._bytes <= self._max_bytes:
+                    break
+                if old in self._sizes:  # (the others are being encoded)
+                    self._bytes -= self._sizes.pop(old)
+                    del self._entries[old]
+        future.set_result(pages)
+
+    def drop(self, key: _Key, error: BaseException) -> None:
+        """The caller could not encode the column: the threads that wait for it encode it themselves."""
+        with self._lock:
+            future, _ = self._entries.pop(key)
+        future.set_exception(error)
+
+
+def _encode_columns(table: pa.Table, size: int, kwargs: dict[str, Any]) -> tuple[list[int], dict[str, _Pages]]:
+    """pyarrow's row groups of ``table``: their rows, and the chunks of each column."""
+    data = _write_buffer(table.replace_schema_metadata(None), row_group_size=size, store_schema=False, **kwargs)
+    rows: list[int] = []
+    pages: dict[str, _Pages] = {name: [] for name in table.column_names}
+    for group in _row_groups(data):
+        rows.append(group[_GROUP_NUM_ROWS][1])
+        for name, columns in _by_column(group).items():
+            pages[name].append([_chunk(data, column) for column in columns])
+    return rows, pages
+
+
+def encode(
+    table: pa.Table, row_group_size: int | None = None, cache: ColumnCache | None = None, **kwargs: Any
+) -> Encoded:
+    """``table`` as row groups of at most ``row_group_size`` rows (default: one); ``kwargs``: of ``ParquetWriter``.
+    ``cache``: takes the pages of the columns this table shares with earlier ones from there."""
     size = row_group_size or max(table.num_rows, 1)
     schema = table.schema
     constants: dict[str, tuple[pa.DataType, bytes | str]] = {}
@@ -355,22 +464,48 @@ def encode(table: pa.Table, row_group_size: int | None = None, **kwargs: Any) ->
         constants = {name: one for name, one in _constants(table).items() if _dictionary_of_one(*one) is not None}
         if len(constants) == table.num_columns:
             constants.popitem()  # the row groups are those of the columns pyarrow writes
-    rest = table.drop_columns(list(constants)) if constants else table
-    data = _write_buffer(rest.replace_schema_metadata(None), row_group_size=size, store_schema=False, **kwargs)
+    names = [name for name in schema.names if name not in constants]
+    known: dict[str, Future[_Pages]] = {}
+    mine: dict[str, _Key] = {}
+    if cache is not None and table.num_rows:
+        known, mine = cache.claim(table, names, size)
+    pages: dict[str, _Pages] = {}
+    try:
+        # (all of them known: any column, for the row groups)
+        rows, pages = _encode_columns(table.select([name for name in names if name not in known] or names[:1]), size, kwargs)
+        for name in list(mine):
+            assert cache is not None
+            # copies: a view would keep the pages of the whole table
+            kept = [[_Chunk(bytes(chunk.data), chunk.meta) for chunk in group] for group in pages[name]]
+            pages[name] = kept
+            cache.put(mine[name], kept)
+            del mine[name]
+    except BaseException as error:
+        for key in mine.values():
+            assert cache is not None
+            cache.drop(key, error)
+        raise
+    # after this thread's own columns are there for the others: two threads never wait for each other
+    failed = []
+    for name, future in known.items():
+        if future.exception() is None:
+            pages[name] = future.result()
+        else:
+            failed.append(name)
+    if failed:
+        pages.update(_encode_columns(table.select(failed), size, kwargs)[1])
     groups = []
-    for group in _row_groups(data):
-        rows = group[_GROUP_NUM_ROWS][1]
-        written = _by_column(group)
+    for i, n in enumerate(rows):
         chunks = []
         for name in schema.names:
             if name in constants:
-                chunk = _repeated(*constants[name], schema.field(name).nullable, rows)
+                chunk = _repeated(*constants[name], schema.field(name).nullable, n)
                 assert chunk is not None
                 path = (_LIST, (_BINARY, [name.encode()]))
                 chunks.append(_Chunk(chunk.data, {**chunk.meta, _PATH: path}))
             else:
-                chunks.extend(_chunk(data, column) for column in written[name])
-        groups.append(_Group(rows, chunks))
+                chunks.extend(pages[name][i])
+        groups.append(_Group(n, chunks))
     return Encoded(schema, table.num_rows, groups)
 
 

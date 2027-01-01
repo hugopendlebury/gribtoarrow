@@ -1132,20 +1132,23 @@ namespace {
 
         auto outlats = allocateShared<double>(numberOfPoints, "nearest latitudes");
         auto outlons = allocateShared<double>(numberOfPoints, "nearest longitudes");
-        auto outvalues = allocateVector<double>(numberOfPoints, "nearest values");
         auto distances = allocateShared<double>(numberOfPoints, "distances");
         // indexes are kept in GribLocationData and re-used by later messages on the same grid
         auto indexes = allocateVector<int>(numberOfPoints, "indexes");
 
         if (numberOfPoints > 0) {
-            // eccodes decodes the whole field for every point it searches for when the message is not simple
-            // packed (about 5 ms per point for GFS), so search a cheaply decodable copy where possible
-            auto searchHandle = makeNearestSearchHandle();
+            // With an array for the values eccodes decodes the four points around every location, which takes most
+            // of the search and isn't used here. The versions known to take NULL instead are asked not to.
+            const bool skipValues = codes_get_api_version() >= 23000;
+            // Older ones decode the whole field for every location when the message is not simple packed (about 5 ms
+            // each for GFS), so they search a cheaply decodable copy where possible
+            auto searchHandle = skipValues ? nullptr : makeNearestSearchHandle();
+            auto outvalues = allocateVector<double>(skipValues ? 0 : numberOfPoints, "nearest values");
             ClearDisableUnrotateOnExit clearAfterSearch{searchHandle ? searchHandle.get() : h.get()};
             // is_lsm = 0 -> plain nearest neighbour (1 would treat this message as a land sea mask)
             auto err = codes_grib_nearest_find_multiple(searchHandle ? searchHandle.get() : h.get(), 0, inlats.data(), inlons.data(),
-                                    numberOfPoints, outlats->data(), outlons->data(), outvalues.data(),
-                                    distances->data(), indexes.data());
+                                    numberOfPoints, outlats->data(), outlons->data(),
+                                    skipValues ? nullptr : outvalues.data(), distances->data(), indexes.data());
             if (err != 0) {
                 std::ostringstream oss;
                 oss << "Error calling codes_grib_nearest_find_multiple got error code " << err
