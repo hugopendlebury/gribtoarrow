@@ -71,6 +71,7 @@ def _described_columns(capsys, cities, *options):
         ["--nearest", "valid"],
         ["--neighbours", "4"],
         ["--neighbours", "4", "--interpolate", "idw"],
+        ["--interpolate", "bilinear"],
         ["--local-time"],
     ],
 )

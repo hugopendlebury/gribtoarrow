@@ -23,6 +23,9 @@
 //                   the distance / coordinates of the nearest of those; the value of a neighbour at distance 0 as is.
 //                   Neighbours taken but all null (masked): a null value at the nearest of them (a masked point, as
 //                   without idw); no neighbour taken: a null row without coordinates
+//  * weight given : one row per location, as for idw: the mean of its candidates (all of them: `k` is not used) with
+//                   these weights (bilinear interpolation, see bilinear.hpp). valid = false: null, at the nearest
+//                   candidate, if any of them is null. valid = true: the mean of those with a value.
 struct Selection
 {
     std::vector<int64_t> location;   // position of the location (0 .. n - 1) of each row
@@ -33,9 +36,11 @@ struct Selection
 
 inline Selection selectCandidates(size_t n, const int64_t* offsets, const int32_t* idx, const double* dist,
                                   const double* gridLat, const double* gridLon, const double* values,
-                                  double missingValue, size_t k, bool valid, bool idw) {
+                                  double missingValue, size_t k, bool valid, bool idw,
+                                  const double* weight = nullptr) {
     Selection out;
     out.location.reserve(n);
+    const bool mean = idw || weight;
     auto isNull = [&](double v) { return std::isnan(v) || v == missingValue; };
     auto push = [&](int64_t location, int32_t rank, bool has, double d, double lat, double lon, double v, bool ok) {
         out.location.push_back(location);
@@ -52,9 +57,9 @@ inline Selection selectCandidates(size_t n, const int64_t* offsets, const int32_
         double sumW = 0.0, sumWV = 0.0;
         int64_t first = -1;    // the nearest neighbour taken with a value
         int64_t nearest = -1;  // the nearest neighbour taken
-        bool exact = false;
+        bool exact = false, incomplete = false;
         double exactValue = 0.0;
-        for (int64_t c = offsets[i]; c < offsets[i + 1] && taken < k; ++c) {
+        for (int64_t c = offsets[i]; c < offsets[i + 1] && (weight || taken < k); ++c) {
             const double v = values[idx[c]];
             const bool ok = !isNull(v);
             if (valid && !ok) {
@@ -64,12 +69,18 @@ inline Selection selectCandidates(size_t n, const int64_t* offsets, const int32_
             if (nearest < 0) {
                 nearest = c;
             }
-            if (idw) {
+            if (mean) {
                 if (!ok) {
+                    incomplete = true;
                     continue;
                 }
                 if (first < 0) {
                     first = c;
+                }
+                if (weight) {
+                    sumW += weight[c];
+                    sumWV += weight[c] * v;
+                    continue;
                 }
                 if (dist[c] <= 0.0) {
                     if (!exact) {
@@ -86,8 +97,8 @@ inline Selection selectCandidates(size_t n, const int64_t* offsets, const int32_
                      gridLon[idx[c]], v, ok);
             }
         }
-        if (idw) {
-            if (first < 0 && nearest >= 0) {
+        if (mean) {
+            if (nearest >= 0 && (first < 0 || (weight && incomplete))) {
                 push(static_cast<int64_t>(i), 1, true, dist[nearest], gridLat[idx[nearest]], gridLon[idx[nearest]], 0,
                      false);
             } else if (first < 0) {

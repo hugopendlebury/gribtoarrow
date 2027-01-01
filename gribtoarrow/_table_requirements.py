@@ -116,8 +116,9 @@ def _with_locations(arguments: Mapping[str, Any]) -> list[Need]:
         needs.append(Need("with_locations(local_time=True)", "valid_time"))
     if arguments.get("nearest") == "valid":
         needs.append(Need("with_locations(nearest='valid')", "value"))
-    if arguments.get("interpolate") == "idw":
-        needs.append(Need("with_locations(interpolate='idw')", "value"))
+    interpolate = arguments.get("interpolate")
+    if interpolate is not None:
+        needs.append(Need(f"with_locations(interpolate={interpolate!r})", "value"))
     return needs
 
 

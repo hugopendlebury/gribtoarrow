@@ -81,25 +81,39 @@ class LocationOptions(NamedTuple):
     max_distance: float | None  # km; None: no limit
     neighbours: int
     idw: bool  # interpolate="idw"
+    bilinear: bool = False  # interpolate="bilinear" (neighbours is 4, the corners of the cell)
 
     @property
     def is_default(self) -> bool:
         """The nearest grid point of each location, exactly as without options."""
-        return not self.valid and self.max_distance is None and self.neighbours == 1 and not self.idw
+        return not self.valid and self.max_distance is None and self.neighbours == 1 and not self.interpolated
+
+    @property
+    def interpolated(self) -> bool:
+        """One weighted mean per location."""
+        return self.idw or self.bilinear
 
     @property
     def rank(self) -> bool:
         """The output has a ``rank`` column (several neighbours per location, not interpolated)."""
-        return self.neighbours > 1 and not self.idw
+        return self.neighbours > 1 and not self.interpolated
 
 
 def location_options(nearest: str, max_distance: float | None, neighbours: int, interpolate: str | None) -> LocationOptions:
     if nearest not in ("cell", "valid"):
         raise ValueError(f"nearest must be 'cell' or 'valid', got {nearest!r}")
-    if interpolate not in (None, "idw"):
-        raise ValueError(f"interpolate must be None or 'idw', got {interpolate!r}")
+    if interpolate not in (None, "idw", "bilinear"):
+        raise ValueError(f"interpolate must be None, 'idw' or 'bilinear', got {interpolate!r}")
     if isinstance(neighbours, bool) or not isinstance(neighbours, int) or neighbours < 1:
         raise ValueError(f"neighbours must be a positive integer, got {neighbours!r}")
+    if interpolate == "bilinear":
+        if neighbours not in (1, 4):
+            raise ValueError(
+                f"interpolate='bilinear' uses the 4 corners of the grid cell: leave out neighbours (got {neighbours!r})"
+            )
+        if max_distance is not None:
+            raise ValueError("interpolate='bilinear' uses the corners of the grid cell: max_distance does not apply")
+        return LocationOptions(nearest == "valid", None, 4, False, True)
     if interpolate is not None and neighbours < 2:
         raise ValueError("interpolate='idw' needs neighbours >= 2")
     if max_distance is not None:
@@ -249,6 +263,7 @@ def with_candidates(
         options.neighbours,
         options.valid,
         options.idw,
+        options.bilinear,
     )
     passthrough = located.passthrough.take(chosen.column("row_index"))
     tail = [

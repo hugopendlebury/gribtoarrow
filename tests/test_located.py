@@ -37,15 +37,25 @@ def test_rank_is_only_for_several_neighbours_not_interpolated():
     assert _located.location_options("cell", None, 3, "idw").idw
 
 
+def test_bilinear_has_one_row_and_no_distance_limit():
+    for nearest in ("cell", "valid"):
+        for neighbours in (1, 4):
+            options = _located.location_options(nearest, None, neighbours, "bilinear")
+            assert options.bilinear and not (options.idw or options.rank or options.is_default)
+            assert options.max_distance is None and options.valid == (nearest == "valid")
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
     [
         (("bad", None, 1, None), "nearest must be 'cell' or 'valid', got 'bad'"),
-        (("cell", None, 1, "linear"), "interpolate must be None or 'idw', got 'linear'"),
+        (("cell", None, 1, "linear"), "interpolate must be None, 'idw' or 'bilinear', got 'linear'"),
         (("cell", None, 0, None), "neighbours must be a positive integer, got 0"),
         (("cell", None, True, None), "neighbours must be a positive integer, got True"),
         (("cell", None, "4", None), "neighbours must be a positive integer, got '4'"),
         (("cell", None, 1, "idw"), "interpolate='idw' needs neighbours >= 2"),
+        (("cell", None, 3, "bilinear"), "interpolate='bilinear' uses the 4 corners of the grid cell: leave out neighbours (got 3)"),
+        (("cell", 5, 1, "bilinear"), "interpolate='bilinear' uses the corners of the grid cell: max_distance does not apply"),
         (("cell", -1.0, 1, None), "max_distance must be a positive number of km, got -1.0"),
         (("cell", 0, 1, None), "max_distance must be a positive number of km, got 0"),
         (("cell", True, 1, None), "max_distance must be a positive number of km, got True"),

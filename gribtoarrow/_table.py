@@ -1097,7 +1097,7 @@ class TableReader(_BaseReader[TableField]):
     keep : sequence of str, optional
         Columns of the table to carry into the results: `get_data` / `to_table` (after the value) and, with
         `with_locations` / `with_shapes`, the columns of the grid point of each row (after ``value`` and ``rank``).
-        With ``neighbours`` each row carries its own point's columns; ``interpolate="idw"`` raises ``ValueError``
+        With ``neighbours`` each row carries its own point's columns; ``interpolate`` raises ``ValueError``
         (ambiguous). Unknown columns, and names which are columns of the results, raise ``ValueError``. Default: none.
     stream : bool, optional
         Whether to read the table a window of fields at a time instead of holding it: ``None`` (default) does for a Parquet
@@ -1354,9 +1354,9 @@ class TableReader(_BaseReader[TableField]):
         arguments = self._bind(type(self), name, args, kwargs)
         check = self._check([*self._needs(), *needs_for(name, arguments)])
         check.raise_if_missing()
-        if name == "with_locations" and self._keep and arguments.get("interpolate") == "idw":
+        if name == "with_locations" and self._keep and arguments.get("interpolate") is not None:
             raise ValueError(
-                "keep= can not be used with interpolate='idw': a row is the weighted mean of several grid points, so "
+                f"keep= can not be used with interpolate={arguments['interpolate']!r}: a row is the weighted mean of several grid points, so "
                 "the carried columns would be ambiguous. Use neighbours= (each row carries its own point's columns)"
             )
 
@@ -2330,7 +2330,11 @@ class TableReader(_BaseReader[TableField]):
                 hits = hits._replace(nearest_latitude=grid.lat.take(hits.index), nearest_longitude=lon.take(hits.index))
                 options = self._location_options
                 candidates = None
-                if not options.is_default:
+                if options.bilinear:
+                    candidates = _zarr_locations.find_bilinear(
+                        grid.lat, grid.lon, grid.axes, radius, hits, self._location_lat, self._location_lon
+                    )
+                elif not options.is_default:
                     depth = max(options.neighbours, _zarr_locations.VALID_CANDIDATE_DEPTH) if options.valid else options.neighbours
                     candidates = _zarr_locations.find_candidates(
                         grid.lat,

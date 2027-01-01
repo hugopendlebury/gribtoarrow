@@ -18,6 +18,7 @@
 #include "nearestindex.hpp"
 #include "gridarea.hpp"
 #include "arrowdata.hpp"
+#include "bilinear.hpp"
 #include "candidates.hpp"
 #include "exceptions/gribexception.hpp"
 #include "fastdecode.hpp"
@@ -1064,11 +1065,31 @@ namespace {
         if (!readGridPoints(iteratorLats, iteratorLons, perm, radiusKm)) {
             std::ostringstream oss;
             oss << "Unable to read the grid points of message id " << _message_id << " whilst processing file "
-                << _reader->getFilePath() << ": nearest=\"valid\" and neighbours need them";
+                << _reader->getFilePath() << ": nearest=\"valid\", neighbours and interpolate need them";
             throw GribException(oss.str());
         }
         auto table = std::make_shared<GribCandidateTable>();
         const size_t points = iteratorLats.size();
+        const auto& allLats = _reader->locationLatitudes();
+        const auto& allLons = _reader->locationLongitudes();
+        const auto& rows = *data.rows;
+        table->offsets.reserve(rows.size() + 1);
+        table->offsets.push_back(0);
+        if (options.bilinear) {
+            // in the order of the iterator, which goes along the rows of the grid
+            BilinearGrid grid(iteratorLats.data(), iteratorLons.data(), points, radiusKm);
+            std::vector<BilinearGrid::Point> corners;
+            for (const int64_t row : rows) {
+                corners.clear();
+                grid.query(allLats[row], allLons[row], corners);
+                for (const auto& corner : corners) {
+                    table->indexes.push_back(static_cast<int32_t>(perm.empty() ? corner.index : perm[corner.index]));
+                    table->distance.push_back(corner.distance);
+                    table->weight.push_back(corner.weight);
+                }
+                table->offsets.push_back(static_cast<int64_t>(table->indexes.size()));
+            }
+        }
         table->gridLatitude.resize(points);
         table->gridLongitude.resize(points);
         for (size_t k = 0; k < points; ++k) {
@@ -1078,17 +1099,16 @@ namespace {
         }
         iteratorLats = std::vector<double>();
         iteratorLons = std::vector<double>();
+        if (options.bilinear) {
+            data.candidates = table;
+            return data.candidates;
+        }
 
         // how many candidates to keep per location: the neighbours wanted, and for "valid" enough to get past a
         // masked area (the nearest few dozen cells, which is more than a 75 km radius on a 0.25 degree grid)
         const size_t depth = options.valid ? std::max<size_t>(options.neighbours, kValidCandidateDepth)
                                            : options.neighbours;
         NearestIndex index(table->gridLatitude.data(), table->gridLongitude.data(), points, radiusKm);
-        const auto& allLats = _reader->locationLatitudes();
-        const auto& allLons = _reader->locationLongitudes();
-        const auto& rows = *data.rows;
-        table->offsets.reserve(rows.size() + 1);
-        table->offsets.push_back(0);
         std::vector<std::pair<int64_t, double>> found;
         for (size_t i = 0; i < rows.size(); ++i) {
             index.queryK(allLats[rows[i]], allLons[rows[i]], depth, options.maxDistanceKm, found);
@@ -1123,11 +1143,15 @@ namespace {
                 const bool hasBitmap = getNumericParameterOrDefault("bitmapPresent", 0) == 1;
                 const double missingValue = hasBitmap ? getDoubleParameterOrDefault("missingValue", 9999.0)
                                                       : std::nan("");
+                // (data() of an empty vector may be null, which would mean no weights)
+                const double none = 0.0;
+                const double* weight = table->weight.empty() ? &none : table->weight.data();
                 auto selection = selectCandidates(data.rows->size(), table->offsets.data(), table->indexes.data(),
                                                   table->distance.data(), table->gridLatitude.data(),
                                                   table->gridLongitude.data(), scratch.data(), missingValue,
-                                                  options.neighbours, options.valid, options.idw);
-                const bool withRank = options.neighbours > 1 && !options.idw;
+                                                  options.neighbours, options.valid, options.idw,
+                                                  options.bilinear ? weight : nullptr);
+                const bool withRank = options.neighbours > 1 && !options.idw && !options.bilinear;
                 auto arrow = selectionToArrow(std::move(selection), data.rows.get(), withRank);
                 const bool rowsVary = options.valid && withRank;
                 return {rowsVary ? -1L : data.id, arrow};
