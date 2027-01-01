@@ -1,8 +1,13 @@
 name: ci
 
+# Pushes to other branches are tested by their pull request. Running on every push too tested each commit twice. A branch
+# without a pull request can be tested by starting the workflow by hand.
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
