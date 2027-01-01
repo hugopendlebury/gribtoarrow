@@ -30,3 +30,16 @@ stderr as `{"error": {"code": ..., "message": ...}}`.
 Every output starts with a `file` column, so several inputs can be told apart. The same tool runs as `python -m gribtoarrow`.
 The tests use local files. To download only some messages of a remote file, use `gribtoarrow.open(url, where=...)` from Python,
 which selects byte ranges through the index.
+
+## Coming from `grib_ls`
+
+`info` does the job of ecCodes' `grib_ls`, and needs no separate ecCodes installation:
+
+| ecCodes | gribtoarrow |
+|---|---|
+| `grib_ls FILE` | `gribtoarrow info FILE` |
+| `grib_ls -p packingType,bitsPerValue FILE` | `gribtoarrow info FILE --key packingType --key bitsPerValue` |
+| `grib_ls -w shortName=2t FILE` | `gribtoarrow info FILE --where shortName=2t` |
+| `grib_ls -j FILE` | `gribtoarrow info FILE -f json` |
+
+`--key` adds its columns to the usual ones, where `grib_ls -p` shows only the keys you name.

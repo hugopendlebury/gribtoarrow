@@ -86,8 +86,13 @@ gribtoarrow itself (`src/fastdecode.cpp`), with the same bits as eccodes. (On Wi
 some values of 27, 29, 30 and 31 bits wrong, as its integers have 32 bits there; gribtoarrow does not.) At locations and in shapes, complex packing
 (`grid_complex`, `grid_complex_spatial_differencing`, with or without a bitmap) and constant GRIB2 fields are read too, without
 ever holding the whole field: only the values asked for are kept, which saves two arrays of the size of the grid in every worker. eccodes decodes
-everything else. There is nothing to switch on. **How much it saves depends on the packing of the file**: `grib_ls -p packingType,bitsPerValue,bitmapPresent file`
-shows it.
+everything else. There is nothing to switch on. **How much it saves depends on the packing of the file**, which `info` shows:
+
+```console
+$ gribtoarrow info forecast.grib2 --key packingType --key bitsPerValue --key bitmapPresent
+```
+
+With the ecCodes tools installed, `grib_ls -p packingType,bitsPerValue,bitmapPresent forecast.grib2` gives the same.
 
 The same calls with the decoder off and on (one thread, best of 7, Apple M2 Pro, eccodes 2.41; a speed-up is the time off divided by the time on):
 
