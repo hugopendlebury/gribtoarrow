@@ -221,14 +221,10 @@ import gribtoarrow
 
 ## Gaps and next steps
 
-The interoperability story is strong for tables and points. Raster and geometry workflows still need a step of glue from the user.
-
-| Gap | Effect today | Possible addition | Issue |
-| --- | --- | --- | --- |
-| No geometry column in the output | Users build points themselves before GeoPandas, lonboard or QGIS can use them | Emit a GeoArrow `point` column (`geometry="geoarrow"`), and write GeoParquet metadata in `to_parquet` | [#12](https://github.com/hugopendlebury/gribtoarrow/issues/12) |
-| No 2-D raster output | Contours, `pcolormesh`, GeoTIFF and map tiles need a manual pivot | A `to_numpy_grid()` or `to_xarray()` for regular grids, and a COG writer | [#13](https://github.com/hugopendlebury/gribtoarrow/issues/13) |
-| Column names differ by path | Resolved, opt-in: `names="v1"` (per call) or `gribtoarrow.set_column_names("v1")` gives `latitude`, `longitude`, `value` on every path (the grid point). The legacy names stay the default and will change in a future release | Switch the default to `"v1"` | [#14](https://github.com/hugopendlebury/gribtoarrow/issues/14) |
-| Wind as u/v components | Resolved: `gribtoarrow.wind` pairs u/v fields, adds `wind_speed` and `wind_direction`, and rotates grid-relative winds to east / north on Lambert, polar stereographic and rotated lat/lon grids (#22) | Grid-relative winds from Zarr or from tables are not rotated automatically (use `rotate_wind`); other projections raise | [#16](https://github.com/hugopendlebury/gribtoarrow/issues/16), [#22](https://github.com/hugopendlebury/gribtoarrow/issues/22) |
-| Read only | No GRIB, Zarr or NetCDF output | Out of scope by design; use xarray for writing | |
-
-The first two would remove most of the glue in the maps and charts sections. They would make the library work directly with lonboard, kepler.gl, QGIS and tile servers.
+| Gap | Today | Issue |
+| --- | --- | --- |
+| Native Parquet `GEOMETRY` columns | `to_parquet(geometry="wkb")` writes GeoParquet 1.0: WKB in a binary column | [#110](https://github.com/hugopendlebury/gribtoarrow/issues/110) |
+| Column names differ by path | `names="v1"` or `gribtoarrow.set_column_names("v1")` gives `latitude`, `longitude`, `value` on every path. The legacy names are still the default | [#14](https://github.com/hugopendlebury/gribtoarrow/issues/14) |
+| Grid-relative winds from Zarr or tables | Not rotated automatically (use `rotate_wind`); GRIB winds on Lambert, polar stereographic and rotated grids are | |
+| Bilinear interpolation on projected grids | Raises `ValueError`; `interpolate="idw"` works on any grid | [#103](https://github.com/hugopendlebury/gribtoarrow/issues/103) |
+| Writing GRIB | Not supported | [#25](https://github.com/hugopendlebury/gribtoarrow/issues/25) |
