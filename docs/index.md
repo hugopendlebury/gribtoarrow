@@ -32,6 +32,7 @@ for message in GribReader("forecast.grib2"):
 | Query a file with polars or SQL | [Lazy queries](guide/lazy.md) |
 | Download only part of a remote file | [Remote GRIB files](guide/remote.md), [Zarr stores](guide/zarr.md) |
 | Convert files to Parquet | [Writing Parquet](guide/parquet.md), [Command line](guide/cli.md) |
+| Use it from a shell script or an AI agent, with JSON output | [For scripts and agents](guide/cli.md#for-scripts-and-agents) |
 | Look up a class or a function | [API reference](reference/api/readers.md) |
 
 ![Two maps drawn from gribtoarrow grids: the 250 hPa jet stream over the North Atlantic, and 2 m temperature over the United States](images/grid_maps.png#only-light)
