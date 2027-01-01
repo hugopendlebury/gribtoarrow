@@ -14,7 +14,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-latest]
+        # The Intel Mac job is the slowest (up to 3 hours with its queue), so pull requests skip it. It runs on main, on
+        # tags (a release needs its wheel) and when the workflow is started by hand.
+        os: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '["ubuntu-latest", "ubuntu-24.04-arm", "macos-15", "windows-latest"]'
+          || '["ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
