@@ -396,6 +396,7 @@ NB_MODULE(_core, m)
                 r.setShapes(std::move(options));
             }, "shapes"_a, "nearest_if_empty"_a, "cells"_a, "representative_lats"_a, "representative_lons"_a)
         .def("hasShapes", &GribReader::hasShapes)
+        .def("configureLike", &GribReader::configureLike, "other"_a)
         .def("startIteration", [](GribReader& r) {
                 nb::gil_scoped_release release;
                 r.startIteration();

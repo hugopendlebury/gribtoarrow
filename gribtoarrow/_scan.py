@@ -1,8 +1,8 @@
 """`scan_grib` (a polars ``LazyFrame``) and `grib_dataset` (a ``pyarrow.dataset.Dataset``, for DuckDB): GRIB files as
 lazy tables, whose filters and column choices decide which messages are decoded.
 
-The first query walks the headers of the file once (`_Index`: the identifying columns of `to_table`, the byte offset and
-the number of points of every message). Each query is then answered in three steps:
+The first query walks the headers of each file once (`_Index`: the identifying columns of `to_table`, the byte offset and
+the number of points of every message). Each query is then answered in three steps, file after file:
 
 1. **Prune.** The filter is evaluated on the identifying columns only, one row per message. A message is dropped when
    its rows can not match whatever its values are; conditions on values or coordinates never drop one.
@@ -18,13 +18,15 @@ filter on a dictionary column down.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import glob
 import os
 import threading
-from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections import OrderedDict, deque
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
+from typing import TYPE_CHECKING, Any, NoReturn, TypeAlias, TypeVar
 
 import pyarrow as pa
 import pyarrow.compute as _pc
@@ -50,7 +52,13 @@ if TYPE_CHECKING:
 
 pc: Any = _pc  # the functions of pyarrow.compute are generated at import time, invisible to type checkers
 
+_S = TypeVar("_S")
 _T = TypeVar("_T")
+
+#: One source of a scan: a file, a glob pattern, GRIB messages in memory or a reader
+Source: TypeAlias = "str | os.PathLike[str] | bytes | bytearray | memoryview | GribReader"
+#: Configures the reader of the files of a scan
+Configure: TypeAlias = Callable[[GribReader], GribReader]
 
 __all__ = ["GribDataset", "grib_dataset", "scan_grib"]
 
@@ -60,15 +68,18 @@ def _plain(type_: pa.DataType) -> pa.DataType:
 
 
 class _Index:
-    """The headers of the messages of a scan: one row each, in file order."""
+    """The headers of the messages of one file of a scan: one row each, in file order."""
 
-    def __init__(self, table: pa.Table, offsets: list[int], ids: list[int], points: list[int | None]) -> None:
+    def __init__(
+        self, table: pa.Table, offsets: list[int], ids: list[int], points: list[int | None], file: _File
+    ) -> None:
         #: the identifying columns, as the scan names and types them
         self.table = table
         self.offsets = offsets
         self.ids = ids
         #: the number of grid points of each message (None: unknown)
         self.points = points
+        self.file = file
         self._fragments: pads.FileSystemDataset | None = None
         self._lock = threading.Lock()
 
@@ -76,39 +87,76 @@ class _Index:
         return len(self.ids)
 
     def prune(self, expression: _pc.Expression, prunable: Sequence[str], schema: pa.Schema) -> list[int]:
-        """The rows of the messages that may hold rows matching ``expression``.
-
-        Arrow does the reasoning: each message is a fragment of a dataset (never opened) with what is known of its rows
-        as partition expression, and ``get_fragments`` leaves out those which contradict the filter."""
+        """The rows of the messages that may hold rows matching ``expression``."""
         with self._lock:
             if self._fragments is None:
-                self._fragments = self._as_fragments(prunable, schema)
+                self._fragments = _as_fragments(self.table, len(self), prunable, schema)
             fragments = self._fragments
-        try:
-            return sorted(int(f.path) for f in fragments.get_fragments(filter=expression))
-        except (pa.ArrowException, TypeError, ValueError):
-            # not a filter Arrow can bind to the schema: decoding everything gives its result, or its error
-            return list(range(len(self)))
+        return _prune(fragments, expression, len(self))
 
-    def _as_fragments(self, prunable: Sequence[str], schema: pa.Schema) -> pads.FileSystemDataset:
-        file_format, filesystem = pads.IpcFileFormat(), pafs.LocalFileSystem()
-        columns = [(name, self.table.column(name).combine_chunks()) for name in prunable]
-        fragments = []
-        for row in range(len(self)):
-            known: Any = pc.scalar(True)
-            for name, column in columns:
-                value, field = column[row], pc.field(name)
-                known = known & (field == value if value.is_valid else field.is_null())
-            fragments.append(file_format.make_fragment(str(row), filesystem, partition_expression=known))
-        return pads.FileSystemDataset(fragments, schema, file_format, filesystem)
+
+def _as_fragments(
+    table: pa.Table, count: int, prunable: Sequence[str], schema: pa.Schema
+) -> pads.FileSystemDataset:
+    """A dataset with a fragment (never opened) for each of the ``count`` rows of ``table``, a message or a file, with what
+    is known of it as partition expression."""
+    file_format, filesystem = pads.IpcFileFormat(), pafs.LocalFileSystem()
+    columns = [(name, table.column(name).combine_chunks()) for name in prunable]
+    fragments = []
+    for row in range(count):
+        known: Any = pc.scalar(True)
+        for name, column in columns:
+            value, field = column[row], pc.field(name)
+            known = known & (field == value if value.is_valid else field.is_null())
+        fragments.append(file_format.make_fragment(str(row), filesystem, partition_expression=known))
+    return pads.FileSystemDataset(fragments, schema, file_format, filesystem)
+
+
+def _prune(fragments: pads.FileSystemDataset, expression: _pc.Expression, count: int) -> list[int]:
+    """The rows `_as_fragments` was given that do not contradict the filter. Arrow does the reasoning."""
+    try:
+        return sorted(int(f.path) for f in fragments.get_fragments(filter=expression))
+    except (pa.ArrowException, TypeError, ValueError):
+        # not a filter Arrow can bind to the schema: decoding everything gives its result, or its error
+        return list(range(count))
+
+
+class _File:
+    """One source of a scan: a file, opened when it is needed, or a reader the caller made, which stays open."""
+
+    def __init__(self, path: str | None, reader: GribReader | None = None) -> None:
+        #: the path as it was given (None: in memory)
+        self.path = path
+        self.reader = reader
+        self.index: _Index | None = None
+        self.lock = threading.Lock()  # held while the headers are read
+        self._stamp = self._read_stamp()
+
+    def _read_stamp(self) -> tuple[int, int] | None:
+        if self.path is None:
+            return None
+        try:
+            stat = os.stat(self.path)
+        except OSError:
+            return None  # deleted since: a file which is open is still readable
+        return stat.st_mtime_ns, stat.st_size
+
+    def check(self) -> None:
+        stamp = self._read_stamp()
+        if stamp is not None and stamp != self._stamp:
+            raise RuntimeError(f"{self.path!r} was changed after the scan of it was made: make a new one")
+
+
+#: The files a scan of several keeps open between messages. Those being decoded stay open whatever this is.
+_MAX_OPEN = 16
 
 
 class _Scan:
-    """What `scan_grib` and `grib_dataset` share: the schema, the index and the decoding."""
+    """What `scan_grib` and `grib_dataset` share: the schema, the indexes and the decoding."""
 
     def __init__(
         self,
-        source: str | os.PathLike[str] | bytes | bytearray | memoryview | GribReader,
+        source: Source | Iterable[Source],
         *,
         identity_columns: bool,
         max_workers: int | None,
@@ -116,11 +164,14 @@ class _Scan:
         names: ColumnNames | None,
         missing: Missing | None,
         variable_names: VariableNames | None,
+        include_file_paths: str | None,
+        configure: Configure | None,
     ) -> None:
-        reader = _reader_of(source)
         if max_workers is not None and max_workers < 1:
             raise ValueError("max_workers must be at least 1")
-        self.reader = reader
+        #: the reader whose configuration the files are opened with
+        self.reader, self.files = _open_sources(source, configure)
+        reader = self.reader
         self.identity_columns = identity_columns
         self.names = _names.resolve(names, reader)
         self.longitudes = _longitudes.resolve(longitudes, reader)
@@ -129,47 +180,99 @@ class _Scan:
         self.workers: int = _settings.resolve("max_workers", max_workers, reader) or _default_workers()
         self.window: int = _settings.resolve("prefetch", None, reader) or 2 * self.workers
         self.points = reader._selects_points()
-        self._predicates = list(reader._predicates)
+        self.file_column = include_file_paths
 
-        empty = reader._empty_table(self.points)
-        if identity_columns:
+        self.schema, self.identity = self._columns_of(reader)
+        for file in self.files:
+            if file.reader is None or file.reader is reader:
+                continue
+            if file.reader._own_settings != reader._own_settings or self._columns_of(file.reader) != (
+                self.schema,
+                self.identity,
+            ):
+                raise ValueError("the readers of one scan must have the same settings and give the same columns")
+        self._opened: OrderedDict[_File, GribReader] = OrderedDict()
+        self._opened_lock = threading.Lock()
+
+    def _columns_of(self, reader: GribReader) -> tuple[pa.Schema, list[str]]:
+        """The schema of the scan of ``reader``, and which of the columns are known from the header of a message."""
+        empty = reader._empty_table(reader._selects_points())
+        if self.identity_columns:
             empty = reader._with_identity_columns(empty)
         if self.namer is not None:
             empty = _variables.add_columns(empty, "", "")
         empty = _names.apply(empty, self.names, self.longitudes)
-        self.schema = pa.schema([pa.field(f.name, _plain(f.type), metadata=f.metadata) for f in empty.schema])
-        #: the columns known from the header of a message. A pass through column of the locations or shapes may have
-        #: the name of one: its values are the user's, not the message's
+        fields = [pa.field(f.name, _plain(f.type), metadata=f.metadata) for f in empty.schema]
+        # A pass through column of the locations or shapes may have the name of a message column: its values are the
+        # user's, not the message's
         own = reader._shapes.passthrough if reader._shapes is not None else reader._locations
         taken = set() if own is None else set(own.column_names)
         known = (*_ID_FIELDS, *IDENTITY_COLUMNS, *(() if self.namer is None else _variables.COLUMNS))
-        self.identity = [n for n in known if n in self.schema.names and n not in taken]
+        identity = [n for n in known if n in empty.column_names and n not in taken]
+        if self.file_column is not None:
+            if self.file_column in empty.column_names:
+                raise ValueError(f"include_file_paths={self.file_column!r}: there is already a column of that name")
+            fields.append(pa.field(self.file_column, pa.string()))
+            identity.append(self.file_column)
+        return pa.schema(fields), identity
 
-        self._index: _Index | None = None
-        self._index_lock = threading.Lock()
-        self._path = reader._file_path()
-        self._stamp = self._file_stamp()
+    def name(self) -> str:
+        if len(self.files) == 1:
+            return self.reader._source_name()
+        return f"{len(self.files)} files"
 
-    def _file_stamp(self) -> tuple[int, int] | None:
-        if self._path is None:
+    def _reader(self, file: _File) -> GribReader:
+        """The reader of ``file``. The files used last stay open; one dropped here is closed once the messages being
+        decoded are done with it."""
+        if file.reader is not None:
+            return file.reader
+        assert file.path is not None
+        with self._opened_lock:
+            reader = self._opened.pop(file, None)
+            if reader is None:
+                reader = self.reader._open_like(file.path)
+                file.check()  # it may have been replaced while it was closed
+            self._opened[file] = reader
+            while len(self._opened) > _MAX_OPEN:
+                self._opened.popitem(last=False)
+            return reader
+
+    def index(self, file: _File) -> _Index:
+        file.check()
+        with file.lock:
+            if file.index is None:
+                file.index = self._read_index(file)
+            return file.index
+
+    def paths(self) -> pa.Table | None:
+        """One row per file, with the column of `include_file_paths`: a filter on it leaves out files unread."""
+        if self.file_column is None:
             return None
-        try:
-            stat = os.stat(self._path)
-        except OSError:
-            return None  # deleted since: the open file is still readable
-        return stat.st_mtime_ns, stat.st_size
+        return pa.table({self.file_column: pa.array([file.path for file in self.files], pa.string())})
 
-    def index(self) -> _Index:
-        stamp = self._file_stamp()
-        if stamp is not None and stamp != self._stamp:
-            raise RuntimeError(f"{self._path!r} was changed after the scan of it was made: make a new one")
-        with self._index_lock:
-            if self._index is None:
-                self._index = self._read_index()
-            return self._index
+    def select(
+        self,
+        files: Sequence[_File],
+        rows_of: Callable[[_Index], Sequence[int]],
+        task: Callable[[_Index, int], _T],
+    ) -> Iterator[_T]:
+        """``task`` for the messages ``rows_of`` chooses from each file, in order. The headers of the files are read in
+        threads, and only a few files ahead of the decoding, so a query which stops early leaves the rest unread."""
 
-    def _read_index(self) -> _Index:
-        reader = self.reader
+        def todo() -> Iterator[tuple[_Index, int]]:
+            ready = all(file.index is not None for file in files)
+            indexes = (self.index(file) for file in files) if ready else self.run(files, self.index)
+            with contextlib.closing(indexes):
+                for index in indexes:
+                    if self.namer is not None:
+                        self.namer.warn()
+                    for row in rows_of(index):
+                        yield index, row
+
+        return self.run(todo(), lambda chosen: task(*chosen))
+
+    def _read_index(self, file: _File) -> _Index:
+        reader = self._reader(file)
         columns: dict[str, list[Any]] = {name: [] for name in self.identity}
         offsets: list[int] = []
         ids: list[int] = []
@@ -181,25 +284,25 @@ class _Scan:
             start = int(offset) if isinstance(offset, (int, float)) else position
             position = start + (int(length) if isinstance(length, (int, float)) and length > 0 else 1)
             message_id += 1
-            if not all(predicate(message) for predicate in self._predicates):
+            if not all(predicate(message) for predicate in reader._predicates):
                 continue
             known = {**_message_identity(message), **reader._export_message(message)}
             if self.namer is not None:
                 named = reader._named(message, self.points, self.namer)
                 known.update(zip(_variables.COLUMNS, named, strict=True))
+            if self.file_column is not None:
+                known[self.file_column] = file.path
             for name, values in columns.items():
                 values.append(known[name])
             offsets.append(start)
             ids.append(message_id - 1)
             count = message.try_get_key("numberOfDataPoints")
             points.append(count if isinstance(count, int) and count >= 0 else None)
-        if self.namer is not None:
-            self.namer.warn()
         table = pa.table(
             {n: pa.array(v, self.schema.field(n).type) for n, v in columns.items()},
             schema=pa.schema([self.schema.field(n) for n in columns]),
         )
-        return _Index(table, offsets, ids, points)
+        return _Index(table, offsets, ids, points, file)
 
     def _header_table(self, index: _Index, row: int, columns: Sequence[str]) -> pa.Table | None:
         """``columns`` of a message without decoding it; None if its values, or its number of rows, are needed."""
@@ -219,31 +322,49 @@ class _Scan:
         )
 
     def _decode(self, index: _Index, row: int) -> pa.Table:
-        core = self.reader._core.messageAt(index.offsets[row], index.ids[row])
+        reader = self._reader(index.file)
+        core = reader._core.messageAt(index.offsets[row], index.ids[row])
         if core is None:
-            raise RuntimeError(f"message {index.ids[row]} of {self._path or 'the data'} is no longer there")
-        message = GribMessage(core, self.reader)
-        table = self.reader._field_table(
+            raise RuntimeError(f"message {index.ids[row]} of {index.file.path or 'the data'} is no longer there")
+        message = GribMessage(core, reader)
+        table = reader._field_table(
             message, self.points, self.missing, identity_columns=self.identity_columns, namer=self.namer
         )
-        return _names.apply(table, self.names, self.longitudes)
+        table = _names.apply(table, self.names, self.longitudes)
+        if self.file_column is not None:
+            path = pa.repeat(pa.scalar(index.file.path, pa.string()), table.num_rows)
+            table = table.append_column(self.file_column, path)
+        return table
 
-    def run(self, rows: Sequence[int], task: Callable[[int], _T]) -> Iterator[_T]:
-        """``task(row)`` for every row, in order, in threads. The number of messages in flight starts at one and doubles
-        up to the prefetch window, so a query which stops early (``LIMIT``) does not decode a window full for nothing."""
-        if not rows:
+    def run(self, items: Iterable[_S], task: Callable[[_S], _T]) -> Generator[_T]:
+        """``task(item)`` for every item, in order, in threads. The first is done alone and the number in flight then
+        doubles up to the prefetch window, so a query which stops early (``LIMIT``) does not decode a window full for
+        nothing."""
+        todo = iter(items)
+        try:
+            yield from self._run(todo, task)
+        finally:
+            if isinstance(todo, Generator):
+                todo.close()
+
+    def _run(self, todo: Iterator[_S], task: Callable[[_S], _T]) -> Iterator[_T]:
+        if self.workers == 1:
+            yield from map(task, todo)
             return
-        if len(rows) == 1 or self.workers == 1:
-            yield from map(task, rows)
-            return
+        for item in todo:
+            yield task(item)
+            break
         executor = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="gribtoarrow-scan")
         pending: deque[Future[_T]] = deque()
-        todo = iter(rows)
-        ahead = 1
+        ahead, more = 2, True
         try:
             while True:
-                while len(pending) < ahead and (row := next(todo, None)) is not None:
-                    pending.append(executor.submit(contextvars.copy_context().run, task, row))
+                while more and len(pending) < ahead:
+                    for item in todo:
+                        pending.append(executor.submit(contextvars.copy_context().run, task, item))
+                        break
+                    else:
+                        more = False
                 if not pending:
                     return
                 yield pending.popleft().result()
@@ -252,6 +373,70 @@ class _Scan:
             for future in pending:
                 future.cancel()
             executor.shutdown(wait=True, cancel_futures=True)
+
+
+def _open_sources(source: Any, configure: Configure | None) -> tuple[GribReader, list[_File]]:
+    """The reader with the configuration of the scan, and the files."""
+    single = isinstance(source, (GribReader, str, bytes, bytearray, memoryview, os.PathLike))
+    if single:
+        items = _expand(source)
+        single = items == [source]
+    elif isinstance(source, Iterable):
+        items = [item for given in source for item in _expand(given)]
+        if not items:
+            raise ValueError("no files to scan")
+    else:
+        raise TypeError(f"expected GRIB files, GRIB bytes or a GribReader, not {type(source).__name__}")
+    if configure is not None and any(isinstance(item, GribReader) for item in items):
+        raise ValueError("configure= is for files: configure a GribReader before passing it")
+
+    template = _reader_of(items[0])
+    if configure is not None:
+        template = configure(template)
+        if not isinstance(template, GribReader):
+            raise TypeError(f"configure must return the reader, not {type(template).__name__}")
+        _reader_of(template)  # not with_derived
+    if single:
+        return template, [_File(template._file_path(), template)]
+    files = []
+    for number, item in enumerate(items):
+        if isinstance(item, GribReader):
+            reader = _reader_of(item)
+            files.append(_File(reader._file_path(), reader))
+        elif isinstance(item, (bytes, bytearray, memoryview)):
+            files.append(_File(None, template if number == 0 else template._open_like(item)))
+        else:
+            path = _path_of(item)
+            if not os.path.exists(path):
+                GribReader(path)  # raises NoSuchGribFileException
+            files.append(_File(path))
+    return template, files
+
+
+def _expand(source: Any) -> list[Any]:
+    """The files of a pattern, sorted; anything else as it is. A file whose name looks like a pattern is that file."""
+    if not isinstance(source, (str, os.PathLike)):
+        return [source]
+    pattern = os.fspath(source)
+    if not isinstance(pattern, str) or "://" in pattern or not glob.has_magic(pattern) or os.path.exists(pattern):
+        return [source]
+    # the index files next to GRIB files (wgrib2, ECMWF, cfgrib) also match "gfs.t00z.pgrb2.0p25.f*"
+    found = [p for p in glob.glob(pattern, recursive=True) if os.path.isfile(p) and not p.endswith((".idx", ".index"))]
+    if not found:
+        raise FileNotFoundError(f"no files match {pattern!r}")
+    return sorted(found)
+
+
+def _path_of(source: Any) -> str:
+    if not isinstance(source, (str, os.PathLike)):
+        raise TypeError(f"expected a GRIB file, GRIB bytes or a GribReader, not {type(source).__name__}")
+    location = os.fspath(source)
+    if "://" in location:
+        raise ValueError(
+            "a URL can not be scanned directly: choose its messages with GribReader.from_url(url, where=...) and "
+            "pass that reader"
+        )
+    return location
 
 
 def _reader_of(source: Any) -> GribReader:
@@ -263,15 +448,7 @@ def _reader_of(source: Any) -> GribReader:
         return source
     if isinstance(source, (bytes, bytearray, memoryview)):
         return GribReader.from_bytes(source)
-    if not isinstance(source, (str, os.PathLike)):
-        raise TypeError(f"expected a GRIB file, GRIB bytes or a GribReader, not {type(source).__name__}")
-    location = os.fspath(source)
-    if "://" in location:
-        raise ValueError(
-            "a URL can not be scanned directly: choose its messages with GribReader.from_url(url, where=...) and "
-            "pass that reader"
-        )
-    return GribReader(location)
+    return GribReader(_path_of(source))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -307,7 +484,7 @@ def _may_match(expression: pl.Expr, identity: pl.DataFrame) -> pl.Series | None:
 
 
 def scan_grib(
-    source: str | os.PathLike[str] | bytes | bytearray | memoryview | GribReader,
+    source: Source | Iterable[Source],
     *,
     identity_columns: bool = False,
     max_workers: int | None = None,
@@ -315,6 +492,8 @@ def scan_grib(
     names: ColumnNames | None = None,
     missing: Missing | None = None,
     variable_names: VariableNames | None = None,
+    include_file_paths: str | None = None,
+    configure: Configure | None = None,
 ) -> pl.LazyFrame:
     """
     Scans GRIB data lazily into a polars ``LazyFrame``: a filter on the message columns decides which messages are
@@ -322,10 +501,13 @@ def scan_grib(
 
     Parameters
     ----------
-    source : str, os.PathLike, bytes-like or GribReader
+    source : str, os.PathLike, bytes-like or GribReader, or several of them
         A GRIB file, GRIB messages in memory, or a reader, whose ``where``, ``with_locations``, ``with_shapes``,
         ``with_h3`` and ``with_conversions`` apply. Configure the reader first, and not after. For a URL pass
         ``GribReader.from_url(url, where=...)``. A reader with ``with_derived`` is not supported.
+
+        For several files pass a list, or a pattern such as ``"gfs.t00z.pgrb2.0p25.f*"`` (``**`` matches directories).
+        The files of a pattern are read in the order of their names, without ``.idx`` and ``.index`` files.
     identity_columns : bool, default False
         Add the ``forecast_date`` and ``modelNo`` (ensemble member) columns, see `GribReader.to_table`.
     max_workers : int, optional
@@ -333,11 +515,18 @@ def scan_grib(
     longitudes, names, missing, variable_names : optional
         As for `GribReader.to_table`. The warning of ``variable_names`` about variables without a name comes with the
         first query, for all the messages.
+    include_file_paths : str, optional
+        Add a last column of this name with the path of the file of each row, as it was given or found (null for
+        GRIB in memory). A filter on it leaves out whole files, without reading their headers.
+    configure : callable, optional
+        Configures the reader of the files: ``configure=lambda reader: reader.with_locations(stations)``. It is called
+        once, and the files share the nearest points of their grids.
 
     Returns
     -------
     polars.LazyFrame
-        The columns and rows of `GribReader.to_table`, in file order, with strings in place of dictionaries.
+        The columns and rows of `GribReader.to_table`, in file order, with strings in place of dictionaries. Several
+        files follow one another, and ``message_id`` starts at 0 in each.
 
     Raises
     ------
@@ -351,13 +540,20 @@ def scan_grib(
     conditions on values or coordinates. Those are applied to the decoded rows. A query of these columns only decodes
     nothing.
 
-    The headers are read once, by the first query. The file must not change while the frame is in use (RuntimeError).
+    The headers of a file are read once, by the first query that needs them. The files must not change while the frame is
+    in use (RuntimeError). Files are opened when they are needed, and a scan keeps at most 16 of them open.
 
     Examples
     --------
     >>> import polars as pl  # doctest: +SKIP
     >>> frame = gribtoarrow.scan_grib("forecast.grib2")  # doctest: +SKIP
     >>> frame.filter(pl.col("shortName") == "2t", pl.col("step") <= 24).collect()  # doctest: +SKIP
+
+    A forecast with a file for each step, at stations:
+
+    >>> frame = gribtoarrow.scan_grib(  # doctest: +SKIP
+    ...     "gfs.t00z.pgrb2.0p25.f*", configure=lambda reader: reader.with_locations(stations)
+    ... )
     """
     try:
         import polars as pl
@@ -375,6 +571,8 @@ def scan_grib(
         names=names,
         missing=missing,
         variable_names=variable_names,
+        include_file_paths=include_file_paths,
+        configure=configure,
     )
 
     def frame(table: pa.Table) -> pl.DataFrame:
@@ -389,21 +587,23 @@ def scan_grib(
     ) -> Iterator[pl.DataFrame]:
         wanted = list(schema) if with_columns is None else list(with_columns)
         needed = wanted
-        index = scan.index()
-        kept = list(range(len(index)))
         if predicate is not None:
             needed = list(dict.fromkeys([*wanted, *predicate.meta.root_names()]))
-            matches = _may_match(predicate, frame(index.table))
-            if matches is not None:
-                kept = [row for row, match in enumerate(matches.to_list()) if match]
 
-        def task(row: int) -> pl.DataFrame:
+        def matching(known: pa.Table, count: int) -> Sequence[int]:
+            matches = None if predicate is None else _may_match(predicate, frame(known))
+            return range(count) if matches is None else [row for row, match in enumerate(matches.to_list()) if match]
+
+        def task(index: _Index, row: int) -> pl.DataFrame:
             result = frame(scan.read(index, row, needed))
             if predicate is not None:
                 result = result.filter(predicate)
             return result.select(wanted)
 
-        for result in scan.run(kept, task):
+        files, paths = scan.files, scan.paths()
+        if paths is not None:
+            files = [files[row] for row in matching(paths, len(files))]
+        for result in scan.select(files, lambda index: matching(index.table, len(index)), task):
             if n_rows is not None:
                 result = result.head(n_rows)
                 n_rows -= result.height
@@ -435,7 +635,7 @@ class GribDataset(pads.Dataset):
         return self._scan.schema
 
     def __repr__(self) -> str:
-        return f"<GribDataset of {self._scan.reader._source_name()}>\n{self.schema}"
+        return f"<GribDataset of {self._scan.name()}>\n{self.schema}"
 
     def scanner(
         self,
@@ -471,12 +671,14 @@ class GribDataset(pads.Dataset):
                 return _filter(scan.read(index, row, every), wanted, filter)
 
         def batches() -> Iterator[pa.RecordBatch]:
-            index = scan.index()
-            if filter is None:
-                kept = list(range(len(index)))
-            else:
-                kept = index.prune(filter, scan.identity, scan.schema)
-            for table in scan.run(kept, lambda row: filtered(index, row)):
+            def matching(index: _Index) -> Sequence[int]:
+                return range(len(index)) if filter is None else index.prune(filter, scan.identity, scan.schema)
+
+            files, paths = scan.files, scan.paths()
+            if paths is not None and filter is not None:
+                fragments = _as_fragments(paths, len(files), paths.column_names, scan.schema)
+                files = [files[row] for row in _prune(fragments, filter, len(files))]
+            for table in scan.select(files, matching, filtered):
                 yield from table.to_batches(max_chunksize=batch_size)
 
         schema = pa.schema([scan.schema.field(name) for name in wanted])
@@ -514,7 +716,7 @@ def _filter(table: pa.Table, columns: list[str], expression: _pc.Expression) -> 
 
 
 def grib_dataset(
-    source: str | os.PathLike[str] | bytes | bytearray | memoryview | GribReader,
+    source: Source | Iterable[Source],
     *,
     identity_columns: bool = False,
     max_workers: int | None = None,
@@ -522,6 +724,8 @@ def grib_dataset(
     names: ColumnNames | None = None,
     missing: Missing | None = None,
     variable_names: VariableNames | None = None,
+    include_file_paths: str | None = None,
+    configure: Configure | None = None,
 ) -> GribDataset:
     """
     GRIB data as a ``pyarrow.dataset.Dataset``, to query with SQL in DuckDB: a ``WHERE`` on the message columns decides
@@ -548,5 +752,7 @@ def grib_dataset(
             names=names,
             missing=missing,
             variable_names=variable_names,
+            include_file_paths=include_file_paths,
+            configure=configure,
         )
     )
