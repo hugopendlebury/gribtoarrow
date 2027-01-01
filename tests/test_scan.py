@@ -72,7 +72,7 @@ CONFIGURATIONS = {
 
 
 @pytest.mark.parametrize("configuration", CONFIGURATIONS)
-@pytest.mark.parametrize("options", [{}, {"identity_columns": True}, {"names": "v1", "longitudes": "both"}])
+@pytest.mark.parametrize("options", [{}, {"identity_columns": True}, {"names": "v1", "longitudes": "both"}, {"variable_names": "eccodes"}])
 def test_everything_is_to_table(configuration, options):
     configure = CONFIGURATIONS[configuration]
     expected = configure(GribReader(MULTI)).to_table(**options)
@@ -212,6 +212,79 @@ def test_the_headers_are_read_once(monkeypatch):
     for step in range(3):
         frame.filter(pl.col("step") == step).collect()
     assert len(calls) == 1
+
+
+def test_variable_names_of_the_reader(decoded):
+    """The setting of the reader applies, and a filter on the names is answered from the headers."""
+    def reader():
+        return GribReader(NORWAY, variable_names={"10u": "wind_x"})
+
+    expected = plain(reader().to_table())
+    wanted = ids_where(variable="10u")
+    frame = gta.scan_grib(reader())
+    assert frame.collect_schema().names() == expected.column_names
+    got = frame.filter(pl.col("variable") == "wind_x").collect()
+    assert sorted(decoded) == wanted
+    assert got.equals(pl.from_arrow(expected).filter(pl.col("variable") == "wind_x"), null_equal=True)
+    decoded.clear()
+    dataset = gta.grib_dataset(reader())
+    got = dataset.to_table(filter=(pc.field("variable") == "wind_x") & (pc.field("units") == "m s**-1"))
+    assert sorted(decoded) == wanted
+    same(got, expected.filter(pc.field("variable") == "wind_x"))
+    decoded.clear()
+    same(dataset.to_table(columns=["variable", "units"]), expected.select(["variable", "units"]))
+    assert decoded == []
+    # the argument wins over the setting
+    assert gta.scan_grib(reader(), variable_names="off").collect_schema().names() == plain(GribReader(NORWAY).to_table()).column_names
+
+
+@pytest.mark.filterwarnings("ignore:variable_names=")
+def test_variable_names_units_of_converted_values_are_null():
+    conversions = pa.table(
+        {"parameterId": [165], "addition_value": [None], "subtraction_value": [1.0], "multiplication_value": [None],
+         "division_value": [None], "ceiling_value": [None]},
+        schema=pa.schema([("parameterId", pa.int64())] + [(f"{n}_value", pa.float64()) for n in
+                         ("addition", "subtraction", "multiplication", "division", "ceiling")]),
+    )  # fmt: skip
+
+    def reader():
+        return GribReader(NORWAY, variable_names="canonical").with_conversions(conversions).with_locations(LOCATIONS)
+
+    expected = plain(reader().to_table())
+    unknown = expected.filter(pc.field("units").is_null())
+    assert 0 < unknown.num_rows < expected.num_rows
+    same(gta.grib_dataset(reader()).to_table(), expected)
+    same(gta.grib_dataset(reader()).to_table(filter=pc.field("units").is_null()), unknown)
+    got = gta.scan_grib(reader()).filter(pl.col("units").is_null()).collect()
+    assert got.equals(pl.from_arrow(unknown), null_equal=True)
+
+
+def test_variable_names_warn_once(recwarn):
+    dataset = gta.grib_dataset(NORWAY, variable_names="canonical")
+    assert not recwarn  # not before the first query
+    dataset.count_rows()
+    dataset.to_table()
+    told = [str(w.message) for w in recwarn if "variable_names=" in str(w.message)]
+    assert len(told) == 1 and "10fg (paramId 49)" in told[0]
+    recwarn.clear()
+    GribReader(NORWAY).to_table(variable_names="canonical")
+    assert told == [str(w.message) for w in recwarn if "variable_names=" in str(w.message)]
+
+
+@pytest.mark.filterwarnings("ignore:variable_names=")
+def test_variable_names_columns_are_recognised_later():
+    """A table of a dataset keeps the mark by which `wind` etc. leave the two columns out of their result."""
+    from gribtoarrow import _variables
+
+    for columns in (None, ["variable", "units", "Values"]):
+        table = gta.grib_dataset(NORWAY, variable_names="eccodes").to_table(columns=columns)
+        assert "variable" in table.column_names and "variable" not in _variables.strip(table).column_names
+
+
+def test_variable_names_and_a_column_of_the_user():
+    locations = LOCATIONS.append_column("variable", pa.array(["p", "q", "r", "s"]))
+    with pytest.raises(ValueError, match="already has a column 'variable'"):
+        gta.scan_grib(GribReader(NORWAY).with_locations(locations), variable_names="noaa")
 
 
 # DuckDB --------------------------------------------------------------------------------------------------------------

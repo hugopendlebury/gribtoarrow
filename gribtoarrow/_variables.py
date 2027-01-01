@@ -344,13 +344,14 @@ def resolve(names: VariableNames | None, reader: Any = None) -> Namer | None:
 
 #: marks the columns `add_columns` made, so that `strip` leaves a user's own column of that name alone
 _MARK = {b"gribtoarrow:variable_names": b"1"}
-_COLUMNS = ("variable", "units")
+#: the columns of `add_columns`
+COLUMNS = ("variable", "units")
 
 
 def add_columns(table: pa.Table, variable: str, units: str | None) -> pa.Table:
     """``table`` with the ``variable`` and ``units`` columns after ``shortName``."""
     names = table.column_names
-    taken = [c for c in _COLUMNS if c in names]
+    taken = [c for c in COLUMNS if c in names]
     if taken:
         raise ValueError(
             f"variable_names= adds the columns 'variable' and 'units', but the table already has a column {taken[0]!r}: "
@@ -358,7 +359,7 @@ def add_columns(table: pa.Table, variable: str, units: str | None) -> pa.Table:
         )
     n = table.num_rows
     at = names.index("shortName") + 1 if "shortName" in names else 0
-    for offset, (column, value) in enumerate(zip(_COLUMNS, (variable, units), strict=True)):
+    for offset, (column, value) in enumerate(zip(COLUMNS, (variable, units), strict=True)):
         if value is None:
             array = pa.DictionaryArray.from_arrays(repeat(None, pa.int8(), n), pa.array([], pa.string()), safe=False)
         else:
@@ -371,5 +372,5 @@ def strip(table: pa.Table) -> pa.Table:
     """``table`` without the columns of `add_columns`: a table made from it (a rate, a wind speed) has other variables
     and units, which they would describe wrongly."""
     mark = next(iter(_MARK))
-    made = [f.name for f in table.schema if f.name in _COLUMNS and mark in (f.metadata or {})]
+    made = [f.name for f in table.schema if f.name in COLUMNS and mark in (f.metadata or {})]
     return table.drop_columns(made) if made else table

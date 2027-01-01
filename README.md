@@ -172,8 +172,8 @@ Both decode one message of the 170. Instead of a path they take a configured rea
 messages first: `gta.scan_grib(GribReader.from_url(url, where=...))`.
 
 - **Conditions that skip messages:** those on `message_id`, `shortName`, `parameterId`, `step`, `startStep`, `level`,
-  `typeOfLevel` and `datetime` (and `forecast_date` and `modelNo` with `identity_columns=True`), also when combined with
-  conditions on values or coordinates, which are then applied to the decoded rows.
+  `typeOfLevel` and `datetime` (also `forecast_date` and `modelNo` with `identity_columns=True`, and `variable` and `units` with
+  `variable_names=`), also when combined with conditions on values or coordinates, which are then applied to the decoded rows.
 - **In DuckDB**, comparisons, `IN` and `IS NULL` skip messages. `LIKE` and functions of a column give the right rows but decode
   every message.
 - **The first query reads the headers** (0.2 s for GFS, 0.4 s for HRRR); later queries of the same frame or dataset do not.
@@ -1199,6 +1199,7 @@ gfs = gta.open("gfs.grib2").to_table(variable_names="canonical")
 - A variable the convention has no name for keeps its `shortName`, and one warning lists them. Many of HRRR's fields which
   ecCodes calls `unknown` have a `"noaa"` name.
 - `to_parquet(partition_by=["variable"], variable_names="canonical")` partitions by these names.
+- `scan_grib` and `grib_dataset` take it too, and a filter on `variable` or `units` decides which messages are decoded.
 - It is a setting like the others (see "Settings"), off by default. On the command line:
   `gribtoarrow convert forecast.grib2 --variable-names canonical -o out.parquet`.
 - `wind`, `deaccumulate` and the other functions which compute a new variable do not add the columns, and leave them out
