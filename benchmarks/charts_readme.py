@@ -25,13 +25,14 @@ FILES = ["GFS 0.25°", "HRRR Lambert", "Multi-grid\nGRIB1 + GRIB2", "Regular +\n
 # "Metadata scan" table (run 2): wall s, one process
 META = {"gribtoarrow": [0.58, 0.78, 0.84, 0.49], "xarray": [1.87, 18.98, 20.91, 111.0]}
 # "Update: shared columns encoded once, 31 December 2026": wall s, full decode -> Parquet and 100,000 locations -> Parquet.
+# (gribtoarrow locations: "Update: only the values at the locations, 1 January 2027")
 # gribtoarrow: to_parquet with 8 workers, a file per worker. xarray: the fastest of its configurations.
 DECODE = {"gribtoarrow": [1.05, 1.46, 1.31, 1.274], "xarray": [4.10, 24.03, 25.33, 122.74]}
-POINTS = {"gribtoarrow": [1.40, 1.90, 1.88, 1.227], "xarray": [9.82, 44.59, 35.88, 114.83]}
+POINTS = {"gribtoarrow": [1.227, 1.696, 1.611, 1.217], "xarray": [9.82, 44.59, 35.88, 114.83]}
 # "Timings" (run 2), one process: peak RSS MB, full decode -> Parquet and 100,000 locations -> Parquet
-# (gribtoarrow locations: results/points_one_process_shared.json)
+# (gribtoarrow locations: results/points_one_process_at.json)
 MEM_DECODE = {"gribtoarrow": [378, 633, 178, 451], "xarray": [485, 1581, 238, 5208]}
-MEM_POINTS = {"gribtoarrow": [244, 422, 237, 347], "xarray": [1154, 1702, 745, 5310]}
+MEM_POINTS = {"gribtoarrow": [230, 425, 240, 350], "xarray": [1154, 1702, 745, 5310]}
 # "Update: shared columns encoded once, 31 December 2026", HRRR full decode -> Parquet, wall s at 1 / 2 / 4 / 8 workers
 WORKERS = [1, 2, 4, 8]
 SCALING = {

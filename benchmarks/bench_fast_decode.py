@@ -1,4 +1,4 @@
-"""What the simple packing decoder (src/fastdecode.cpp) saves: the same work with it on and off, in one process.
+"""What our own decoder (src/fastdecode.cpp) saves: the same work with it on and off, in one process.
 
     python benchmarks/bench_fast_decode.py FILE...
 
