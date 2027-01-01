@@ -42,7 +42,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _longitudes, _names
+from . import _longitudes, _names, _variables
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
 pc: Any = _pc
@@ -590,6 +590,7 @@ def _messages(
 
 
 def _wind_table(table: pa.Table, u: str, v: str, keep_components: bool) -> pa.Table:
+    table = _variables.strip(table)
     names = table.column_names
     value_name = next((n for n in _VALUE_COLUMNS if n in names), None)
     missing = [n for n in ("message_id", "shortName") if n not in names]

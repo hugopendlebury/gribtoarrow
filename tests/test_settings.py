@@ -55,6 +55,7 @@ def test_library_defaults():
         "longitudes": ("normalised", "default"),
         "names": ("legacy", "default"),
         "missing": ("null", "default"),
+        "variable_names": ("off", "default"),
         "max_workers": (None, "default"),
         "prefetch": (None, "default"),
     }
@@ -271,6 +272,7 @@ def test_environment_variables():
         "longitudes": ("file", "env"),
         "names": ("v1", "env"),
         "missing": ("null", "default"),
+        "variable_names": ("off", "default"),
         "max_workers": (4, "env"),
         "prefetch": (7, "env"),
     }

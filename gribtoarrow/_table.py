@@ -44,7 +44,15 @@ import pyarrow.compute as _pc
 import pyarrow.dataset as _pads
 import pyarrow.parquet as _pq
 
-from . import _gridmeta, _longitudes, _missing, _parquet, _table_scan, _zarr_locations
+from . import (
+    _gridmeta,
+    _longitudes,
+    _missing,
+    _parquet,
+    _table_scan,
+    _variables,
+    _zarr_locations,
+)
 from . import _names as colnames
 from ._core import ArrowGenericException
 from ._located import (
@@ -77,6 +85,7 @@ from ._table_requirements import (
     needs_for,
     role_of,
 )
+from ._variables import VariableNames
 
 __all__ = ["TableCheck", "TableField", "TableReader", "export_grids", "open_table"]
 
@@ -1078,6 +1087,9 @@ class TableReader(_BaseReader[TableField]):
         The longitudes of everything this reader and its fields produce, unless a call says otherwise.
     names : {"legacy", "v1"}, optional
         The column names, as ``longitudes``.
+    variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+        Add the ``variable`` and ``units`` columns to the tables of this reader, see `to_table`. ``units`` is read back
+        from the ``units`` column of the table if it has one (an export written with this setting), else null.
     missing : {"null", "file"} or float, optional
         What a point missing under a GRIB bitmap holds in the tables of this reader (see `gribtoarrow.get_defaults`
         for the default): null or a number, as ``longitudes``. A table has no missing value marker: ``"file"`` is
@@ -1144,8 +1156,9 @@ class TableReader(_BaseReader[TableField]):
         keep: Sequence[str] | None = None,
         variables: Mapping[str, str | Mapping[str, Any]] | None = None,
         stream: bool | None = None,
+        variable_names: VariableNames | None = None,
     ) -> None:
-        self._init_state(longitudes, names, missing)
+        self._init_state(longitudes, names, missing, variable_names)
         if stream is not None and not isinstance(stream, bool):
             raise ValueError(f"stream must be True, False or None, got {stream!r}")
         #: whether to read the table a window of fields at a time (None: for a path or dataset of many rows; a one-shot
@@ -1395,8 +1408,33 @@ class TableReader(_BaseReader[TableField]):
     def _plan_terminal(self, name: str, arguments: dict[str, Any]) -> None:
         self._terminal_needs = []
         needs = needs_for(name, arguments)
+        if arguments.get("variable_names") and self._has_units:
+            needs.append(Need(f"{name}(variable_names=...)", None, "units"))  # read back what an export wrote
         self._check([*self._needs(), *needs]).raise_if_missing()
         self._terminal_needs = needs
+
+    @property
+    def _has_units(self) -> bool:
+        """Whether the table has a ``units`` column of strings, which is not one of its wide values."""
+        if "units" not in self._source.schema.names or "units" in self._variables:
+            return False
+        kind = self._source.schema.field("units").type
+        if pa.types.is_dictionary(kind):
+            kind = kind.value_type
+        return pa.types.is_string(kind) or pa.types.is_large_string(kind) or pa.types.is_string_view(kind)
+
+    def _units_of(self, field: Any) -> str | None:
+        units = super()._units_of(field)
+        if units is None and isinstance(field, TableField) and self._has_units:
+            column = field._state.raw.get("units")
+            units = None if column is None else column[field._pos]
+        return units
+
+    def _parameter_of(self, field: TableField) -> tuple[int | None, _variables.Parameter | None, str]:
+        """By the ``parameterId`` column, else (a Zarr export has none) by the ERA5 or cfgrib name."""
+        param_id = field.parameter_id or None
+        parameter = _variables.find(param_id) if param_id else _variables.from_zarr_name(field.variable)
+        return param_id, parameter, field.variable + (f" (paramId {param_id})" if param_id else "")
 
     def _check_variables(self) -> None:
         """A mapped column must be numeric, and a table has either a value column or a mapping, not both."""

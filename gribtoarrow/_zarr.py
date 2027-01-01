@@ -35,7 +35,15 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _coords, _core, _gridio, _longitudes, _missing, _zarr_locations
+from . import (
+    _coords,
+    _core,
+    _gridio,
+    _longitudes,
+    _missing,
+    _variables,
+    _zarr_locations,
+)
 from . import _names as colnames
 from . import geometry as _geometry
 from . import grid as _grid
@@ -63,6 +71,7 @@ from ._reader import (
     _to_table,
 )
 from ._stores import Store, open_store
+from ._variables import VariableNames
 from ._zarr_partial import (
     DEFAULT_PARTIAL_THRESHOLD,
     PartialRequest,
@@ -1272,10 +1281,11 @@ class ZarrReader(_BaseReader[ZarrField]):
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
         missing: Missing | None = None,
+        variable_names: VariableNames | None = None,
     ) -> None:
         if not 0.0 <= partial_threshold <= 1.0:
             raise ValueError("partial_threshold must be between 0 and 1")
-        self._init_state(longitudes, names, missing)
+        self._init_state(longitudes, names, missing, variable_names)
         if isinstance(source, (str, os.PathLike)):
             self.store: Store = open_store(source, storage_options)
             if hasattr(self.store, "max_workers"):
@@ -1928,6 +1938,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
         missing: Missing | None = None,
+        variable_names: VariableNames | None = None,
         **selection: Any,
     ) -> pa.Table:
         """
@@ -1956,6 +1967,8 @@ class ZarrReader(_BaseReader[ZarrField]):
             As in `to_table`: the longitude of the grid point, defaulting to `gribtoarrow.set_longitudes`.
         missing : {"null", "file"} or float, optional
             As in `to_table`: what a point missing under a bitmap holds, defaulting to the ``missing`` setting.
+        variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+            As in `to_table`: add the ``variable`` and ``units`` columns, defaulting to the ``variable_names`` setting.
         **selection
             Conditions on the fields, as in `where` (``variable``, ``level``, ``valid_time=slice(...)`` ...).
         """
@@ -1976,6 +1989,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             colnames.resolve(names, self),
             _longitudes.resolve(longitudes, self),
             _missing.resolve(missing, self),
+            _variables.resolve(variable_names, self),
         )
 
     def extract_shapes(
@@ -1990,6 +2004,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         names: ColumnNames | None = None,
         longitudes: Longitudes | None = None,
         missing: Missing | None = None,
+        variable_names: VariableNames | None = None,
         **selection: Any,
     ) -> pa.Table:
         """
@@ -2011,6 +2026,8 @@ class ZarrReader(_BaseReader[ZarrField]):
             As in `to_table`: the longitude of the grid point, defaulting to `gribtoarrow.set_longitudes`.
         missing : {"null", "file"} or float, optional
             As in `to_table`: what a point missing under a bitmap holds, defaulting to the ``missing`` setting.
+        variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+            As in `to_table`: add the ``variable`` and ``units`` columns, defaulting to the ``variable_names`` setting.
         variables : str or sequence of str, optional
             Only these variables (as for the constructor); default all the variables of the reader.
         **selection
@@ -2025,6 +2042,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             names=colnames.resolve(names, self),
             longitudes=_longitudes.resolve(longitudes, self),
             missing=_missing.resolve(missing, self),
+            namer=_variables.resolve(variable_names, self),
         )
 
     def _clone(self, variables: str | Sequence[str] | None) -> ZarrReader:
@@ -2052,6 +2070,7 @@ class ZarrReader(_BaseReader[ZarrField]):
         names: ColumnNames = "legacy",
         longitudes: Longitudes = "normalised",
         missing: Missing = "null",
+        namer: _variables.Namer | None = None,
     ) -> pa.Table:
         """The table of the selection (locations or shapes) of every field of this (cloned) reader, the points of all
         the fields read in one planned batch."""
@@ -2070,16 +2089,31 @@ class ZarrReader(_BaseReader[ZarrField]):
                 owners.append(field)
         for field, raw in zip(owners, clone._source.gather(requests)):
             field._prefetched = field._var.array.finish(raw)
-        tables = [clone._geometry_table(clone._field_table(field, True, missing), geometry, geometry_point) for field in fields]
+        tables = [
+            clone._geometry_table(clone._field_table(field, True, missing, namer=namer), geometry, geometry_point)
+            for field in fields
+        ]
+        if namer is not None:
+            namer.warn()
         if not tables:
+            empty = clone._empty_table(True)
+            if namer is not None:
+                empty = _variables.add_columns(empty, "", "")
             return colnames.apply(
-                clone._geometry_table(clone._empty_table(True), geometry, geometry_point), names, longitudes
+                clone._geometry_table(empty, geometry, geometry_point), names, longitudes
             )
         return colnames.apply(pa.concat_tables(tables), names, longitudes)
 
     def location_cache_info(self) -> dict[str, int]:
         """The lookups of `with_locations` and `with_shapes`: ``grids`` held and ``builds`` done (one per grid)."""
         return {"grids": len(self._located_cache), "builds": self.location_builds}
+
+    def _parameter_of(self, field: ZarrField) -> tuple[int | None, _variables.Parameter | None, str]:
+        """By the paramId cfgrib records in the array, else by the variable's ERA5 or cfgrib name."""
+        known = field.attrs.get("GRIB_paramId")
+        param_id = int(known) if isinstance(known, (int, float)) and not isinstance(known, bool) and known else None
+        parameter = _variables.find(param_id) if param_id else _variables.from_zarr_name(field.variable)
+        return param_id, parameter, field.variable
 
     def _raw_key(self, field: ZarrField, name: str) -> Any:
         """Attributes of the array, then the coordinate of a dimension of that name, then ``path`` / ``group``."""

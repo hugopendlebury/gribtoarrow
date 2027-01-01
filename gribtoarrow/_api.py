@@ -17,6 +17,7 @@ from ._longitudes import Longitudes
 from ._missing import Missing
 from ._names import ColumnNames
 from ._parquet import ParquetResult
+from ._variables import VariableNames
 from .grid import Grid
 
 _T = TypeVar("_T")
@@ -181,6 +182,7 @@ class FieldReader(Protocol[_F_co]):
         longitudes: Longitudes | None = None,
         missing: Missing | None = None,
         identity_columns: bool = False,
+        variable_names: VariableNames | None = None,
     ) -> pa.Table: ...
 
     def to_parquet(
@@ -208,4 +210,5 @@ class FieldReader(Protocol[_F_co]):
         longitudes: Longitudes | None = None,
         missing: Missing | None = None,
         identity_columns: bool = False,
+        variable_names: VariableNames | None = None,
     ) -> ParquetResult: ...

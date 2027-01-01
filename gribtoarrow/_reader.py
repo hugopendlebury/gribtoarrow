@@ -32,7 +32,16 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
-from . import _coords, _core, _gridio, _longitudes, _missing, _names, _settings
+from . import (
+    _coords,
+    _core,
+    _gridio,
+    _longitudes,
+    _missing,
+    _names,
+    _settings,
+    _variables,
+)
 from . import geometry as _geometry
 from . import grid as _grid
 from . import h3 as _h3
@@ -61,6 +70,7 @@ from ._missing import Missing
 from ._names import ColumnNames
 from ._remote import ByteRange, RangeSource, fetch_ranges
 from ._summary import Summary, TooManyMessages, summarize_reader
+from ._variables import VariableNames
 from .index import Where, read_index, select_rows
 
 if TYPE_CHECKING:
@@ -1317,9 +1327,15 @@ class _BaseReader(Generic[_F]):
     #: whether ``geometry="polygon"`` (the cells of a whole grid) is available: GRIB messages know their grid layout
     _cell_polygons: bool = False
 
-    def _init_state(self, longitudes: Longitudes | None = None, names: ColumnNames | None = None, missing: Missing | None = None) -> None:
+    def _init_state(
+        self,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
+        missing: Missing | None = None,
+        variable_names: VariableNames | None = None,
+    ) -> None:
         #: the reader's own settings (see `_settings`): only those given. Readers made from this one copy it.
-        self._own_settings: dict[str, Any] = _settings.reader_settings(longitudes, names, missing)
+        self._own_settings: dict[str, Any] = _settings.reader_settings(longitudes, names, missing, variable_names)
         self._cells: dict[tuple[str, str, int], pa.Array] = {}
         # map() builds the cell table of several messages at once: the cache is read and changed under this lock
         self._cells_lock = threading.Lock()
@@ -1450,12 +1466,17 @@ class _BaseReader(Generic[_F]):
         raise NotImplementedError
 
     def _field_table(
-        self, field: _F, with_locations: bool, missing: Missing = "null", identity_columns: bool = False
+        self,
+        field: _F,
+        with_locations: bool,
+        missing: Missing = "null",
+        identity_columns: bool = False,
+        namer: _variables.Namer | None = None,
     ) -> pa.Table:
         """The rows `to_table` writes for a field (a derived one too), with a ``derived`` column when
         ``with_derived`` is set, and the run and member columns when ``identity_columns`` is. Missing points are null
         (what the derived fields and windows compute with) unless ``missing`` (a resolved setting, see
-        `gribtoarrow._missing`) says otherwise."""
+        `gribtoarrow._missing`) says otherwise. ``namer`` adds the ``variable`` and ``units`` columns."""
         from ._derived import DerivedField, mark
 
         if isinstance(field, DerivedField):
@@ -1464,7 +1485,45 @@ class _BaseReader(Generic[_F]):
             table = self._format_field_table(field, with_locations, missing)
         if identity_columns:
             table = self._with_identity_columns(table, field._source() if isinstance(field, DerivedField) else field)
+        if namer is not None:
+            table = _variables.add_columns(table, *self._named(field, with_locations, namer))
         return table if self._derived is None else mark(table, isinstance(field, DerivedField))
+
+    def _parameter_of(self, field: Any) -> tuple[int | None, _variables.Parameter | None, str]:
+        """The paramId of a field of the format (None if it has none), its parameter in the table of names, and how a
+        warning calls it."""
+        param_id = field.try_get_key("paramId") or None
+        numbers = [field.try_get_key(k) for k in ("discipline", "parameterCategory", "parameterNumber")]
+        parameter = _variables.find(param_id, field.try_get_key("centre"), *numbers)
+        if param_id is not None:
+            return param_id, parameter, f"{field.variable} (paramId {param_id})"
+        shown = "-".join("?" if n is None else str(n) for n in numbers)
+        return None, parameter, f"{field.variable} (discipline-category-number {shown})"
+
+    def _named(self, field: Any, with_locations: bool, namer: _variables.Namer) -> tuple[str, str | None]:
+        """The ``variable`` and ``units`` of the rows of a field (a derived one too)."""
+        from ._derived import DerivedField
+
+        derived = isinstance(field, DerivedField)
+        source: Any = field._source() if derived else field
+        param_id, parameter, label = self._parameter_of(source)
+        converted = with_locations and param_id in self._conversions
+        short_name, shown = field.variable, cast("str | None", label)
+        units = self._units_of(field)
+        if derived:
+            changed, own_id = field._param_id
+            if changed or short_name != source.variable:  # a parameter of its own (a rate, a mean, a degree day)
+                param_id, parameter, shown = own_id, _variables.find(own_id), short_name
+            if field._derivation.short_name is not None:
+                parameter, shown = None, None  # the name the user gave it
+            converted = converted and field._derivation.units is None
+        elif units is None and parameter is not None and parameter.short_name is None:
+            units = parameter.units  # ecCodes knows neither its name nor its units
+        return namer.name(short_name, param_id, parameter, shown), None if converted else units
+
+    def _units_of(self, field: Any) -> str | None:
+        units = field.units
+        return None if units is None or units.split(" ")[0] == "unknown" else units  # "unknown": of ecCodes
 
     def _with_identity_columns(self, table: pa.Table, field: _F | None = None) -> pa.Table:
         """``table`` with the ``forecast_date`` and ``modelNo`` columns (the types of the location results) after
@@ -2092,12 +2151,14 @@ class _BaseReader(Generic[_F]):
                     del self._h3_weights_cache[next(iter(self._h3_weights_cache))]
         return known
 
-    def _conservative_table(self, field: Any, h3_resolution: _h3.H3Resolution) -> pa.Table:
+    def _conservative_table(
+        self, field: Any, h3_resolution: _h3.H3Resolution, namer: _variables.Namer | None = None
+    ) -> pa.Table:
         """The rows of ``to_table(h3_method="conservative")`` for a field (legacy names, longitudes as stored): the
         identifying columns of the field repeated for every hexagon, then Latitudes, Longitudes, Values, coverage, h3."""
         resolution = self._auto_h3_resolution(field) if h3_resolution == "auto" else h3_resolution
         weights = _h3._weights_of(field, resolution)
-        table = self._field_table(field, False)
+        table = self._field_table(field, False, namer=namer)
         values = pc.cast(_combine(table.column("Values")), pa.float64())
         hexagons = pa.table(weights.apply(values))
         identity = [c for c in table.column_names if c not in self._GRID_COLUMNS]
@@ -2133,6 +2194,7 @@ class _BaseReader(Generic[_F]):
         longitudes: Longitudes | None = None,
         missing: Missing | None = None,
         identity_columns: bool = False,
+        variable_names: VariableNames | None = None,
     ) -> pa.Table:
         """
         Reads every message (in parallel) into one table, in file order.
@@ -2198,6 +2260,16 @@ class _BaseReader(Generic[_F]):
             nothing changes there). Null where the reader does not know them. A table with them keeps runs and members
             apart in a database, where the metadata of a Parquet file does not go; `TableReader` reads them back.
             Off by default: the default schema does not change.
+        variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+            Add two columns after ``shortName``: ``variable``, the name of the variable in one convention whatever the
+            source, and ``units``. ``"canonical"`` has readable names, those of ERA5 where there is one
+            (``2m_temperature``, ``total_precipitation``); ``"noaa"`` the NCEP abbreviations, without the height
+            (``TMP``, ``APCP``); ``"eccodes"`` the shortNames (``2t``, ``tp``), for Zarr too. A mapping gives your own names
+            by ``paramId`` or ``shortName`` (``{228: "rain", "2t": "temperature"}``; the ``paramId`` wins). A variable
+            without a name there keeps its ``shortName``, with one warning which lists them (none for a mapping).
+            ``shortName`` itself is unchanged, and **no value is converted**: ``total_precipitation`` is in ``m`` from
+            ECMWF and in ``kg m**-2`` from NCEP, as ``units`` says. ``units`` is null if it is unknown, or if
+            `with_conversions` changed the values. Defaults to the ``variable_names`` setting (``"off"``).
 
         Returns
         -------
@@ -2213,7 +2285,8 @@ class _BaseReader(Generic[_F]):
         The whole result is held in memory: a file with many large messages needs a lot of it.
         Use `map` to process the messages one at a time instead.
         """
-        self._plan_terminal("to_table", {})
+        namer = _variables.resolve(variable_names, self)
+        self._plan_terminal("to_table", {"variable_names": namer is not None})
         if geometry is not None:
             _geometry._check_encoding(geometry, polygons=self._cell_polygons)
         _geometry._check_point(geometry_point)
@@ -2229,22 +2302,36 @@ class _BaseReader(Generic[_F]):
         if conservative:
             assert h3_resolution is not None
             resolution = h3_resolution
-            conserved = list(self.map(lambda m: self._conservative_table(m, resolution), max_workers=max_workers))
+            conserved = list(
+                self.map(lambda m: self._conservative_table(m, resolution, namer), max_workers=max_workers)
+            )
+            if namer is not None:
+                namer.warn()
             if not conserved:
-                return _names.apply(self._empty_conservative_table(), names, lons)
+                empty = self._empty_conservative_table()
+                if namer is not None:
+                    empty = _variables.add_columns(empty, "", "")
+                return _names.apply(empty, names, lons)
             return _names.apply(pa.concat_tables(conserved), names, lons)
 
         def build(message: _F) -> pa.Table:
             table = self._geometry_table(
-                self._field_table(message, use_locations, miss, identity_columns=identity_columns), geometry, geometry_point, message
+                self._field_table(message, use_locations, miss, identity_columns=identity_columns, namer=namer),
+                geometry,
+                geometry_point,
+                message,
             )
             return self._h3_table(table, h3_resolution, field=message)
 
         tables = list(self.map(build, max_workers=max_workers))
+        if namer is not None:
+            namer.warn()
         if not tables:
             empty = self._empty_table(use_locations)
             if identity_columns:
                 empty = self._with_identity_columns(empty)
+            if namer is not None:
+                empty = _variables.add_columns(empty, "", "")
             empty = self._geometry_table(empty, geometry, geometry_point)
             return _names.apply(self._h3_table(empty, h3_resolution), names, lons)
         return _names.apply(pa.concat_tables(tables), names, lons)
@@ -2274,6 +2361,7 @@ class _BaseReader(Generic[_F]):
         longitudes: Longitudes | None = None,
         missing: Missing | None = None,
         identity_columns: bool = False,
+        variable_names: VariableNames | None = None,
     ) -> ParquetResult:
         """
         Writes every message to a Parquet dataset, decoding *and* writing in parallel.
@@ -2351,6 +2439,9 @@ class _BaseReader(Generic[_F]):
             As in `to_table`: write ``forecast_date`` and ``modelNo`` as columns (in ``values/`` of the normalized
             layout), so that the run and the member survive a query in DuckDB, polars or a database, and can be
             used in ``partition_by``. The ``gribtoarrow:messages`` metadata then does not repeat them.
+        variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+            As in `to_table` (the columns are in ``values/`` of the normalized layout). ``partition_by=["variable"]`` then
+            partitions by these names.
 
         Returns
         -------
@@ -2383,8 +2474,9 @@ class _BaseReader(Generic[_F]):
         """
         from ._parquet import to_parquet
 
-        self._plan_terminal("to_parquet", {"partition_by": partition_by})
-        return to_parquet(
+        namer = _variables.resolve(variable_names, self)
+        self._plan_terminal("to_parquet", {"partition_by": partition_by, "variable_names": namer is not None})
+        result = to_parquet(
             self,
             path,
             max_workers=max_workers,
@@ -2408,8 +2500,11 @@ class _BaseReader(Generic[_F]):
             longitudes=_longitudes.resolve(longitudes, self),
             missing=_missing.resolve(missing, self),
             identity_columns=identity_columns,
+            namer=namer,
         )
-
+        if namer is not None:
+            namer.warn()
+        return result
 
     withLocations = with_locations
     withShapes = with_shapes
@@ -2440,6 +2535,7 @@ class GribReader(_BaseReader[GribMessage]):
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
         missing: Missing | None = None,
+        variable_names: VariableNames | None = None,
     ) -> None:
         """
         Creates a new Grib reader.
@@ -2457,12 +2553,20 @@ class GribReader(_BaseReader[GribMessage]):
         missing : {"null", "file"} or float, optional
             What a point missing under a GRIB bitmap holds in the tables of this reader (see `gribtoarrow.get_defaults`
             for the default): null, the field's own marker (``"file"``) or a number, as ``longitudes``.
+        variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+            Add the ``variable`` and ``units`` columns to the tables of this reader (see `to_table`), as ``longitudes``.
         """
         self._core = _core.GribReader(os.fspath(filepath))
-        self._init_state(longitudes, names, missing)
+        self._init_state(longitudes, names, missing, variable_names)
 
-    def _init_state(self, longitudes: Longitudes | None = None, names: ColumnNames | None = None, missing: Missing | None = None) -> None:
-        super()._init_state(longitudes, names, missing)
+    def _init_state(
+        self,
+        longitudes: Longitudes | None = None,
+        names: ColumnNames | None = None,
+        missing: Missing | None = None,
+        variable_names: VariableNames | None = None,
+    ) -> None:
+        super()._init_state(longitudes, names, missing, variable_names)
         # id of a cached nearest point lookup (from the core) -> pass through location columns
         self._passthrough: dict[int, pa.Table] = {}
         # the same id -> the longitudes of its nearest points, which its messages share
@@ -2566,6 +2670,7 @@ class GribReader(_BaseReader[GribMessage]):
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
         missing: Missing | None = None,
+        variable_names: VariableNames | None = None,
     ) -> GribReader:
         """
         Creates a reader over GRIB data held in memory.
@@ -2583,6 +2688,8 @@ class GribReader(_BaseReader[GribMessage]):
         missing : {"null", "file"} or float, optional
             What a point missing under a GRIB bitmap holds in the tables of this reader (see `gribtoarrow.get_defaults`
             for the default): null, the field's own marker (``"file"``) or a number, as ``longitudes``.
+        variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+            Add the ``variable`` and ``units`` columns to the tables of this reader (see `to_table`), as ``longitudes``.
 
         Returns
         -------
@@ -2603,7 +2710,7 @@ class GribReader(_BaseReader[GribMessage]):
         """
         reader = cls.__new__(cls)
         reader._core = _core.GribReader(memoryview(data))
-        reader._init_state(longitudes, names, missing)
+        reader._init_state(longitudes, names, missing, variable_names)
         return reader
 
     @classmethod
@@ -2618,6 +2725,7 @@ class GribReader(_BaseReader[GribMessage]):
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
         missing: Missing | None = None,
+        variable_names: VariableNames | None = None,
     ) -> GribReader:
         """
         Creates a reader over only the given byte ranges of a (remote) GRIB file.
@@ -2645,6 +2753,8 @@ class GribReader(_BaseReader[GribMessage]):
         missing : {"null", "file"} or float, optional
             What a point missing under a GRIB bitmap holds in the tables of this reader (see `gribtoarrow.get_defaults`
             for the default): null, the field's own marker (``"file"``) or a number, as ``longitudes``.
+        variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+            Add the ``variable`` and ``units`` columns to the tables of this reader (see `to_table`), as ``longitudes``.
 
         Returns
         -------
@@ -2657,7 +2767,7 @@ class GribReader(_BaseReader[GribMessage]):
             If a range can't be fetched (e.g. the server answers 200 instead of 206, or 404).
         """
         data = fetch_ranges(source, ranges, max_workers=max_workers, timeout=timeout, storage_options=storage_options)
-        return cls.from_bytes(data, longitudes=longitudes, names=names, missing=missing)
+        return cls.from_bytes(data, longitudes=longitudes, names=names, missing=missing, variable_names=variable_names)
 
     @classmethod
     def from_url(
@@ -2672,6 +2782,7 @@ class GribReader(_BaseReader[GribMessage]):
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
         missing: Missing | None = None,
+        variable_names: VariableNames | None = None,
     ) -> GribReader:
         """
         Creates a reader over the messages of a remote GRIB file selected through its index, downloading only those.
@@ -2703,6 +2814,8 @@ class GribReader(_BaseReader[GribMessage]):
         missing : {"null", "file"} or float, optional
             What a point missing under a GRIB bitmap holds in the tables of this reader (see `gribtoarrow.get_defaults`
             for the default): null, the field's own marker (``"file"``) or a number, as ``longitudes``.
+        variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+            Add the ``variable`` and ``units`` columns to the tables of this reader (see `to_table`), as ``longitudes``.
 
         Returns
         -------
@@ -2738,6 +2851,7 @@ class GribReader(_BaseReader[GribMessage]):
             longitudes=longitudes,
             names=names,
             missing=missing,
+            variable_names=variable_names,
         )
         from ._derived import RemoteSource
 

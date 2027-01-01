@@ -32,7 +32,7 @@ from typing import Any, Literal
 import pyarrow as pa
 import pyarrow.compute as _pc
 
-from . import _longitudes, _names
+from . import _longitudes, _names, _variables
 from ._wind import _as_float_array, _plain
 
 #: pyarrow.compute functions are generated at import time, which the type checkers can not see
@@ -258,6 +258,7 @@ def _pair_table(
     levels: bool = True,
 ) -> Iterator[Parts]:
     """The groups of the fields of a table (as ``_pair_fields``)."""
+    table = _variables.strip(table)
     names = table.column_names
     value_name = next((n for n in _names.VALUE_COLUMNS if n in names), None)
     missing = [n for n in ("message_id", "shortName") if n not in names]

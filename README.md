@@ -1129,15 +1129,52 @@ pass `latitude="lat", longitude="lon"` to use the locations (the default is then
 **Deprecation path:** `"legacy"` stays the default for now and nothing warns. The default will switch to `"v1"` in a
 future release, so set `names` (or `set_column_names`) explicitly if you rely on a naming.
 
+### Variable names
+
+The same quantity has other names in other sources: `tp`, `APCP`, `total_precipitation`. `variable_names=` adds two columns
+after `shortName`: `variable`, its name in the convention you choose, and `units`.
+
+```python
+ecmwf = gta.open("ecmwf.grib2").to_table(variable_names="canonical")
+gfs = gta.open("gfs.grib2").to_table(variable_names="canonical")
+```
+
+| source | `shortName` | `variable` | `units` |
+|---|---|---|---|
+| ECMWF | `tp` | `total_precipitation` | `m` |
+| GFS | `tp` | `total_precipitation` | `kg m**-2` |
+| ARCO ERA5 (Zarr) | `2m_temperature` | `2m_temperature` | `K` |
+| GFS | `2t` | `2m_temperature` | `K` |
+
+| `variable_names` | `2t` | `tp` | |
+|---|---|---|---|
+| `"canonical"` | `2m_temperature` | `total_precipitation` | readable names, those of ERA5 where it has one |
+| `"noaa"` | `TMP` | `APCP` | NCEP's, as in `.idx` files: without the height, so use `level` and `typeOfLevel` too |
+| `"eccodes"` | `2t` | `tp` | the ecCodes `shortName`, for Zarr stores too |
+| `{228: "rain", "2t": "temp"}` | `temp` | `rain` | your own, by `paramId` (which wins) or `shortName` |
+
+- **No value is converted.** The units can differ behind one name (precipitation above: a factor of 1000), so look at `units`
+  before you combine sources. It is null if unknown, and for values which `with_conversions` changed.
+- **`shortName` is unchanged**, and `where(variable=...)` still takes the `shortName`.
+- A variable the convention has no name for keeps its `shortName`, and one warning lists them. Many of HRRR's fields which
+  ecCodes calls `unknown` have a `"noaa"` name.
+- `to_parquet(partition_by=["variable"], variable_names="canonical")` partitions by these names.
+- It is a setting like the others (see "Settings"), off by default. On the command line:
+  `gribtoarrow convert forecast.grib2 --variable-names canonical -o out.parquet`.
+- `wind`, `deaccumulate` and the other functions which compute a new variable do not add the columns, and leave them out
+  of their result if the table you give them has them. After a query (DuckDB, polars) they can't recognise the
+  columns: drop `variable` and `units` first.
+
 ### Settings
 
-Five settings have defaults you can change without touching every call:
+Six settings have defaults you can change without touching every call:
 
 | Setting | Values | Library default | Environment variable | Used by |
 |---|---|---|---|---|
 | `longitudes` | `"normalised"`, `"file"`, `"both"` | `"normalised"` | `GRIBTOARROW_LONGITUDES` | every table with a grid longitude (see "Output longitudes") |
 | `names` | `"legacy"`, `"v1"` | `"legacy"` | `GRIBTOARROW_NAMES` | the column names (see "Column names") |
 | `missing` | `"null"`, `"file"` or a number | `"null"` | `GRIBTOARROW_MISSING` | what a point missing under a GRIB bitmap holds in the tables (see "Missing points") |
+| `variable_names` | `"off"`, `"eccodes"`, `"noaa"`, `"canonical"` or a mapping | `"off"` | `GRIBTOARROW_VARIABLE_NAMES` (not a mapping) | the `variable` and `units` columns of `to_table`, `to_parquet` and `extract_*` (see "Variable names") |
 | `max_workers` | an integer >= 1 | automatic (CPUs, at most 32) | `GRIBTOARROW_MAX_WORKERS` | threads of `map`, `to_table`, `to_parquet` and the derived streams |
 | `prefetch` | an integer >= 1 | `2 * max_workers` | `GRIBTOARROW_PREFETCH` | messages `map` keeps in flight |
 
@@ -2330,6 +2367,7 @@ auditwheel (Linux), delocate (macOS) or delvewheel (Windows) vendor into the whe
 - **`where` pushdown:** conditions on `variable`, `valid_time`, `reference_time`, `step`, `level`, `level_type` and `member` are
   applied before decoding: to the coordinates of a Zarr store, and to the message metadata for GRIB (`GribReader.where`, new). `sel`
   selects Zarr dimensions by coordinate value.
+- **Variable names:** `variable_names="canonical"`, `"noaa"`, `"eccodes"` or a mapping of your own adds a `variable` and a `units` column to `to_table` / `to_parquet`, so the same variable has one name whatever the source; `shortName` and the values are unchanged, and it is off by default. See "Variable names".
 - **Time windows:** fields have `start_step` and `step_type` (`instant`, `accum`, `avg`, `max`, `min`: ecCodes `startStep` / `stepType`, or CF `cell_methods` / cfgrib's `GRIB_stepType` on Zarr), and `GribMessage.get_step_range()` gives the `stepRange` (`0-6`). `to_table` / `to_parquet` have a new `startStep` column after `step`, so a `0-6` and a `5-6` accumulation with the same end step can be told apart, and `where(step_type="accum")` / `where(start_step=...)` select on them before decoding. `step` is the end of the window.
 - **De-accumulation:** `reader.with_derived(gta.deaccumulated("tp"))` yields the amount in each window next to the messages, whether the file has run totals (ECMWF), 6 hour buckets (GFS, finding the previous step's file in the same directory) or both (HRRR). It streams, decoding each derived field's inputs by byte offset only when asked, and never differences across a missing step (`on_gap=`). `averaged` and `combined_extremes` do the same for means and max / min. `deaccumulate`, `time_mean` and `time_extremes` collect the derived fields into a table. `time_mean(source, "2t", interval=24, method="time" | "midrange" | "both")` gives daily mean temperature as the time mean of the instantaneous fields (`avg_2t`), as `(max + min) / 2` of the max / min fields (`midrange_2t`), or both. See "Accumulations, time means and extremes". `degree_days` / `time_degree_days` turn the daily mean temperature into heating or cooling degree days (`hdd_2t`, `cdd_2t`) for any base in degC, degF or K.
 - **Derived thermodynamic variables:** `relative_humidity` / `dewpoint` (and their `*_fields` streaming forms) pair temperature with dewpoint, relative humidity or specific humidity (with the level's pressure or a pressure field), using the IFS's saturation vapour pressure over water, ice or the mixed phase. `wind_chill` (JAG/TI index of the NWS and Environment Canada, from 2t and 10u / 10v or a wind speed; null above 10 degC or at 4.8 km/h and less) and `heat_index` (NWS algorithm, from 2t with 2r or 2d) follow the same pattern, as do `apparent_temperature` (Steadman as the BoM, or the NWS: wind chill, heat index, else the temperature), `potential_temperature` and `equivalent_potential_temperature` (Bolton 1980), with the array functions `mixing_ratio_from_specific_humidity` and `specific_humidity_from_mixing_ratio`. See "Humidity, temperature indices and potential temperature".

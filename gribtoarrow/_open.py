@@ -17,6 +17,7 @@ from ._reader import GribReader
 from ._stores import _anonymous_https_url
 from ._summary import Summary
 from ._table import TableReader, open_table
+from ._variables import VariableNames
 from ._zarr import ZarrReader
 
 _FORMATS = ("grib", "zarr", "table")
@@ -79,6 +80,7 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     longitudes: Longitudes | None = None,
     names: ColumnNames | None = None,
     missing: Missing | None = None,
+    variable_names: VariableNames | None = None,
     **kwargs: Any,
 ) -> GribReader | ZarrReader | TableReader:
     """
@@ -109,6 +111,8 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     missing : {"null", "file"} or float, optional
         What a point missing under a GRIB bitmap holds in the tables of the reader, as ``longitudes``: null (the
         default), the field's own marker (``"file"``) or a number.
+    variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
+        Add the ``variable`` and ``units`` columns to the tables of this reader (see `GribReader.to_table`), as ``longitudes``.
     **kwargs
         For a GRIB URL, passed to `GribReader.from_url` (``index``, ``where``, ``max_workers``, ``timeout``,
         ``storage_options``). For a Zarr source, passed to `ZarrReader` (``variables``, ``group``,
@@ -134,7 +138,7 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     >>> reader = gribtoarrow.open("forecast.grib2").where(variable="2t")  # doctest: +SKIP
     >>> table = reader.to_table()  # doctest: +SKIP
     """
-    own: dict[str, Any] = {k: v for k, v in (("longitudes", longitudes), ("names", names), ("missing", missing)) if v is not None}
+    own: dict[str, Any] = {k: v for k, v in (("longitudes", longitudes), ("names", names), ("missing", missing), ("variable_names", variable_names)) if v is not None}
     if format is not None and format not in _FORMATS:
         raise ValueError(f"format must be 'grib', 'zarr' or 'table', got {format!r}")
 
@@ -146,7 +150,7 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
         if format == "table":
             raise ValueError("format='table' needs a Parquet path: a table is read from files, not from GRIB bytes")
         _no_kwargs(kwargs, "bytes")
-        return GribReader.from_bytes(source, longitudes=longitudes, names=names, missing=missing)
+        return GribReader.from_bytes(source, **own)
 
     location = os.fspath(source)
     if isinstance(location, bytes):
@@ -172,7 +176,7 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
             "Pass format='grib', 'zarr' or 'table' to choose."
         )
     _no_kwargs(kwargs, "a local GRIB file")
-    return GribReader(location, longitudes=longitudes, names=names, missing=missing)
+    return GribReader(location, **own)
 
 
 def summarize(source: Any, **kwargs: Any) -> Summary:
