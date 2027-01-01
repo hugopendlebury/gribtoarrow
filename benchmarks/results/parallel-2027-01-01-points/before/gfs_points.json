@@ -1,0 +1,404 @@
+{
+ "entries": [
+  {
+   "tool": "seq_gta",
+   "scenario": "points",
+   "dataset": "gfs",
+   "workers": 1,
+   "n": 100000,
+   "variant_ecc": "kdtree",
+   "variant": "",
+   "xr_variant": "",
+   "sched": "threads",
+   "status": "ok",
+   "runs": 3,
+   "wall_s": {
+    "median": 6.416282665988547,
+    "min": 6.3524665419972735,
+    "max": 6.675402791006491,
+    "n": 3
+   },
+   "cpu_s": {
+    "median": 6.306597999999999,
+    "min": 6.244111,
+    "max": 6.375338,
+    "n": 3
+   },
+   "cpu_util": {
+    "median": 0.9927794122654516,
+    "min": 0.9353908963235068,
+    "max": 0.993618631204391,
+    "n": 3
+   },
+   "peak_rss_sum_mb": {
+    "median": 242.65625,
+    "min": 240.6875,
+    "max": 244.734375,
+    "n": 3
+   },
+   "phases_wall_s": {
+    "extract": {
+     "median": 2.3213594959670445,
+     "min": 2.2695654919953085,
+     "max": 2.3347706700733397,
+     "n": 3
+    },
+    "setup": {
+     "median": 0.006960915998206474,
+     "min": 0.0068894579890184104,
+     "max": 0.013730166989262216,
+     "n": 3
+    },
+    "write": {
+     "median": 3.613567175983917,
+     "min": 3.596570792069542,
+     "max": 3.672325708059361,
+     "n": 3
+    }
+   },
+   "result": {
+    "rows": 15400000,
+    "messages": 154
+   },
+   "extra": {},
+   "env": {
+    "libeccodes_loaded": [
+     "/private/tmp/claude-501/s/660173168350/scratchpad/ecprefix/lib/libeccodes.dylib",
+     "/private/tmp/claude-501/s/660173168350/scratchpad/ecprefix/lib/libeccodes_memfs.dylib"
+    ],
+    "versions": {
+     "gribtoarrow": "0.3.0",
+     "eccodes": "2.41.0",
+     "cfgrib": "0.9.15.1",
+     "xarray": "2026.12.0",
+     "dask": "2026.11.0",
+     "distributed": "2026.11.0",
+     "pyarrow": "26.0.1",
+     "numpy": "2.5.5",
+     "scipy": "1.18.1"
+    }
+   },
+   "verify": {}
+  },
+  {
+   "tool": "gta_export",
+   "scenario": "points",
+   "dataset": "gfs",
+   "workers": 1,
+   "n": 100000,
+   "variant_ecc": "kdtree",
+   "variant": "",
+   "xr_variant": "",
+   "sched": "threads",
+   "status": "ok",
+   "runs": 3,
+   "wall_s": {
+    "median": 2.991719458004809,
+    "min": 2.976188957996783,
+    "max": 3.0667796670022653,
+    "n": 3
+   },
+   "cpu_s": {
+    "median": 3.022891,
+    "min": 3.022663,
+    "max": 3.060212,
+    "n": 3
+   },
+   "cpu_util": {
+    "median": 1.0103430627201346,
+    "min": 0.9978584483675395,
+    "max": 1.0156918941177213,
+    "n": 3
+   },
+   "peak_rss_sum_mb": {
+    "median": 217.03125,
+    "min": 215.40625,
+    "max": 220.59375,
+    "n": 3
+   },
+   "phases_wall_s": {
+    "setup": {
+     "median": 0.006708958011586219,
+     "min": 0.006679333993815817,
+     "max": 0.007014666000031866,
+     "n": 3
+    },
+    "to_parquet": {
+     "median": 2.5714117500028806,
+     "min": 2.5664798749930924,
+     "max": 2.5944190000009257,
+     "n": 3
+    }
+   },
+   "result": {
+    "rows": 15400000,
+    "messages": 154
+   },
+   "extra": {},
+   "env": {
+    "libeccodes_loaded": [
+     "/private/tmp/claude-501/s/660173168350/scratchpad/ecprefix/lib/libeccodes.dylib",
+     "/private/tmp/claude-501/s/660173168350/scratchpad/ecprefix/lib/libeccodes_memfs.dylib"
+    ],
+    "versions": {
+     "gribtoarrow": "0.3.0",
+     "eccodes": "2.41.0",
+     "cfgrib": "0.9.15.1",
+     "xarray": "2026.12.0",
+     "dask": "2026.11.0",
+     "distributed": "2026.11.0",
+     "pyarrow": "26.0.1",
+     "numpy": "2.5.5",
+     "scipy": "1.18.1"
+    }
+   },
+   "verify": {
+    "vs_own_sequential": {
+     "identical": true,
+     "messages": 154,
+     "rows": 15400000
+    }
+   }
+  },
+  {
+   "tool": "gta_export",
+   "scenario": "points",
+   "dataset": "gfs",
+   "workers": 2,
+   "n": 100000,
+   "variant_ecc": "kdtree",
+   "variant": "",
+   "xr_variant": "",
+   "sched": "threads",
+   "status": "ok",
+   "runs": 3,
+   "wall_s": {
+    "median": 2.0185276249976596,
+    "min": 2.0167632910015527,
+    "max": 2.0227140420029173,
+    "n": 3
+   },
+   "cpu_s": {
+    "median": 3.1247409999999998,
+    "min": 3.114556,
+    "max": 3.130262,
+    "n": 3
+   },
+   "cpu_util": {
+    "median": 1.549384111631767,
+    "min": 1.5397905662017983,
+    "max": 1.5507650037752787,
+    "n": 3
+   },
+   "peak_rss_sum_mb": {
+    "median": 263.8125,
+    "min": 262.359375,
+    "max": 265.765625,
+    "n": 3
+   },
+   "phases_wall_s": {
+    "setup": {
+     "median": 0.0067418329999782145,
+     "min": 0.006680541002424434,
+     "max": 0.006741834004060365,
+     "n": 3
+    },
+    "to_parquet": {
+     "median": 1.594351749998168,
+     "min": 1.5900582089961972,
+     "max": 1.6007328330015298,
+     "n": 3
+    }
+   },
+   "result": {
+    "rows": 15400000,
+    "messages": 154
+   },
+   "extra": {},
+   "env": {
+    "libeccodes_loaded": [
+     "/private/tmp/claude-501/s/660173168350/scratchpad/ecprefix/lib/libeccodes.dylib",
+     "/private/tmp/claude-501/s/660173168350/scratchpad/ecprefix/lib/libeccodes_memfs.dylib"
+    ],
+    "versions": {
+     "gribtoarrow": "0.3.0",
+     "eccodes": "2.41.0",
+     "cfgrib": "0.9.15.1",
+     "xarray": "2026.12.0",
+     "dask": "2026.11.0",
+     "distributed": "2026.11.0",
+     "pyarrow": "26.0.1",
+     "numpy": "2.5.5",
+     "scipy": "1.18.1"
+    }
+   },
+   "verify": {
+    "vs_own_sequential": {
+     "identical": true,
+     "messages": 154,
+     "rows": 15400000
+    }
+   }
+  },
+  {
+   "tool": "gta_export",
+   "scenario": "points",
+   "dataset": "gfs",
+   "workers": 4,
+   "n": 100000,
+   "variant_ecc": "kdtree",
+   "variant": "",
+   "xr_variant": "",
+   "sched": "threads",
+   "status": "ok",
+   "runs": 3,
+   "wall_s": {
+    "median": 1.4850241669919342,
+    "min": 1.4842388329998357,
+    "max": 1.4864318750042003,
+    "n": 3
+   },
+   "cpu_s": {
+    "median": 3.175251,
+    "min": 3.173055,
+    "max": 3.185583,
+    "n": 3
+   },
+   "cpu_util": {
+    "median": 2.137833163674105,
+    "min": 2.1361564249226204,
+    "max": 2.145138827237215,
+    "n": 3
+   },
+   "peak_rss_sum_mb": {
+    "median": 340.4375,
+    "min": 331.46875,
+    "max": 341.25,
+    "n": 3
+   },
+   "phases_wall_s": {
+    "setup": {
+     "median": 0.0067205000086687505,
+     "min": 0.0067161250044591725,
+     "max": 0.00672104099066928,
+     "n": 3
+    },
+    "to_parquet": {
+     "median": 1.0740198749990668,
+     "min": 1.0729224579990841,
+     "max": 1.0749023749958724,
+     "n": 3
+    }
+   },
+   "result": {
+    "rows": 15400000,
+    "messages": 154
+   },
+   "extra": {},
+   "env": {
+    "libeccodes_loaded": [
+     "/private/tmp/claude-501/s/660173168350/scratchpad/ecprefix/lib/libeccodes.dylib",
+     "/private/tmp/claude-501/s/660173168350/scratchpad/ecprefix/lib/libeccodes_memfs.dylib"
+    ],
+    "versions": {
+     "gribtoarrow": "0.3.0",
+     "eccodes": "2.41.0",
+     "cfgrib": "0.9.15.1",
+     "xarray": "2026.12.0",
+     "dask": "2026.11.0",
+     "distributed": "2026.11.0",
+     "pyarrow": "26.0.1",
+     "numpy": "2.5.5",
+     "scipy": "1.18.1"
+    }
+   },
+   "verify": {
+    "vs_own_sequential": {
+     "identical": true,
+     "messages": 154,
+     "rows": 15400000
+    }
+   }
+  },
+  {
+   "tool": "gta_export",
+   "scenario": "points",
+   "dataset": "gfs",
+   "workers": 8,
+   "n": 100000,
+   "variant_ecc": "kdtree",
+   "variant": "",
+   "xr_variant": "",
+   "sched": "threads",
+   "status": "ok",
+   "runs": 3,
+   "wall_s": {
+    "median": 1.3501039580005454,
+    "min": 1.311117417004425,
+    "max": 1.366908208001405,
+    "n": 3
+   },
+   "cpu_s": {
+    "median": 3.548963,
+    "min": 3.4807059999999996,
+    "max": 3.6579610000000002,
+    "n": 3
+   },
+   "cpu_util": {
+    "median": 2.5963433237327904,
+    "min": 2.5781022115917636,
+    "max": 2.7899568357176774,
+    "n": 3
+   },
+   "peak_rss_sum_mb": {
+    "median": 496.53125,
+    "min": 477.328125,
+    "max": 502.296875,
+    "n": 3
+   },
+   "phases_wall_s": {
+    "setup": {
+     "median": 0.006725125000230037,
+     "min": 0.00670404099219013,
+     "max": 0.006764207995729521,
+     "n": 3
+    },
+    "to_parquet": {
+     "median": 0.9031173330004094,
+     "min": 0.8851119580067461,
+     "max": 0.9079159160028212,
+     "n": 3
+    }
+   },
+   "result": {
+    "rows": 15400000,
+    "messages": 154
+   },
+   "extra": {},
+   "env": {
+    "libeccodes_loaded": [
+     "/private/tmp/claude-501/s/660173168350/scratchpad/ecprefix/lib/libeccodes.dylib",
+     "/private/tmp/claude-501/s/660173168350/scratchpad/ecprefix/lib/libeccodes_memfs.dylib"
+    ],
+    "versions": {
+     "gribtoarrow": "0.3.0",
+     "eccodes": "2.41.0",
+     "cfgrib": "0.9.15.1",
+     "xarray": "2026.12.0",
+     "dask": "2026.11.0",
+     "distributed": "2026.11.0",
+     "pyarrow": "26.0.1",
+     "numpy": "2.5.5",
+     "scipy": "1.18.1"
+    }
+   },
+   "verify": {
+    "vs_own_sequential": {
+     "identical": true,
+     "messages": 154,
+     "rows": 15400000
+    }
+   }
+  }
+ ]
+}

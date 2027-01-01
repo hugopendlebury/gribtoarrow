@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -106,6 +107,32 @@ namespace {
             return 0;
         }
         return codes_get_double_array(h, "values", out, size);
+    }
+
+    // The values at location.indexes without decoding the whole field into memory; false if that needs ecCodes.
+    // `size` is the size of "values".
+    bool getValuesAt(codes_handle* h, GribLocationData& location, double* out, size_t size) {
+        const auto& indexes = location.indexes;
+        const void* message = nullptr;
+        size_t length = 0;
+        double missing = 0.0;
+        if (!fastDecodeEnabled.load(std::memory_order_relaxed) ||
+            indexes.size() > std::numeric_limits<uint32_t>::max() || codes_get_message(h, &message, &length) != 0 ||
+            codes_get_double(h, "missingValue", &missing) != 0) {
+            return false;
+        }
+        std::call_once(location.orderOnce, [&]() {
+            std::vector<uint32_t> order(indexes.size());
+            std::iota(order.begin(), order.end(), uint32_t(0));
+            std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return indexes[a] < indexes[b]; });
+            location.order = std::move(order);
+        });
+        if (!fastdecode::decodeAt(static_cast<const uint8_t*>(message), length, missing, indexes.data(),
+                                  location.order.data(), indexes.size(), out, size)) {
+            return false;
+        }
+        fastDecodes.fetch_add(1, std::memory_order_relaxed);
+        return true;
     }
 
     template <typename T>
@@ -1367,10 +1394,12 @@ namespace {
         auto values = allocateShared<double>(numberOfPoints, "values");
 
         if (numberOfPoints > 0) {
-            // Element access on complex / ccsds packed messages decodes the whole field anyway, and for simple
-            // packing it is 3 - 15 times slower than a full decode once there are many points. Full decode into a
-            // reused buffer followed by a gather is never meaningfully slower, so it is the default.
-            const bool useElements = valueExtractionMode.load() == ValueExtractionMode::Elements;
+            // The default is our own decoder, which needs no memory for the field, and for the messages it does not
+            // take a full decode by ecCodes into a reused buffer followed by a gather. (ecCodes' element access decodes
+            // the whole field of complex / ccsds packed messages anyway, and for simple packing it is 3 - 15 times
+            // slower than a full decode once there are many points.)
+            const auto mode = valueExtractionMode.load();
+            const bool useElements = mode == ValueExtractionMode::Elements;
             int ret_code = 0;
             const char* what = "codes_get_double_elements";
             if (useElements) {
@@ -1380,7 +1409,9 @@ namespace {
                 what = "codes_get_double_array";
                 size_t size = 0;
                 ret_code = codes_get_size(h.get(), "values", &size);
-                if (ret_code == 0) {
+                const bool done = ret_code == 0 && mode == ValueExtractionMode::Auto &&
+                                  getValuesAt(h.get(), *location_data, values->data(), size);
+                if (ret_code == 0 && !done) {
                     auto& scratch = threadScratch(size);
                     ret_code = getValues(h.get(), scratch.data(), &size);
                     if (ret_code == 0) {

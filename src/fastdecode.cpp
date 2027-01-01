@@ -2,6 +2,7 @@
 #include "fastdecode.hpp"
 
 #include <cstring>
+#include <limits>
 
 namespace {
 
@@ -63,7 +64,20 @@ namespace {
         int binaryScale = 0;
         int decimalScale = 0;
         unsigned bits = 0;
+        const uint8_t* representation = nullptr;  // section 5 (GRIB2)
+        size_t representationLength = 0;
+        unsigned packing = 0;                     // its template: 0 is simple, 2 and 3 are complex
     };
+
+    // The `bits` (1 - 32) bits at position `bit`, which must be inside the data. They span at most 7 + 32 bits, so
+    // 8 bytes always hold them.
+    inline uint64_t bitField(const uint8_t* data, size_t dataLength, size_t bit, unsigned bits) {
+        const size_t byte = bit >> 3;
+        const size_t left = dataLength - byte;
+        const uint64_t word = left >= 8 ? bigEndian64(data + byte)
+                                        : bigEndian(data + byte, static_cast<int>(left)) << (64 - 8 * left);
+        return word << (bit & 7) >> (64 - bits);
+    }
 
     bool locateGrib1(const uint8_t* msg, size_t length, size_t n, Packed& packed) {
         const size_t end = length - 4;
@@ -145,9 +159,10 @@ namespace {
                     grid = section;
                     break;
                 case 5:
-                    // Template 5.0 is 21 bytes
-                    if (representation != nullptr || size < 21 || bigEndian(section + 9, 2) != 0) return false;
+                    // Template 5.0 is 21 bytes, the others start with the same fields
+                    if (representation != nullptr || size < 21) return false;
                     representation = section;
+                    packed.representationLength = size;
                     break;
                 case 6:
                     if (bitmap != nullptr || size < 6) return false;
@@ -182,20 +197,221 @@ namespace {
         packed.binaryScale = signMagnitude16(representation + 15);
         packed.decimalScale = signMagnitude16(representation + 17);
         packed.bits = representation[19];
+        packed.representation = representation;
+        packed.packing = static_cast<unsigned>(bigEndian(representation + 9, 2));
         return true;
+    }
+
+    bool locate(const uint8_t* msg, size_t length, size_t n, Packed& packed) {
+        if (msg == nullptr || length < 20 || std::memcmp(msg, "GRIB", 4) != 0 ||
+            std::memcmp(msg + length - 4, "7777", 4) != 0) {
+            return false;
+        }
+        return msg[7] == 1   ? locateGrib1(msg, length, n, packed)
+               : msg[7] == 2 ? locateGrib2(msg, length, n, packed)
+                             : false;
+    }
+
+    size_t bitsSet(uint64_t x) {
+        x -= (x >> 1) & 0x5555555555555555;
+        x = (x & 0x3333333333333333) + ((x >> 2) & 0x3333333333333333);
+        x = (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0f;
+        return static_cast<size_t>((x * 0x0101010101010101) >> 56);
+    }
+
+    // The bits set in mask from bit `from` up to (not including) bit `to`
+    size_t bitsSet(const uint8_t* mask, size_t from, size_t to) {
+        size_t count = 0;
+        for (; from < to && (from & 7) != 0; ++from) {
+            count += (mask[from >> 3] >> (7 - (from & 7))) & 1;
+        }
+        for (; to - from >= 64; from += 64) {
+            count += bitsSet(bigEndian64(mask + (from >> 3)));
+        }
+        for (; from < to; ++from) {
+            count += (mask[from >> 3] >> (7 - (from & 7))) & 1;
+        }
+        return count;
+    }
+
+    // The points wanted, in the order of the stored values. Points under a bitmap get `missing` as they are passed.
+    class Points {
+    public:
+        static constexpr size_t NONE = std::numeric_limits<size_t>::max();
+
+        Points(const int* indexes, const uint32_t* order, size_t m, const uint8_t* mask, double missing, double* out)
+            : indexes(indexes), order(order), m(m), mask(mask), missing(missing), out(out) {
+            advance();
+        }
+
+        // The position among the stored values of the next point, or NONE
+        size_t wanted() const { return want; }
+
+        // The value of that point (several locations can share it). Returns the next position.
+        size_t put(double value) {
+            const int point = indexes[order[next]];
+            do {
+                out[order[next++]] = value;
+            } while (next < m && indexes[order[next]] == point);
+            advance();
+            return want;
+        }
+
+    private:
+        void advance() {
+            for (; next < m; ++next) {
+                const size_t point = static_cast<size_t>(indexes[order[next]]);
+                if (mask == nullptr) {
+                    want = point;
+                    return;
+                }
+                if ((mask[point >> 3] >> (7 - (point & 7))) & 1) {
+                    stored += bitsSet(mask, counted, point);
+                    counted = point;
+                    want = stored;
+                    return;
+                }
+                out[order[next]] = missing;
+            }
+            want = NONE;
+        }
+
+        const int* indexes;
+        const uint32_t* order;
+        size_t m;
+        const uint8_t* mask;
+        double missing;
+        double* out;
+        size_t next = 0;
+        size_t want = NONE;
+        size_t counted = 0;  // the grid points before this one have `stored` values
+        size_t stored = 0;
+    };
+
+    // Bit fields one after the other
+    struct BitStream {
+        const uint8_t* data;
+        size_t length;
+        size_t at = 0;
+
+        uint64_t next(unsigned bits) {
+            if (bits == 0) {
+                return 0;
+            }
+            const uint64_t x = bitField(data, length, at, bits);
+            at += bits;
+            return x;
+        }
+    };
+
+    // Groups of integers, each with its own reference, width and length; with spatial differencing they are first or
+    // second order differences, so every one is needed for those after it.
+    template <typename Value>
+    bool streamComplex(const Packed& packed, const Value& value, Points& points) {
+        const uint8_t* section = packed.representation;
+        const bool differences = packed.packing == 3;
+        // Octet 23: missing values in the data itself
+        if (packed.representationLength < (differences ? 49u : 47u) || section[22] != 0) {
+            return false;
+        }
+        const size_t groups = bigEndian(section + 31, 4);
+        const uint64_t referenceWidth = section[35];
+        const unsigned widthBits = section[36];
+        const uint64_t referenceLength = bigEndian(section + 37, 4);
+        const uint64_t lengthIncrement = section[41];
+        const uint64_t lastLength = bigEndian(section + 42, 4);
+        const unsigned lengthBits = section[46];
+        const unsigned diffOrder = differences ? section[47] : 0;
+        const unsigned octets = differences ? section[48] : 0;
+        if (widthBits > 32 || lengthBits > 32 || (differences && (diffOrder < 1 || diffOrder > 2 || octets < 1 || octets > 4))) {
+            return false;
+        }
+
+        const size_t descriptors = differences ? (diffOrder + 1) * octets : 0;
+        const size_t widthsAt = descriptors + (groups * packed.bits + 7) / 8;
+        const size_t lengthsAt = widthsAt + (groups * widthBits + 7) / 8;
+        const size_t valuesAt = lengthsAt + (groups * lengthBits + 7) / 8;
+        if (valuesAt > packed.dataLength) {
+            return false;
+        }
+        BitStream references{packed.data + descriptors, widthsAt - descriptors};
+        BitStream widths{packed.data + widthsAt, lengthsAt - widthsAt};
+        BitStream lengths{packed.data + lengthsAt, valuesAt - lengthsAt};
+        BitStream values{packed.data + valuesAt, packed.dataLength - valuesAt};
+
+        // Unsigned arithmetic wraps like the signed one of ecCodes does in practice, but is defined
+        uint64_t first[2] = {0, 0};
+        uint64_t bias = 0;
+        if (differences) {
+            for (unsigned i = 0; i < diffOrder; ++i) {
+                first[i] = bigEndian(packed.data + i * octets, static_cast<int>(octets));
+            }
+            const uint64_t raw = bigEndian(packed.data + diffOrder * octets, static_cast<int>(octets));
+            const uint64_t sign = uint64_t(1) << (8 * octets - 1);
+            bias = raw & sign ? 0 - (raw & (sign - 1)) : raw;
+        }
+
+        const auto put = [&](uint64_t x) { return points.put(value(static_cast<double>(static_cast<int64_t>(x)))); };
+        size_t want = points.wanted();
+        size_t at = 0;
+        uint64_t last = 0, beforeLast = 0;
+        for (size_t group = 0; group < groups; ++group) {
+            const uint64_t reference = references.next(packed.bits);
+            const uint64_t width = widths.next(widthBits) + referenceWidth;
+            uint64_t size = lengths.next(lengthBits) * lengthIncrement + referenceLength;
+            if (group + 1 == groups) {
+                size = lastLength;
+            }
+            if (width > 32 || size > packed.count - at || size * width > values.length * 8 - values.at) {
+                return false;
+            }
+            const unsigned bits = static_cast<unsigned>(width);
+            const size_t stop = at + size;
+            if (!differences || want == Points::NONE) {  // no value needs those before it
+                const size_t start = values.at;
+                while (want < stop) {
+                    values.at = start + (want - at) * bits;
+                    want = put(reference + values.next(bits));
+                }
+                values.at = start + size * bits;
+                at = stop;
+                continue;
+            }
+            for (; at < stop && at < diffOrder; ++at) {  // the first ones are in the descriptors
+                values.next(bits);
+                beforeLast = last;
+                last = first[at];
+                if (at == want) {
+                    want = put(last);
+                }
+            }
+            const uint64_t add = reference + bias;
+            if (diffOrder == 1) {
+                for (; at < stop; ++at) {
+                    last += values.next(bits) + add;
+                    if (at == want) {
+                        want = put(last);
+                    }
+                }
+            } else {
+                for (; at < stop; ++at) {
+                    const uint64_t x = values.next(bits) + add + 2 * last - beforeLast;
+                    beforeLast = last;
+                    last = x;
+                    if (at == want) {
+                        want = put(x);
+                    }
+                }
+            }
+        }
+        return at == packed.count;
     }
 
 }
 
 bool fastdecode::decodeSimple(const uint8_t* msg, size_t length, double missing, double* out, size_t n) {
-    if (msg == nullptr || length < 20 || std::memcmp(msg, "GRIB", 4) != 0 ||
-        std::memcmp(msg + length - 4, "7777", 4) != 0) {
-        return false;
-    }
     Packed packed;
-    const bool located = msg[7] == 1   ? locateGrib1(msg, length, n, packed)
-                         : msg[7] == 2 ? locateGrib2(msg, length, n, packed)
-                                       : false;
+    const bool located = locate(msg, length, n, packed) && packed.packing == 0;
     const unsigned bits = packed.bits;
     if (!located || bits == 0 || bits > 32 || packed.count > packed.dataLength * 8 / bits ||
         (packed.mask == nullptr && packed.count != n)) {
@@ -208,15 +424,7 @@ bool fastdecode::decodeSimple(const uint8_t* msg, size_t length, double missing,
     const double scale = power(2.0, packed.binaryScale);
     const double factor = power(10.0, -packed.decimalScale);
     const auto value = [=](uint64_t x) { return (static_cast<double>(x) * scale + reference) * factor; };
-    // The integer at position i. It spans at most 7 + 32 bits, so 8 bytes always hold it.
-    const auto packedInteger = [=](size_t i) {
-        const size_t bit = i * bits;
-        const size_t byte = bit >> 3;
-        const size_t left = dataLength - byte;
-        const uint64_t word = left >= 8 ? bigEndian64(data + byte)
-                                        : bigEndian(data + byte, static_cast<int>(left)) << (64 - 8 * left);
-        return word << (bit & 7) >> (64 - bits);
-    };
+    const auto packedInteger = [=](size_t i) { return bitField(data, dataLength, i * bits, bits); };
 
     if (packed.mask != nullptr) {
         const uint8_t* mask = packed.mask;
@@ -251,6 +459,40 @@ bool fastdecode::decodeSimple(const uint8_t* msg, size_t length, double missing,
         for (size_t i = 0; i < n; ++i) {
             out[i] = value(packedInteger(i));
         }
+    }
+    return true;
+}
+
+bool fastdecode::decodeAt(const uint8_t* msg, size_t length, double missing, const int* indexes, const uint32_t* order,
+                          size_t m, double* out, size_t n) {
+    Packed packed;
+    if (m == 0 || indexes[order[0]] < 0 || static_cast<size_t>(indexes[order[m - 1]]) >= n ||
+        !locate(msg, length, n, packed)) {
+        return false;
+    }
+    const unsigned bits = packed.bits;
+    const bool simple = packed.packing == 0;
+    if ((!simple && packed.packing != 2 && packed.packing != 3) || bits > 32 ||
+        packed.count != (packed.mask == nullptr ? n : bitsSet(packed.mask, 0, n)) ||
+        (simple && bits != 0 && packed.count > packed.dataLength * 8 / bits)) {
+        return false;
+    }
+    Points points(indexes, order, m, packed.mask, missing, out);
+    const double reference = packed.reference;
+    if (bits == 0) {  // a constant field: ecCodes does not scale it
+        while (points.wanted() != Points::NONE) {
+            points.put(reference);
+        }
+        return true;
+    }
+    const double scale = power(2.0, packed.binaryScale);
+    const double factor = power(10.0, -packed.decimalScale);
+    const auto value = [=](double x) { return (x * scale + reference) * factor; };
+    if (!simple) {
+        return streamComplex(packed, value, points);
+    }
+    for (size_t at = points.wanted(); at != Points::NONE;) {
+        at = points.put(value(static_cast<double>(bitField(packed.data, packed.dataLength, at * bits, bits))));
     }
     return true;
 }

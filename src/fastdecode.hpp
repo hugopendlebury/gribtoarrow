@@ -13,4 +13,12 @@ namespace fastdecode {
     // Never reads outside msg[0..length).
     bool decodeSimple(const uint8_t* msg, size_t length, double missing, double* out, size_t n);
 
+    // Only the values at the points indexes[0..m) of the same array of `n`, into out[0..m), without an array of the whole
+    // field: simple packing is read where the points are, complex packing (GRIB2 templates 5.2 and 5.3, with or without
+    // spatial differencing) is a stream of which the points are kept. `order` has the positions 0..m-1 sorted by index.
+    // Takes what decodeSimple takes, complex packing without missing values of its own (a bitmap is fine), and constant
+    // GRIB2 fields. Otherwise the same contract: the bits of ecCodes, or false with `out` unspecified.
+    bool decodeAt(const uint8_t* msg, size_t length, double missing, const int* indexes, const uint32_t* order, size_t m,
+                  double* out, size_t n);
+
 }

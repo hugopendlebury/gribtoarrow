@@ -1,4 +1,4 @@
-"""The simple packing decoder (src/fastdecode.cpp) must give the same bits as ecCodes, and leave the rest to it.
+"""Our own decoder (src/fastdecode.cpp) must give the same bits as ecCodes, and leave the rest to it.
 
 Messages are built here (random packed integers behind the header of a small fixture), so every bit width and many scale
 factors are covered without more fixture files. `_setFastDecode(False)` gives the ecCodes result to compare with.
@@ -24,6 +24,7 @@ GRIB1, GRIB2 = "norway_iscans_negatively.grb", "windows_gfs_f003.grib2"
 def restore():
     yield
     _core._setFastDecode(True)
+    _core._setValueExtractionMode(0)
 
 
 def first_message(name):
@@ -48,6 +49,12 @@ def pack(integers, bits):
 
 
 def grib2(integers, bits, reference, binary, decimal, mask=None):
+    representation = struct.pack(">IBIHf", 21, 5, len(integers), 0, reference) + sign_magnitude(binary) + sign_magnitude(decimal) + bytes([bits, 0])
+    return grib2_message(representation, pack(integers, bits)[0], mask)
+
+
+def grib2_message(representation, data, mask=None):
+    """Sections 5 - 7 behind the other sections of a fixture of 20 points."""
     template = first_message(GRIB2)
     out, at = template[:16], 16
     while template[at:at + 4] != b"7777":
@@ -55,13 +62,12 @@ def grib2(integers, bits, reference, binary, decimal, mask=None):
         if template[at + 4] < 5:
             out += template[at:at + size]
         at += size
-    out += struct.pack(">IBIHf", 21, 5, len(integers), 0, reference) + sign_magnitude(binary) + sign_magnitude(decimal) + bytes([bits, 0])
+    out += representation
     if mask is None:
         out += struct.pack(">IBB", 6, 6, 255)
     else:
         packed_mask = pack(mask, 1)[0]
         out += struct.pack(">IBB", 6 + len(packed_mask), 6, 0) + packed_mask
-    data = pack(integers, bits)[0]
     out += struct.pack(">IB", 5 + len(data), 7) + data + b"7777"
     return out[:8] + struct.pack(">Q", len(out)) + out[16:]
 
@@ -156,6 +162,169 @@ def test_files_do_not_change(name):
     assert len(tables[True]) == len(tables[False])
     for a, b in zip(tables[True], tables[False]):
         assert a.equals(b)
+
+
+def complex_grib2(rng, integers, order, reference=0.0, binary=0, decimal=0, mask=None):
+    """Complex packing (template 5.2), or with differences of the given order (5.3), in groups of random lengths."""
+    n = len(integers)
+    stored, bias = list(integers), 0
+    if order:
+        differences = [0] * order
+        for i in range(order, n):
+            before = integers[i - 1] if order == 1 else 2 * integers[i - 1] - integers[i - 2]
+            differences.append(integers[i] - before)
+        bias = min(differences[order:], default=0)
+        stored = [0] * order + [x - bias for x in differences[order:]]
+    increment, shortest = rng.randint(1, 3), rng.randint(1, 3)
+    lengths = []
+    while sum(lengths) < n:
+        lengths.append(min(shortest + increment * rng.randint(0, 3), n - sum(lengths)))
+    last = lengths[-1]
+    groups, at = [], 0
+    for length in lengths:
+        groups.append(stored[at:at + length])
+        at += length
+    references = [min(g) for g in groups]
+    widths = [(max(g) - min(g)).bit_length() + rng.choice((0, 0, 1)) for g in groups]
+    bits = max(1, max(references).bit_length())
+    narrowest = min(widths)
+    width_bits = (max(widths) - narrowest).bit_length()
+    length_bits = 2
+    data = b""
+    if order:
+        octets = max(1, *((abs(x).bit_length() + 8) // 8 for x in (*integers[:order], bias)))
+        for x in integers[:order]:
+            data += x.to_bytes(octets, "big")
+        data += (abs(bias) | (1 << 8 * octets - 1 if bias < 0 else 0)).to_bytes(octets, "big")
+    data += pack(references, bits)[0] + pack([w - narrowest for w in widths], width_bits)[0]
+    data += pack([(x - shortest) // increment for x in lengths[:-1]] + [0], length_bits)[0]
+    values = "".join(format(x - low, f"0{w}b") for g, low, w in zip(groups, references, widths) if w for x in g)
+    data += pack([int(b) for b in values], 1)[0]
+    representation = struct.pack(">HHf", 0, 2 + bool(order), reference)[2:] + sign_magnitude(binary) + sign_magnitude(decimal)
+    representation += bytes([bits, 0, 1, 0]) + bytes(8) + struct.pack(">IBBIBIB", len(groups), narrowest, width_bits, shortest, increment, last, length_bits)
+    if order:
+        representation += bytes([order, octets])
+    representation = struct.pack(">IBI", 9 + len(representation), 5, n) + representation
+    return grib2_message(representation, data, mask)
+
+
+def random_field(rng, order, masked, bits=16):
+    """A complex packed message, its mask and its integers."""
+    mask = [int(rng.random() < 0.6) for _ in range(POINTS[2])] if masked else None
+    if mask is not None:
+        mask[:3] = 1, 0, 1
+    integers = [rng.choice((0, 2**bits - 1, rng.getrandbits(rng.randint(1, bits)))) for _ in range(sum(mask) if mask else POINTS[2])]
+    return mask, integers
+
+
+@pytest.mark.parametrize("masked", [False, True], ids=["plain", "bitmap"])
+@pytest.mark.parametrize("order", [0, 1, 2])
+def test_points_of_complex_packing(order, masked):
+    """Without scaling the values are the packed integers, whichever points are asked for, in any order."""
+    rng = random.Random(10 * order + masked)
+    for _ in range(300):
+        mask, integers = random_field(rng, order, masked)
+        message = complex_grib2(rng, integers, order, mask=mask)
+        left = iter(integers)
+        field = [float(next(left)) if bit else 9999.0 for bit in (mask or [1] * POINTS[2])]
+        points = [rng.randrange(POINTS[2]) for _ in range(rng.randint(1, 30))]
+        assert _core._decodeAt(message, POINTS[2], points) == [field[i] for i in points]
+        assert not _core._fastDecodes(message, POINTS[2])  # whole fields are left to ecCodes
+
+
+def located_values(data, mode, fast=True):
+    """The bits at every grid point, some of them twice, in a shuffled order, of every message; and how many our decoder read.
+    `mode`: see `_setValueExtractionMode`."""
+    _core._setFastDecode(fast)
+    _core._setValueExtractionMode(mode)
+    grid = next(iter(GribReader.from_bytes(data))).get_data()
+    rows = list(range(grid.num_rows)) + [3, 3, 7]
+    random.Random(0).shuffle(rows)
+    locations = pa.table({"lat": grid["Latitudes"], "lon": grid["Longitudes"]}).take(rows)
+    before = _core._fastDecodeCount()
+    out = []
+    for message in GribReader.from_bytes(data).with_locations(locations):
+        out.append(message.get_data_with_locations()["value"].combine_chunks().view(pa.int64()))
+    return out, _core._fastDecodeCount() - before
+
+
+@pytest.mark.parametrize("masked", [False, True], ids=["plain", "bitmap"])
+@pytest.mark.parametrize("packing", ["simple", "constant", 0, 1, 2], ids=lambda p: f"order{p}" if isinstance(p, int) else p)
+def test_points_have_the_bits_of_eccodes(packing, masked):
+    rng = random.Random(f"{packing}{masked}")
+    messages = []
+    for _ in range(100):
+        mask, integers = random_field(rng, packing, masked)
+        scale = rng.uniform(-1e4, 1e4), rng.randint(-40, 20), rng.randint(-12, 12)
+        if packing == "constant":
+            messages.append(grib2([0] * len(integers), 0, *scale, mask))
+        elif packing == "simple":
+            messages.append(grib2(integers, 16, *scale, mask))
+        else:
+            messages.append(complex_grib2(rng, integers, packing, *scale, mask))
+    data = b"".join(messages)
+    ours, decoded = located_values(data, 0)
+    assert decoded == len(messages)  # it did not fall back
+    reference, by_eccodes = located_values(data, 2, fast=False)
+    assert by_eccodes == 0
+    assert ours == reference
+
+
+def test_points_of_grib1():
+    rng = random.Random(3)
+    data = b"".join(random_message(rng, 1, bits, bits % 2 == 0) for bits in range(1, 25))
+    ours, decoded = located_values(data, 0)
+    assert decoded == 24
+    assert ours == located_values(data, 2, fast=False)[0]
+
+
+@pytest.mark.parametrize("name, decoded", [("gep01.t00z.pgrb2a.0p50.f003", 85), ("ecmwfaifs0h.grib", 0)], ids=["complex", "ccsds"])
+def test_points_of_files(name, decoded):
+    data = (HERE / name).read_bytes()
+    ours, count = located_values(data, 0)
+    assert count == decoded
+    assert ours == located_values(data, 2, fast=False)[0]
+
+
+def test_points_outside_the_field_are_refused():
+    rng = random.Random(4)
+    for message in (grib2(list(range(20)), 8, 0.0, 0, 0), complex_grib2(rng, list(range(20)), 2)):
+        assert _core._decodeAt(message, 20, [19, 0]) == [19.0, 0.0]
+        for points in ([], [20], [0, -1]):
+            assert _core._decodeAt(message, 20, points) is None
+        assert _core._decodeAt(message, 21, [0]) is None  # another number of points
+
+
+def test_missing_values_in_the_data_are_left_to_eccodes():
+    message = bytearray(complex_grib2(random.Random(5), list(range(20)), 0))
+    at = message.index(struct.pack(">BIH", 5, 20, 2)) - 4
+    assert _core._decodeAt(bytes(message), 20, [1]) == [1.0]
+    message[at + 22] = 1
+    assert _core._decodeAt(bytes(message), 20, [1]) is None
+
+
+@pytest.mark.parametrize("packing", ["simple", 0, 1, 2], ids=lambda p: f"order{p}" if isinstance(p, int) else p)
+def test_damaged_points_behave_as_with_eccodes(packing):
+    """As test_damaged_messages_behave_as_with_eccodes: what it takes has the values of ecCodes."""
+    rng = random.Random(f"damaged{packing}")
+    _, integers = random_field(rng, 0, False)
+    first = grib2(integers, 16, 0.0, 0, 0)
+    taken = 0
+    for i in range(1000):
+        mask, integers = random_field(rng, packing, i % 2 == 1)
+        message = grib2(integers, 16, 1.5, 2, 1, mask) if packing == "simple" else complex_grib2(rng, integers, packing, 1.5, 2, 1, mask)
+        start = len(first) - 4 - 45 - 6 - 21  # section 5: the sections before it are those of `first`
+        damaged = bytearray(message)
+        for _ in range(rng.randint(1, 3)):
+            damaged[rng.randrange(start, len(damaged) - 4)] = rng.randrange(256)
+        if _core._decodeAt(bytes(damaged), POINTS[2], list(range(POINTS[2]))) is None:
+            continue
+        if ctypes.sizeof(ctypes.c_long) == 4:  # (ecCodes has other values there for integers of over 31 bits)
+            continue
+        taken += 1
+        data = first + bytes(damaged)
+        assert located_values(data, 0)[0] == located_values(data, 2, fast=False)[0], bytes(damaged).hex()
+    assert taken > 100 or ctypes.sizeof(ctypes.c_long) == 4
 
 
 def test_locations_use_the_decoder_from_the_first_message():

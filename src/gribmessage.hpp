@@ -19,7 +19,7 @@ class ArrowData;
 enum class ValueExtractionMode { Auto, Elements, FullDecode };
 void setValueExtractionMode(ValueExtractionMode mode);
 
-// Test / benchmark hooks of the simple packing decoder (src/fastdecode.hpp): switching it off leaves all decoding to
+// Test / benchmark hooks of our own decoder (src/fastdecode.hpp): switching it off leaves all decoding to
 // ecCodes, and the number of messages it has decoded in this process
 void setFastDecodeEnabled(bool enabled);
 uint64_t fastDecodeCount();

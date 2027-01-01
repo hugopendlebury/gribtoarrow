@@ -30,6 +30,9 @@ struct GribLocationData
     std::shared_ptr<std::vector<int64_t>> rows;
     // Indexes of the nearest grid points, to re-use with codes_get_double_elements
     std::vector<int> indexes;
+    // The positions of `indexes` sorted by index, built on first use (see fastdecode::decodeAt)
+    std::once_flag orderOnce;
+    std::vector<uint32_t> order;
     std::shared_ptr<std::vector<double>> distance;
     std::shared_ptr<std::vector<double>> nearestLatitude;
     std::shared_ptr<std::vector<double>> nearestLongitude;
