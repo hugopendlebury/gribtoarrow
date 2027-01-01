@@ -18,6 +18,7 @@ Results and analysis: [RESULTS.md](RESULTS.md).
 | `probe.py` | small targeted probes used in the "Issues found" section |
 | `run_parallel.py`, `tool_parallel.py`, `tool_parallel_xr.py`, `verify_parallel.py`, `report_parallel.py` | the parallel benchmark (1/2/4/8 workers, all three tools) and the xarray chunk experiments, see [Parallel benchmark](#parallel-benchmark) |
 | `probe_gil.py`, `probe_xarray_memory.py` | does eccodes-python release the GIL / where does cfgrib's memory go |
+| `bench_fast_decode.py` | the simple packing decoder on and off, on any GRIB files |
 | `report.py` | markdown tables (`results/tables.md`) and PNG charts |
 | `remote_bench.py` | remote subsetting benchmark, `GribReader.from_url` vs Herbie (+ xarray / cfgrib) on live NOAA data (needs network) |
 | `remote_verify.py` | equivalence checks for `remote_bench.py` (messages, values, nearest points vs a brute-force search) |
@@ -128,7 +129,7 @@ a libeccodes built with threads (`scripts/build_eccodes.sh`), which is required 
 
 ```bash
 PY=benchmarks/.venv/bin/python
-# one configuration: tool = seq_gta gta_map gta_parts | seq_ecc ecc_proc ecc_thr | seq_xr xr_thr xr_dist
+# one configuration: tool = seq_gta gta_map gta_parts gta_export gta_export_single | seq_ecc ecc_proc ecc_thr | seq_xr xr_thr xr_dist
 $PY benchmarks/run_parallel.py run --tool gta_parts --scenario decode --dataset hrrr --workers 4 --verify
 # a whole cell of the matrix (scenario = decode | points (N = 100,000), dataset = gfs | hrrr | multi | mixed), writes
 # results/parallel/<dataset>_<scenario>.json; every output is checked against the same tool's sequential output and deleted
@@ -138,6 +139,11 @@ $PY benchmarks/run_parallel.py xrc --scenario decode --dataset gfs --variant per
 $PY benchmarks/probe_gil.py; $PY benchmarks/probe_xarray_memory.py --dataset hrrr --trace
 $PY benchmarks/report_parallel.py        # results/parallel/tables.md and results/parallel_speedup.png
 ```
+
+`gta_export` and `gta_export_single` are `GribReader.to_parquet` (a file per worker / one file); `gta_map` and `gta_parts` write the
+tables of `GribReader.map` with pyarrow. `PARALLEL_RESULTS=<name>` writes to (and `report_parallel.py` reads) `results/<name>/`
+instead of `results/parallel/`. The eccodes-python decode is checked against an extra, untimed gribtoarrow run with
+`GRIBTOARROW_LONGITUDES=file`, because the default moves longitudes to -180..180.
 
 Each run is a fresh process tree; the parent samples the RSS of the whole tree every 50 ms (peak = max of the sum over the
 process and all its descendants), takes user+sys CPU from `wait4`, and kills the tree above 12 GB. Outputs go to

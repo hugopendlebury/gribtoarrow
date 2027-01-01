@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Markdown tables (results/parallel/tables.md) and the speedup chart (results/parallel_speedup.png) for the parallel
-benchmark.   python benchmarks/report_parallel.py"""
+benchmark.   python benchmarks/report_parallel.py
+PARALLEL_RESULTS=<directory in results/> selects another session (tables only, the chart needs every worker count)."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-RES = HERE / "results" / "parallel"
+SESSION = os.environ.get("PARALLEL_RESULTS", "parallel")
+RES = HERE / "results" / SESSION
 LABEL = {
     "seq_gta": "gribtoarrow, sequential loop",
     "gta_map": "gribtoarrow `map` -> 1 file",
     "gta_parts": "gribtoarrow `map`, worker threads write part files",
+    "gta_export": "gribtoarrow `to_parquet`, a file per worker",
+    "gta_export_single": "gribtoarrow `to_parquet(single_file=True)`",
     "seq_ecc": "eccodes-python, sequential",
     "ecc_proc": "eccodes-python, process pool -> parts -> merged 1 file",
     "ecc_proc_parts": "eccodes-python, process pool, parts only (merge time subtracted)",
@@ -20,7 +25,8 @@ LABEL = {
     "xr_thr": "xarray + cfgrib + dask threads (part files)",
     "xr_dist": "xarray + cfgrib + dask distributed, processes (part files)",
 }
-ORDER = ["seq_gta", "gta_map", "gta_parts", "seq_ecc", "ecc_proc", "ecc_proc_parts", "ecc_thr", "seq_xr", "xr_thr", "xr_dist"]
+ORDER = ["seq_gta", "gta_map", "gta_parts", "gta_export", "gta_export_single",
+         "seq_ecc", "ecc_proc", "ecc_proc_parts", "ecc_thr", "seq_xr", "xr_thr", "xr_dist"]
 COLOR = {"gta_map": "#1f77b4", "gta_parts": "#6baed6", "ecc_proc": "#d62728", "ecc_proc_parts": "#ff9896",
          "ecc_thr": "#9467bd", "xr_thr": "#2ca02c", "xr_dist": "#98df8a"}
 DS = ["gfs", "hrrr", "multi", "mixed"]
@@ -60,7 +66,7 @@ def md(ds, sc):
     t = table(ds, sc)
     if not t:
         return ""
-    gta_best = min((d["wall"] for k in ("gta_map", "gta_parts") for d in t.get(k, {}).values() if d.get("status") == "ok"),
+    gta_best = min((d["wall"] for k in ("gta_map", "gta_parts", "gta_export", "gta_export_single") for d in t.get(k, {}).values() if d.get("status") == "ok"),
                    default=None)
     rows = ["| strategy | seq | 1 worker | 2 | 4 | 8 | speedup at 8 vs own 1 worker | speed vs gribtoarrow best (1.0 = equal, below 1 = slower) |", "|---|---|---|---|---|---|---|---|"]
     for base in ORDER:
@@ -137,7 +143,8 @@ def main():
                 parts.append(f"**{ds}**\n\n{m}\n")
     (RES / "tables.md").write_text("\n".join(parts))
     print("wrote", RES / "tables.md")
-    chart()
+    if SESSION == "parallel":
+        chart()
 
 
 if __name__ == "__main__":

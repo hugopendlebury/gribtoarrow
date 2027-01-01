@@ -719,6 +719,9 @@ S5 4.4 s vs 10.7 s for gribtoarrow vs Herbie: the same direction, smaller gribto
 
 ## Parallel decoding (1-8 workers)
 
+> `GribReader.to_parquet` is measured in [Update: to_parquet](#update-to_parquet-31-december-2026), below. "One file" here is a single
+> `pq.ParquetWriter` in the consumer, which `to_parquet(single_file=True)` no longer uses.
+
 Cross-tool benchmark of parallel decoding on the 10 core M2 Pro (6 P + 4 E cores, 16 GB), warm cache, same libeccodes 2.41.0
 for every tool. Code: `run_parallel.py`, `tool_parallel.py`, `tool_parallel_xr.py`, `verify_parallel.py`,
 `report_parallel.py`; raw data `results/parallel/*.json`, tables `results/parallel/tables.md`, chart `results/parallel_speedup.png`
@@ -969,6 +972,132 @@ Strategies that are flat at 1.0 (single-file `map`, eccodes threads, xarray poin
   equal the eccodes sequential run, and the gribtoarrow parallel runs equal the gribtoarrow sequential run.
 * xarray is compared with its own sequential output only (cfgrib drops 5 / 12 / 15 messages of GFS / HRRR / multi and invents 15 slices in mixed, see above).
 
+### Update: to_parquet, 31 December 2026
+
+The tables above write with the benchmark's own code. This session runs `GribReader.to_parquet` with the encoder of
+`gribtoarrow/_parquet_groups.py`, next to the sequential loops and the fastest configurations of the other tools from the tables
+above. Same machine, files, method and library versions; at most 3 runs, one if it takes over 60 s (mixed under xarray). Raw
+data: `results/parallel-2026-12-31/`. The README's comparison and charts use these numbers.
+
+* **Decode:** `to_parquet` on 8 threads takes 1.2-1.6 s, against 4.1-123 s for the fastest xarray run (3.4x GFS, 15x HRRR, 17x multi,
+  83x mixed). Part files written from `map` took 1.7-2.8 s in the same session. At 1 worker it takes 2.8-4.8 s against 6.5-10.5 s
+  for the sequential loop with a `ParquetWriter`.
+* **One file costs no extra time:** within 3 % of a file per worker at 8 workers. HRRR takes 1.6 s, where `map` -> 1 file stayed at 9.1 s.
+* **Locations did not gain:** 1.3-2.9 s at 8 workers, 3.9-86x faster than xarray. On the multi-grid file `to_parquet` is slower than
+  part files from `map` (2.94 s against 2.57 s). The cause has not been looked into.
+* **Many small messages stop scaling at 4 workers:** multi-grid decode takes 1.38 s on 4 and 1.46 s on 8.
+* **Memory at 8 workers:** 0.3-1.9 GB for decodes (one HRRR file: 2.1 GB) against 0.4-5.8 GB for the fastest xarray run, and 0.6-0.9 GB
+  for locations. **xarray with Dask threads needs less for locations on GFS (424 against 605 MB) and multi-grid (356 against 587 MB).**
+* **Equivalence:** 90 of 90 parallel outputs equal the same tool's sequential output bit for bit. The eccodes-python decode equals
+  gribtoarrow's with `longitudes="file"` bit for bit in every column, on all four files. The timed runs use the default, which moves
+  longitudes to -180..180.
+* **Rerun configurations.** The sequential, eccodes-python sequential and `to_parquet` decode runs were repeated at the end of the session, because the
+  benchmark's message filter first cost `to_parquet` time in the reading thread (multi-grid at 8 workers: 2.27 s before the fix). One run
+  of xarray with 1 Dask process hung when its worker died, and was repeated.
+
+##### A. Full decode to Parquet
+
+**gfs**
+
+| strategy | seq | 1 worker | 2 | 4 | 8 | speedup at 8 vs own 1 worker | speed vs gribtoarrow best (1.0 = equal, below 1 = slower) |
+|---|---|---|---|---|---|---|---|
+| gribtoarrow, sequential loop | 9.98 s / 392 MB / 1.0x | | | | | | |
+| gribtoarrow `map`, worker threads write part files | |  |  |  | 2.22 s / 1043 MB / 5.5x |  | 0.54x |
+| gribtoarrow `to_parquet`, a file per worker | | 4.12 s / 283 MB / 1.0x | 2.48 s / 383 MB / 1.8x | 1.66 s / 534 MB / 2.8x | 1.21 s / 865 MB / 4.4x | 3.41x | 0.98x |
+| gribtoarrow `to_parquet(single_file=True)` | | 4.23 s / 281 MB / 1.0x | 2.46 s / 388 MB / 1.8x | 1.58 s / 559 MB / 2.9x | 1.19 s / 846 MB / 4.4x | 3.55x | 1.00x |
+| eccodes-python, sequential | 10.22 s / 362 MB / 1.0x | | | | | | |
+| eccodes-python, process pool -> parts -> merged 1 file | |  |  |  | 11.04 s / 2937 MB / 2.4x |  | 0.11x |
+| eccodes-python, process pool, parts only (merge time subtracted) | |  |  |  | 2.84 s / 2937 MB / 2.4x |  | 0.42x |
+| xarray + cfgrib, sequential | 11.22 s / 483 MB / 1.0x | | | | | | |
+| xarray + cfgrib + dask threads (part files) | |  |  |  | 4.10 s / 1310 MB / 3.3x |  | 0.29x |
+
+**hrrr**
+
+| strategy | seq | 1 worker | 2 | 4 | 8 | speedup at 8 vs own 1 worker | speed vs gribtoarrow best (1.0 = equal, below 1 = slower) |
+|---|---|---|---|---|---|---|---|
+| gribtoarrow, sequential loop | 10.45 s / 593 MB / 1.0x | | | | | | |
+| gribtoarrow `map`, worker threads write part files | |  |  |  | 2.82 s / 1790 MB / 4.5x |  | 0.57x |
+| gribtoarrow `to_parquet`, a file per worker | | 4.76 s / 478 MB / 1.0x | 2.89 s / 720 MB / 1.7x | 1.97 s / 1134 MB / 2.6x | 1.62 s / 1853 MB / 3.9x | 2.94x | 1.00x |
+| gribtoarrow `to_parquet(single_file=True)` | | 4.62 s / 537 MB / 1.0x | 2.78 s / 782 MB / 1.8x | 1.90 s / 1217 MB / 2.7x | 1.62 s / 2062 MB / 3.9x | 2.85x | 1.00x |
+| eccodes-python, sequential | 13.33 s / 593 MB / 1.0x | | | | | | |
+| eccodes-python, process pool -> parts -> merged 1 file | |  |  |  | 12.46 s / 4056 MB / 2.5x |  | 0.13x |
+| eccodes-python, process pool, parts only (merge time subtracted) | |  |  |  | 3.97 s / 4056 MB / 2.5x |  | 0.41x |
+| xarray + cfgrib, sequential | 29.22 s / 1581 MB / 1.0x | | | | | | |
+| xarray + cfgrib + dask threads (part files) | | 31.48 s / 1843 MB / 1.0x | 26.81 s / 2126 MB / 1.2x | 24.82 s / 2575 MB / 1.3x | 24.03 s / 3398 MB / 1.4x | 1.31x | 0.07x |
+| xarray + cfgrib + dask distributed, processes (part files) | | 32.64 s / 5196 MB / 1.0x | 29.26 s / 5392 MB / 1.2x | 27.02 s / 6633 MB / 1.4x | 28.05 s / 7763 MB / 1.7x | 1.16x | 0.06x |
+
+**multi**
+
+| strategy | seq | 1 worker | 2 | 4 | 8 | speedup at 8 vs own 1 worker | speed vs gribtoarrow best (1.0 = equal, below 1 = slower) |
+|---|---|---|---|---|---|---|---|
+| gribtoarrow, sequential loop | 6.45 s / 183 MB / 1.0x | | | | | | |
+| gribtoarrow `map`, worker threads write part files | |  |  |  | 1.65 s / 325 MB / 5.1x |  | 0.84x |
+| gribtoarrow `to_parquet`, a file per worker | | 2.77 s / 204 MB / 1.0x | 1.84 s / 233 MB / 1.6x | 1.38 s / 244 MB / 2.3x | 1.46 s / 284 MB / 2.8x | 1.89x | 1.00x |
+| gribtoarrow `to_parquet(single_file=True)` | | 2.72 s / 202 MB / 1.1x | 1.77 s / 237 MB / 1.7x | 1.39 s / 254 MB / 2.4x | 1.47 s / 282 MB / 2.9x | 1.85x | 1.00x |
+| eccodes-python, sequential | 6.62 s / 174 MB / 1.0x | | | | | | |
+| eccodes-python, process pool -> parts -> merged 1 file | |  |  |  | 7.31 s / 1340 MB / 2.6x |  | 0.19x |
+| eccodes-python, process pool, parts only (merge time subtracted) | |  |  |  | 2.35 s / 1340 MB / 2.6x |  | 0.59x |
+| xarray + cfgrib, sequential | 27.81 s / 237 MB / 1.0x | | | | | | |
+| xarray + cfgrib + dask threads (part files) | |  |  |  | 25.33 s / 442 MB / 1.3x |  | 0.05x |
+
+**mixed**
+
+| strategy | seq | 1 worker | 2 | 4 | 8 | speedup at 8 vs own 1 worker | speed vs gribtoarrow best (1.0 = equal, below 1 = slower) |
+|---|---|---|---|---|---|---|---|
+| gribtoarrow, sequential loop | 10.32 s / 456 MB / 1.0x | | | | | | |
+| gribtoarrow `map`, worker threads write part files | |  |  |  | 2.43 s / 1780 MB / 5.1x |  | 0.60x |
+| gribtoarrow `to_parquet`, a file per worker | | 4.67 s / 440 MB / 1.0x | 2.88 s / 720 MB / 1.7x | 1.92 s / 1122 MB / 2.6x | 1.48 s / 1852 MB / 4.0x | 3.15x | 0.98x |
+| gribtoarrow `to_parquet(single_file=True)` | | 4.82 s / 439 MB / 1.0x | 2.88 s / 718 MB / 1.7x | 1.78 s / 1090 MB / 2.8x | 1.46 s / 1844 MB / 4.1x | 3.30x | 1.00x |
+| eccodes-python, sequential | 13.26 s / 415 MB / 1.0x | | | | | | |
+| eccodes-python, process pool -> parts -> merged 1 file | |  |  |  | 12.51 s / 3229 MB / 2.5x |  | 0.12x |
+| eccodes-python, process pool, parts only (merge time subtracted) | |  |  |  | 3.90 s / 3229 MB / 2.5x |  | 0.37x |
+| xarray + cfgrib, sequential | 122.74 s / 5784 MB / 0.9x (single run) | | | | | | |
+
+##### B. Nearest points, N = 100,000, all messages to Parquet
+
+**gfs**
+
+| strategy | seq | 1 worker | 2 | 4 | 8 | speedup at 8 vs own 1 worker | speed vs gribtoarrow best (1.0 = equal, below 1 = slower) |
+|---|---|---|---|---|---|---|---|
+| gribtoarrow, sequential loop | 6.95 s / 254 MB / 1.0x | | | | | | |
+| gribtoarrow `map`, worker threads write part files | |  |  |  | 2.40 s / 593 MB / 3.5x |  | 1.00x |
+| gribtoarrow `to_parquet`, a file per worker | | 6.84 s / 254 MB / 1.0x | 4.21 s / 300 MB / 1.6x | 2.95 s / 395 MB / 2.4x | 2.51 s / 605 MB / 3.5x | 2.73x | 0.95x |
+| gribtoarrow `to_parquet(single_file=True)` | | 6.69 s / 254 MB / 1.0x | 4.22 s / 303 MB / 1.7x | 2.94 s / 403 MB / 2.5x | 2.47 s / 603 MB / 3.6x | 2.71x | 0.97x |
+| xarray + cfgrib, sequential | 11.06 s / 1152 MB / 1.0x | | | | | | |
+| xarray + cfgrib + dask threads (part files) | |  |  | 9.96 s / 418 MB / 1.1x | 9.82 s / 424 MB / 1.1x |  | 0.24x |
+
+**hrrr**
+
+| strategy | seq | 1 worker | 2 | 4 | 8 | speedup at 8 vs own 1 worker | speed vs gribtoarrow best (1.0 = equal, below 1 = slower) |
+|---|---|---|---|---|---|---|---|
+| gribtoarrow, sequential loop | 8.59 s / 413 MB / 1.0x | | | | | | |
+| gribtoarrow `map`, worker threads write part files | |  |  |  | 2.57 s / 812 MB / 4.3x |  | 1.00x |
+| gribtoarrow `to_parquet`, a file per worker | | 8.39 s / 433 MB / 1.0x | 4.97 s / 466 MB / 1.7x | 3.47 s / 638 MB / 2.7x | 2.64 s / 854 MB / 4.2x | 3.18x | 0.97x |
+| gribtoarrow `to_parquet(single_file=True)` | | 8.18 s / 414 MB / 1.0x | 4.83 s / 489 MB / 1.8x | 3.23 s / 661 MB / 2.8x | 2.64 s / 884 MB / 4.3x | 3.10x | 0.97x |
+| xarray + cfgrib, sequential | 44.59 s / 1705 MB / 1.0x | | | | | | |
+| xarray + cfgrib + dask threads (part files) | |  |  |  | 51.47 s / 1706 MB / 1.0x |  | 0.05x |
+
+**multi**
+
+| strategy | seq | 1 worker | 2 | 4 | 8 | speedup at 8 vs own 1 worker | speed vs gribtoarrow best (1.0 = equal, below 1 = slower) |
+|---|---|---|---|---|---|---|---|
+| gribtoarrow, sequential loop | 10.87 s / 238 MB / 1.0x | | | | | | |
+| gribtoarrow `map`, worker threads write part files | |  |  |  | 2.57 s / 531 MB / 5.4x |  | 1.00x |
+| gribtoarrow `to_parquet`, a file per worker | | 10.53 s / 289 MB / 1.0x | 6.31 s / 325 MB / 1.8x | 3.70 s / 386 MB / 3.1x | 2.94 s / 587 MB / 4.5x | 3.58x | 0.87x |
+| gribtoarrow `to_parquet(single_file=True)` | | 10.28 s / 289 MB / 1.0x | 6.09 s / 330 MB / 1.9x | 3.65 s / 390 MB / 3.2x | 2.88 s / 583 MB / 4.9x | 3.57x | 0.89x |
+| xarray + cfgrib, sequential | 35.88 s / 735 MB / 1.0x | | | | | | |
+| xarray + cfgrib + dask threads (part files) | |  |  |  | 36.04 s / 356 MB / 1.0x |  | 0.07x |
+
+**mixed**
+
+| strategy | seq | 1 worker | 2 | 4 | 8 | speedup at 8 vs own 1 worker | speed vs gribtoarrow best (1.0 = equal, below 1 = slower) |
+|---|---|---|---|---|---|---|---|
+| gribtoarrow, sequential loop | 2.19 s / 327 MB / 1.0x | | | | | | |
+| gribtoarrow `map`, worker threads write part files | |  |  |  | 1.32 s / 724 MB / 1.9x |  | 1.00x |
+| gribtoarrow `to_parquet`, a file per worker | | 2.17 s / 348 MB / 1.0x | 1.68 s / 409 MB / 1.3x | 1.43 s / 507 MB / 1.6x | 1.33 s / 738 MB / 2.0x | 1.64x | 1.00x |
+| gribtoarrow `to_parquet(single_file=True)` | | 2.18 s / 362 MB / 1.0x | 1.63 s / 406 MB / 1.4x | 1.43 s / 504 MB / 1.6x | 1.33 s / 737 MB / 2.0x | 1.64x | 0.99x |
+| xarray + cfgrib, sequential | 114.83 s / 6037 MB / 0.9x (single run) | | | | | | |
+
 ### Caveats (parallel benchmark)
 
 * One machine, 10 cores (6 performance + 4 efficiency) and memory bandwidth shared by all workers: even ideal code does not
@@ -1145,6 +1274,14 @@ scenarios), GFS subset 123 MB, multi-grid 714 messages / 27.8 M rows, mixed type
 code this feature replaces: iterate the reader, build each message's table, `ParquetWriter.write_table` (zstd 3, pyarrow's
 default encodings, one row group per message). Everything else uses `to_parquet` with its defaults (zstd, default level,
 default encodings) unless named.
+
+> **Superseded in part.** The numbers below are from before `gribtoarrow/_parquet_groups.py`: constant columns are now stored as
+> one run and row groups are encoded in the worker threads, so one file is no longer limited by one writer. The current times,
+> before and after on the same machine and pyarrow 27, are in the README ("to_parquet"). What changed them: of the 186 ms pyarrow
+> took to write one HRRR message, about 110 ms went to its eight constant columns (14 ms each, hashing 1.9 M equal values).
+>
+> `BYTE_STREAM_SPLIT` for the coordinates only was tried as well: HRRR 24 % smaller, but a DuckDB latitude / longitude filter on
+> GFS took 176 instead of 49 ms, so the coordinates keep their dictionary.
 
 ### Why one writer is the ceiling
 

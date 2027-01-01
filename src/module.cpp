@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -14,6 +15,8 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/shared_ptr.h>
+#include <nanobind/stl/tuple.h>
+#include <nanobind/stl/vector.h>
 
 #include <cstring>
 #include <stdexcept>
@@ -34,6 +37,7 @@ std::shared_ptr<const PolygonSet> polygonSetFromPython(nanobind::handle shapes);
 
 #include "arrowdata.hpp"
 #include "arrowimport.hpp"
+#include "fastdecode.hpp"
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
 #include "nearestindex.hpp"
@@ -131,6 +135,15 @@ NB_MODULE(_core, m)
             setValueExtractionMode(mode == 1 ? ValueExtractionMode::Elements
                                    : mode == 2 ? ValueExtractionMode::FullDecode : ValueExtractionMode::Auto);
         }, "mode"_a);
+    // Test hooks of the simple packing decoder: on / off (all decoding by eccodes), and how many messages it decoded
+    m.def("_setFastDecode", &setFastDecodeEnabled, "enabled"_a);
+    m.def("_fastDecodeCount", &fastDecodeCount);
+    // Test hook: whether the decoder takes a message of `points` values, without ecCodes (which can crash on a damaged one)
+    m.def("_fastDecodes", [](nb::bytes message, size_t points) -> bool {
+        std::vector<double> values(points);
+        return fastdecode::decodeSimple(reinterpret_cast<const uint8_t*>(message.c_str()), message.size(), 9999.0,
+                                        values.data(), values.size());
+    }, "message"_a, "points"_a);
     m.def("_setNearestRepack", &setNearestRepackEnabled, "enabled"_a);
     // Test hook: 0 = k-d tree (auto), 1 = eccodes nearest search for grids without a bounding box
     m.def("_setNonRegularNearestMode", &setNonRegularNearestMode, "mode"_a);
@@ -418,6 +431,17 @@ NB_MODULE(_core, m)
             return data;
         }, "address"_a, "length"_a, nb::call_guard<nb::gil_scoped_release>());
 
+    // For each (address, length, width): whether the buffer is one value of `width` bytes, repeated. The caller keeps the
+    // buffers alive. One call for all columns of a table, so that threads do not queue for the GIL (_parquet_groups.py).
+    m.def("_repeatedValues", [](const std::vector<std::tuple<uintptr_t, size_t, size_t>>& buffers) -> std::vector<bool> {
+        std::vector<bool> repeated;
+        nb::gil_scoped_release release;
+        for (const auto& [address, length, width] : buffers) {
+            const auto* bytes = reinterpret_cast<const uint8_t*>(address);
+            repeated.push_back(length <= width || std::memcmp(bytes, bytes + width, length - width) == 0);
+        }
+        return repeated;
+    }, "buffers"_a);
     m.def("_crc32c", [](nb::bytes data) -> uint32_t {
             return gta::zarr::crc32c(reinterpret_cast<const uint8_t*>(data.c_str()), data.size());
         }, "data"_a);

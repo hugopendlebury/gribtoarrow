@@ -52,6 +52,40 @@ def identical(path_a, path_b):
     return dict(identical=True, messages=n, rows=rows)
 
 
+EXPORT_COLUMNS = {
+    "decode": {"msg_index": "message_id", "lat": "Latitudes", "lon": "Longitudes", "value": "Values"},
+    "points": {"msg_index": "message_id", "loc_id": "surrogate_key", "nearest_lat": "nearestlatitude",
+               "nearest_lon": "nearestlongitude", "distance_km": "distance", "value": "value"},
+}
+
+
+def export_identical(path_export, path_ref, scenario):
+    """The output of `GribReader.to_parquet` (other column names, messages in any order over several files) against the
+    sequential output of gribtoarrow: the same messages, rows, points and values, bit for bit."""
+    columns = EXPORT_COLUMNS[scenario]
+    path = Path(path_export)
+    files = [pq.ParquetFile(f) for f in (sorted(path.glob("*.parquet")) if path.is_dir() else [path])]
+    where = {}
+    for f in files:
+        k = f.schema_arrow.names.index("message_id")
+        for i in range(f.num_row_groups):
+            if f.metadata.row_group(i).num_rows:
+                where[f.metadata.row_group(i).column(k).statistics.min] = (f, i)
+    n = rows = 0
+    for ref in row_groups(path_ref):
+        f, i = where.pop(ref["msg_index"][0].as_py(), (None, None))
+        if f is None:
+            return dict(identical=False, message=n, why="message missing")
+        t = f.read_row_group(i, columns=list(columns.values()))
+        for a, b in columns.items():
+            x, y = ref[a], t[b]
+            if len(x) != len(y) or not _col_equal(x, y.cast(x.type)):
+                return dict(identical=False, message=n, why=f"{b} differs")
+        n += 1
+        rows += len(ref)
+    return dict(identical=not where, messages=n, rows=rows)
+
+
 def cross_points(path_a, path_b):
     """Nearest point output of two tools: same (msg_index, loc_id) rows; per row the chosen grid point (lat, lon
     normalised to -180..180) and value must agree, except for exact distance ties (reported separately)."""

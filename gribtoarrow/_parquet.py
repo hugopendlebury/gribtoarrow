@@ -1,9 +1,8 @@
 """Parallel Parquet export (`GribReader.to_parquet`).
 
-pyarrow's Parquet writer encodes and compresses with the GIL released, but one ``ParquetWriter`` is serial and
-pyarrow does not expose Arrow C++'s multi-threaded column encoding for writing. So the parallelism here comes from
-writing several files at once: every worker thread of `GribReader.map` decodes a message *and* writes it, either to
-its own file (one row group per message) or, when partitioning, to one file per message in its partition directory.
+Every worker thread of `GribReader.map` decodes a message *and* encodes it as finished row groups (`_parquet_groups`: one
+``pyarrow.parquet.ParquetWriter`` is serial). It appends them to its own file or, when partitioning, to one file per
+message in its partition directory. With ``single_file`` the consuming thread appends the row groups of all workers.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ from urllib.parse import quote
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import _gridmeta, _longitudes, _names, _zarr_locations
+from . import _gridmeta, _longitudes, _names, _parquet_groups, _zarr_locations
 from . import geometry as _geometry
 from . import h3 as _h3
 from ._reader import IDENTITY_COLUMNS
@@ -36,6 +35,8 @@ if TYPE_CHECKING:
 _FLOAT_COLUMNS = _names.FLOAT_COLUMNS
 _VALUE_COLUMNS = _names.VALUE_COLUMNS
 _MAX_REMEMBERED_GRIDS = 16
+#: A file of one message with fewer rows is written by pyarrow alone: a footer of our own costs more than it saves
+_SMALL_FILE_ROWS = 2**17
 
 
 @dataclass(frozen=True)
@@ -110,11 +111,11 @@ class _Meta:
         return out
 
 
-def _close(writer: pq.ParquetWriter, meta: _Meta | None) -> None:
+def _close(writer: _parquet_groups.GroupWriter, meta: _Meta | None) -> None:
     """Closes a writer, with the metadata of the file in its footer."""
     values = meta.key_values() if meta is not None else {}
     if values:
-        writer.add_key_value_metadata(values)  # pyarrow >= 17
+        writer.add_key_value_metadata(values)
     writer.close()
 
 
@@ -135,7 +136,7 @@ class _Slot:
     """The file a worker thread is appending row groups to."""
 
     index: int
-    writer: pq.ParquetWriter | None = None
+    writer: _parquet_groups.GroupWriter | None = None
     rows: int = 0
     roll: int = 0
     meta: _Meta = field(default_factory=_Meta)
@@ -221,7 +222,7 @@ class _DatasetWriter:
         self._rows = 0
         self._messages = 0
         # single file mode: one writer, fed in file order by the consuming thread
-        self._file_writer: pq.ParquetWriter | None = None
+        self._file_writer: _parquet_groups.GroupWriter | None = None
         self._file_meta = _Meta()
         #: every grid entry of every message written (the normalized layout's ``grids/`` table is made of them)
         self.grid_entries: list[dict[str, Any]] = []
@@ -273,13 +274,19 @@ class _DatasetWriter:
         if partition_dir is not None:
             directory = os.path.join(self.staging, subdir, partition_dir)
             os.makedirs(directory, exist_ok=True)
-            pq.write_table(
-                table,
-                os.path.join(directory, f"part-{message_id:08d}.parquet"),
-                row_group_size=self.options.row_group_size or max(table.num_rows, 1),
-                **kwargs,  # type: ignore[arg-type]
-            )
+            path = os.path.join(directory, f"part-{message_id:08d}.parquet")
+            if table.num_rows < _SMALL_FILE_ROWS:
+                size = self.options.row_group_size or max(table.num_rows, 1)
+                pq.write_table(table, path, row_group_size=size, **kwargs)  # type: ignore[arg-type]
+                return
+            encoded = self.encode(table)
+            whole = _parquet_groups.GroupWriter(path, table.schema, **kwargs)
+            try:
+                whole.write(encoded)
+            finally:
+                whole.close()
             return
+        encoded = self.encode(table)
         slot: _Slot | None = getattr(self._local, "slot", None)
         if slot is None:
             with self._lock:
@@ -297,21 +304,26 @@ class _DatasetWriter:
             os.makedirs(directory, exist_ok=True)
             name = f"part-{slot.index:03d}-{slot.roll:04d}.parquet"
             slot.meta = _Meta()
-            slot.writer = pq.ParquetWriter(os.path.join(directory, name), table.schema, **kwargs)  # type: ignore[arg-type]
-        slot.writer.write_table(table, row_group_size=self.options.row_group_size or max(table.num_rows, 1))
+            slot.writer = _parquet_groups.GroupWriter(os.path.join(directory, name), table.schema, **kwargs)
+        slot.writer.write(encoded)
         slot.meta.add(described)
         slot.rows += table.num_rows
 
-    def write_single(self, table: pa.Table, described: _Described | None = None) -> None:
-        table = self._cast(table)
+    def encode(self, table: pa.Table) -> _parquet_groups.Encoded:
+        """The row groups of a table (called from worker threads)."""
+        return _parquet_groups.encode(table, self.options.row_group_size, **self.options.writer_kwargs(table.schema))
+
+    def encode_single(self, table: pa.Table) -> _parquet_groups.Encoded:
+        return self.encode(self._cast(table))
+
+    def write_single(self, encoded: _parquet_groups.Encoded, described: _Described | None = None) -> None:
+        """Append to the single file, in file order (called from the consuming thread)."""
         if self._file_writer is None:
             self._file_meta = _Meta()
-            self._file_writer = pq.ParquetWriter(
-                self.staging,
-                table.schema,
-                **self.options.writer_kwargs(table.schema),  # type: ignore[arg-type]
+            self._file_writer = _parquet_groups.GroupWriter(
+                self.staging, encoded.schema, **self.options.writer_kwargs(encoded.schema)
             )
-        self._file_writer.write_table(table, row_group_size=self.options.row_group_size or max(table.num_rows, 1))
+        self._file_writer.write(encoded)
         self._file_meta.add(described)
 
     def close(self) -> None:
@@ -629,7 +641,7 @@ def to_parquet(
     row_geometry = None if grids is not None else geometry
     subdir = "values" if layout == "normalized" else ""
 
-    def work(message: Any) -> tuple[pa.Table, _Described | None] | None:
+    def work(message: Any) -> tuple[_parquet_groups.Encoded, _Described | None] | None:
         if conservative:
             assert h3_resolution is not None
             table = reader._conservative_table(message, h3_resolution)
@@ -642,8 +654,8 @@ def to_parquet(
         partition = _partition_dir(reader, message, keys, identity_columns) if keys else None
         described: _Described | None = None
         if single_file:
-            table = _names.apply(table, names, longitudes)  # written by the consumer in file order
-            return table, None if annotator is None else annotator.describe(message, table)
+            table = _names.apply(table, names, longitudes)  # appended by the consumer in file order
+            return writer.encode_single(table), None if annotator is None else annotator.describe(message, table)
         gid = points = None
         if grids is not None:
             gid = grids.grid_id(table, message)
@@ -663,9 +675,9 @@ def to_parquet(
     try:
         for done in reader.map(work, max_workers=max_workers, prefetch=prefetch):
             if done is not None:
-                table, described = done
-                writer.write_single(table, described)
-                writer.count(table.num_rows)
+                encoded, described = done
+                writer.write_single(encoded, described)
+                writer.count(encoded.rows)
         writer.close()
         if single_file and writer.messages == 0:
             # an empty file with the to_table schema, so that readers still get the columns
@@ -679,7 +691,7 @@ def to_parquet(
                 if row_geometry is not None:
                     empty = _geometry._for_reader(empty, row_geometry, geometry_point)
                 empty = reader._h3_table(empty, h3_resolution if grids is None else None)
-            writer.write_single(_names.apply(empty, names, longitudes))
+            writer.write_single(writer.encode_single(_names.apply(empty, names, longitudes)))
             writer.close()
         if not single_file and not os.path.isdir(staging):
             os.makedirs(staging)

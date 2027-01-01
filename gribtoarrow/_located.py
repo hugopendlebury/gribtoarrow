@@ -11,6 +11,7 @@ This module is the shared base of the readers: it must not import ``_reader`` or
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -47,13 +48,30 @@ def _combine(values: pa.Array | pa.ChunkedArray) -> pa.Array:
 Head = tuple[Any, Any, Any, Any]
 
 
-def repeat(value: Any, data_type: pa.DataType, n: int) -> pa.Array:
+#: Arrays of up to this many rows are kept for the next message, which mostly has the same step, level, name and time: they
+#: take longer to fill than to look up, and their many short calls make threads wait for each other (a cache of at most
+#: 64 arrays of 8 byte values is 32 MB)
+_SHARED_ROWS = 2**16
+
+
+def _filled(value: Any, data_type: pa.DataType, n: int) -> pa.Array:
     return pa.repeat(pa.scalar(value, data_type), n)
+
+
+# (typed: True, 1 and 1.0 are equal keys)
+_shared = functools.lru_cache(maxsize=64, typed=True)(_filled)
+
+
+def repeat(value: Any, data_type: pa.DataType, n: int) -> pa.Array:
+    """``value`` in ``n`` rows. The array may be shared with other tables (Arrow arrays are immutable)."""
+    if n > _SHARED_ROWS or isinstance(value, float):  # (0.0 and -0.0 are equal keys too)
+        return _filled(value, data_type, n)
+    return _shared(value, data_type, n)
 
 
 def repeat_string(value: str, n: int) -> pa.Array:
     # dictionary encoded: a constant string column costs 1 byte per row instead of 4 + len(value)
-    return pa.DictionaryArray.from_arrays(pa.repeat(pa.scalar(0, pa.int8()), n), pa.array([value], pa.string()))
+    return pa.DictionaryArray.from_arrays(repeat(0, pa.int8(), n), pa.array([value], pa.string()), safe=False)
 
 
 class LocationOptions(NamedTuple):

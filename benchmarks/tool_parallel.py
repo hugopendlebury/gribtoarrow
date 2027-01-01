@@ -2,6 +2,8 @@
 
 gribtoarrow   gta_map    GribReader.map(fn, max_workers=w); the consumer thread writes ONE Parquet file (row group per message)
               gta_parts  same, but every worker thread writes its message to its own part file (a directory, like dask)
+              gta_export         GribReader.to_parquet (the library's own export: a file per worker)
+              gta_export_single  the same with single_file=True
 eccodes       ecc_thr    ThreadPoolExecutor, the main thread reads the handles, workers decode, consumer writes ONE file
               ecc_proc   ProcessPoolExecutor: offsets scanned once, w contiguous byte chunks, each worker process opens the
                          file, seeks, decodes its chunk into its own Parquet part; the parent merges the parts into ONE file
@@ -23,7 +25,7 @@ import pyarrow.parquet as pq
 
 import eccodes as ec
 import tool_eccodes as E
-from common import (DATASETS, Timers, haversine_km, long_schema, long_table, parquet_writer, points_schema,
+from common import (DATASETS, Timers, decode_pred_all, haversine_km, long_schema, long_table, parquet_writer, points_schema,
                     points_table)
 
 
@@ -83,6 +85,27 @@ def gta_run(scenario, ds, out, t: Timers, w: int, parts: bool, lat=None, lon=Non
     if wr:
         wr.close()
     return dict(rows=n, messages=nm)
+
+
+def gta_export(scenario, ds, out, t: Timers, w: int, single: bool, lat=None, lon=None):
+    """`GribReader.to_parquet`: the same messages, points and values, with the columns of `to_table`."""
+    from gribtoarrow import GribReader
+    import tool_gribtoarrow as G
+    pred = DATASETS[ds]["decode_pred"]
+    with t.phase("setup"):
+        reader = GribReader(str(DATASETS[ds]["path"]))
+        if scenario == "points":
+            reader = reader.with_locations(G._loc_table(lat, lon))
+        elif pred is not decode_pred_all:
+            # the selection of the other tools is a function of several keys, `where` takes one condition per key: this
+            # adds the function to the conditions `where` keeps, which are evaluated the same way
+            def selected(m):
+                meta = G._meta(m, 0)  # once per message: it runs in the reading thread, which every worker waits for
+                return pred(*(meta[k] for k in ("shortName", "paramId", "typeOfLevel", "level", "step")))
+            reader._predicates.append(selected)
+    with t.phase("to_parquet"):
+        res = reader.to_parquet(str(out), max_workers=w, single_file=single, compression="zstd", compression_level=3)
+    return dict(rows=res.rows, messages=res.messages)
 
 
 # ---------------------------------------------------------------------------------------------------------------

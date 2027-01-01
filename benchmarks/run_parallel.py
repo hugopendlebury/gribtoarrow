@@ -5,7 +5,7 @@
     python benchmarks/run_parallel.py matrix --dataset gfs --scenario decode          # the whole plan for one cell
     python benchmarks/run_parallel.py xrc --dataset gfs --scenario decode --variant permsg --sched threads --workers 8
 
-Tools: seq_gta gta_map gta_parts | seq_ecc ecc_thr ecc_proc | seq_xr xr_thr xr_dist | xrc (xarray chunk experiments)
+Tools: seq_gta gta_map gta_parts gta_export gta_export_single | seq_ecc ecc_thr ecc_proc | seq_xr xr_thr xr_dist | xrc (xarray chunk experiments)
 Measured per run by the parent: wall time, user+sys CPU of the whole process tree (wait4 rusage of the worker, which
 includes reaped descendants), and peak RSS = max over 50 ms samples of the RSS summed over the worker and ALL its
 descendants (psutil).  The tree is killed when the summed RSS exceeds --rss-limit-gb (default 12).
@@ -26,7 +26,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 POINTS_N = 100_000
-RES = HERE / "results" / "parallel"
+# (another directory keeps the results of an earlier session, which `matrix` would otherwise continue)
+RES = HERE / "results" / os.environ.get("PARALLEL_RESULTS", "parallel")
 
 
 def out_path(a) -> Path:
@@ -39,7 +40,7 @@ def out_path(a) -> Path:
     tag += f"_w{a.workers}"
     if a.variant_ecc != "kdtree" and a.tool.startswith(("seq_ecc", "ecc")):
         tag += "_reuse"
-    if a.tool in ("gta_parts", "xr_thr", "xr_dist"):
+    if a.tool in ("gta_parts", "gta_export", "xr_thr", "xr_dist"):
         return OUT / tag
     return OUT / (tag + ".parquet")
 
@@ -53,7 +54,7 @@ def ref_path(a, family) -> Path:
 
 
 def family_of(tool):
-    return {"seq_gta": "gta", "gta_map": "gta", "gta_parts": "gta", "seq_ecc": "ecc", "ecc_thr": "ecc",
+    return {"seq_gta": "gta", "gta_map": "gta", "gta_parts": "gta", "gta_export": "gta", "gta_export_single": "gta", "seq_ecc": "ecc", "ecc_thr": "ecc",
             "ecc_proc": "ecc", "seq_xr": "xr", "xr_thr": "xr", "xr_dist": "xr", "xrc": "xr"}[tool]
 
 
@@ -82,6 +83,9 @@ def worker(a) -> dict:
     elif tool in ("gta_map", "gta_parts"):
         import tool_parallel as P
         res = P.gta_run(sc, ds, out, t, w, tool == "gta_parts", lat, lon)
+    elif tool in ("gta_export", "gta_export_single"):
+        import tool_parallel as P
+        res = P.gta_export(sc, ds, out, t, w, tool == "gta_export_single", lat, lon)
     elif tool == "seq_ecc":
         import tool_parallel as P
         res = P.ecc_seq(sc, ds, out, t, a.variant_ecc, lat, lon)
@@ -218,6 +222,26 @@ def run_config(a) -> dict:
     return out
 
 
+def against_file_longitudes(a, out):
+    """`out` (eccodes-python) against an untimed sequential run of gribtoarrow with `longitudes="file"`: eccodes gives
+    the longitudes the file stores, gribtoarrow by default (and in the timed runs) moves them to -180..180."""
+    import verify_parallel as V
+    g = argparse.Namespace(**{**vars(a), "tool": "seq_gta", "workers": 1})
+    before = os.environ.get("GRIBTOARROW_LONGITUDES")
+    os.environ["GRIBTOARROW_LONGITUDES"] = "file"
+    try:
+        r = run_once(g, a.timeout)
+    finally:
+        if before is None:
+            del os.environ["GRIBTOARROW_LONGITUDES"]
+        else:
+            os.environ["GRIBTOARROW_LONGITUDES"] = before
+    try:
+        return V.identical(out, out_path(g)) if r["exit_code"] == 0 else dict(identical=False, why=r.get("error"))
+    finally:
+        cleanup_outputs(g)
+
+
 def verify_config(a, entry):
     """Compare the (last run's) output with the same tool's sequential output, and the family against gribtoarrow."""
     import verify_parallel as V
@@ -230,12 +254,12 @@ def verify_config(a, entry):
     if a.tool in ("seq_gta", "seq_ecc", "seq_xr") or (a.tool == "xrc" and a.variant == "eager"):
         shutil.move(str(out), str(ref))            # keep as the reference for the family
         out = ref
+    elif a.tool.startswith("gta_export"):
+        v["vs_own_sequential"] = V.export_identical(out, ref, a.scenario) if ref.exists() else "no reference"
     elif a.tool != "xrc" or a.variant not in ("info", "dataframe"):
         v["vs_own_sequential"] = V.identical(out, ref) if ref.exists() else "no reference"
     if a.tool == "seq_ecc" and a.scenario == "decode":
-        g = ref_path(a, "gta")
-        if g.exists():
-            v["vs_gribtoarrow_sequential"] = V.identical(out, g)
+        v["vs_gribtoarrow_sequential"] = against_file_longitudes(a, out)
     if a.tool == "seq_ecc" and a.scenario == "points":
         g = ref_path(a, "gta")
         if g.exists():
@@ -264,6 +288,7 @@ def make_args(**kw):
 def plan(ds, sc):
     P = [("seq_gta", 1)]
     P += [("gta_map", w) for w in (1, 2, 4, 8)] + [("gta_parts", w) for w in (1, 2, 4, 8)]
+    P += [("gta_export", w) for w in (1, 2, 4, 8)] + [("gta_export_single", w) for w in (1, 2, 4, 8)]
     P += [("seq_ecc", 1)] + [("ecc_proc", w) for w in (1, 2, 4, 8)] + [("ecc_thr", w) for w in (1, 2, 4, 8)]
     P += [("seq_xr", 1)] + [("xr_thr", w) for w in (1, 2, 4, 8)] + [("xr_dist", w) for w in (1, 2, 4, 8)]
     return P
