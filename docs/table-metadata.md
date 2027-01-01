@@ -168,7 +168,7 @@ layout is the reliable one: `grid_id` and `point` say where each value belongs w
 ### 4. DuckDB users
 
 The footer metadata of an export can be read in SQL with `parquet_kv_metadata()`, and the grid table loaded with
-`read_parquet('export/grids/*.parquet')`. The README has a recipe: a DuckDB query passed to `open_table` with
+`read_parquet('export/grids/*.parquet')`. [Reading Parquet and Arrow tables](guide/tables.md) has a recipe: a DuckDB query passed to `open_table` with
 `grids=`.
 
 ## Without any metadata

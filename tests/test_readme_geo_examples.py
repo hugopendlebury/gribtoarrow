@@ -1,6 +1,6 @@
-"""The code of the README sections "Station helpers" and "Selecting regions with shapes", run on the test fixtures.
+"""The code of the guides docs/guide/stations.md and docs/guide/shapes.md, run on the test fixtures.
 
-Each test follows one example of the README (the fixture paths are those the README uses, relative to the repository
+Each test follows one example of the guides (the fixture paths are those the guides use, relative to the repository
 root). Optional dependencies are skipped when they are missing: tzfpy (timezones), pyshp (shapefiles), shapely (WKT),
 polars and duckdb (the area-weighted mean recipes).
 """
@@ -317,7 +317,7 @@ def test_get_data_in_shapes_per_message():
     assert table.column_names[:2] == ["shape_id", "shape"]
 
 
-# ---- area-weighted means (the recipes of the README) ----------------------------------------------------------------
+# ---- area-weighted means (the recipes of the guides) ----------------------------------------------------------------
 
 
 def reference_means(table, cells):
