@@ -50,15 +50,27 @@ class _Server(http.server.ThreadingHTTPServer):
 class RangeServer:
     """Serves ``files`` (url path -> bytes) on 127.0.0.1 and records every request as ``(path, range header)``."""
 
-    def __init__(self, files: dict[str, bytes], honour_ranges: bool = True, fail_first: int = 0):
-        """``fail_first``: answer the first N requests of every path with 503 (a transient failure)."""
+    def __init__(
+        self, files: dict[str, bytes], honour_ranges: bool = True, fail_first: int = 0, keep_alive: bool = False
+    ):
+        """``fail_first``: answer the first N requests of every path with 503 (a transient failure). ``keep_alive``: speak
+        HTTP/1.1, which leaves connections open. ``redirects``: url path -> url path."""
         self.files = files
         self.fail_first = fail_first
         self.attempts: dict[str, int] = {}
         self.requests: list[tuple[str, str | None]] = []
+        self.connections = 0
+        self.redirects: dict[str, str] = {}
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1" if keep_alive else "HTTP/1.0"
+
+            def setup(self):
+                with outer.lock:
+                    outer.connections += 1
+                super().setup()
+
             def log_message(self, *args):  # silence
                 pass
 
@@ -81,6 +93,12 @@ class RangeServer:
                     transient = outer.attempts[self.path] <= outer.fail_first
                 if transient:
                     self.send_error(503)
+                    return
+                if self.path in outer.redirects:
+                    self.send_response(302)
+                    self.send_header("Location", outer.base + outer.redirects[self.path])
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                     return
                 body = outer.files.get(self.path)
                 if body is None:
@@ -116,7 +134,7 @@ class RangeServer:
         self.honour_ranges = honour_ranges
         self.lock = threading.Lock()
         self.httpd = _Server(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, args=(0.02,), daemon=True)
 
     @property
     def base(self) -> str:

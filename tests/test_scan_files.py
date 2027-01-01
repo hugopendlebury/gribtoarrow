@@ -248,8 +248,6 @@ def test_errors(tmp_path):
         gta.scan_grib([])
     with pytest.raises(gta.NoSuchGribFileException):
         gta.scan_grib([MULTI, "missing.grib"])
-    with pytest.raises(ValueError, match="from_url"):
-        gta.grib_dataset([MULTI, "https://example.com/gfs.grib2"])
     with pytest.raises(TypeError, match="GribReader"):
         gta.grib_dataset([MULTI, 12])
     with pytest.raises(ValueError, match="configure a GribReader"):

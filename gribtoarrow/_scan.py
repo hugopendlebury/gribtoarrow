@@ -34,6 +34,7 @@ import pyarrow.dataset as pads
 import pyarrow.fs as pafs
 
 from . import _longitudes, _missing, _names, _settings, _variables
+from ._headers import depends_on_data, fetch_headers, message_length, without_data
 from ._longitudes import Longitudes
 from ._missing import Missing
 from ._names import ColumnNames
@@ -43,8 +44,11 @@ from ._reader import (
     GribMessage,
     GribReader,
     _default_workers,
+    _find_index,
     _message_identity,
 )
+from ._remote import RangeClient, RangeRequestError
+from ._stores import _anonymous_https_url
 from ._variables import VariableNames
 
 if TYPE_CHECKING:
@@ -144,7 +148,28 @@ class _File:
     def check(self) -> None:
         stamp = self._read_stamp()
         if stamp is not None and stamp != self._stamp:
-            raise RuntimeError(f"{self.path!r} was changed after the scan of it was made: make a new one")
+            raise self.changed()
+
+    def changed(self) -> RuntimeError:
+        return RuntimeError(f"{self.path!r} was changed after the scan of it was made: make a new one")
+
+
+class _RemoteFile(_File):
+    """A URL: its messages are fetched one by one, those a query needs, after the headers of all."""
+
+    def __init__(self, url: str) -> None:
+        super().__init__(url)
+        #: where it is read from: public buckets over HTTPS
+        self.location = _anonymous_https_url(url)
+        #: by offset: the header of every message, and its length if the header or the index tells
+        self.headers: dict[int, tuple[bytes, int | None]] = {}
+
+    def _read_stamp(self) -> tuple[int, int] | None:
+        return None  # `_Scan._fetch` compares the header of each message it fetches
+
+
+#: The requests for headers made at once. They are small, and take their time on the way.
+_HEADER_REQUESTS = 32
 
 
 #: The files a scan of several keeps open between messages. Those being decoded stay open whatever this is.
@@ -193,6 +218,12 @@ class _Scan:
                 raise ValueError("the readers of one scan must have the same settings and give the same columns")
         self._opened: OrderedDict[_File, GribReader] = OrderedDict()
         self._opened_lock = threading.Lock()
+        self._client = RangeClient()
+        self._header_pool: ThreadPoolExecutor | None = None
+        if any(isinstance(file, _RemoteFile) for file in self.files):
+            for key in reader._where_names:
+                if depends_on_data(key):
+                    raise ValueError(f"where({key}=...) needs the data of every message, which a URL is not read for")
 
     def _columns_of(self, reader: GribReader) -> tuple[pa.Schema, list[str]]:
         """The schema of the scan of ``reader``, and which of the columns are known from the header of a message."""
@@ -218,7 +249,8 @@ class _Scan:
 
     def name(self) -> str:
         if len(self.files) == 1:
-            return self.reader._source_name()
+            file = self.files[0]
+            return repr(file.path) if isinstance(file, _RemoteFile) else self.reader._source_name()
         return f"{len(self.files)} files"
 
     def _reader(self, file: _File) -> GribReader:
@@ -269,14 +301,17 @@ class _Scan:
                     for row in rows_of(index):
                         yield index, row
 
-        return self.run(todo(), lambda chosen: task(*chosen))
+        try:
+            yield from self.run(todo(), lambda chosen: task(*chosen))
+        finally:
+            self._client.close()
 
-    def _read_index(self, file: _File) -> _Index:
+    def _headers(self, file: _File) -> Iterator[tuple[int, GribMessage]]:
+        """Every message of ``file`` and its offset, to read its keys."""
+        if isinstance(file, _RemoteFile):
+            yield from self._remote_headers(file)
+            return
         reader = self._reader(file)
-        columns: dict[str, list[Any]] = {name: [] for name in self.identity}
-        offsets: list[int] = []
-        ids: list[int] = []
-        points: list[int | None] = []
         position, message_id = 0, 0
         while (core := reader._core.messageAt(position, message_id)) is not None:
             message = GribMessage(core, reader)
@@ -284,6 +319,53 @@ class _Scan:
             start = int(offset) if isinstance(offset, (int, float)) else position
             position = start + (int(length) if isinstance(length, (int, float)) and length > 0 else 1)
             message_id += 1
+            yield start, message
+
+    def _remote_headers(self, file: _RemoteFile) -> Iterator[tuple[int, GribMessage]]:
+        index = _find_index(file.location, self._client.timeout)
+        lengths: dict[int, int | None] = {}  # the fields of a message with several have its offset, or none, in common
+        for offset, length in zip(index.column("offset").to_pylist(), index.column("length").to_pylist(), strict=True):
+            lengths[offset] = length
+        spans = sorted(lengths.items())
+        with self._opened_lock:
+            if self._header_pool is None:
+                self._header_pool = ThreadPoolExecutor(_HEADER_REQUESTS, thread_name_prefix="gribtoarrow-headers")
+            pool = self._header_pool
+        headers = fetch_headers(
+            lambda offset, length: self._client.get(file.location, offset, length, exact=False),
+            spans,
+            lambda task, items: list(pool.map(task, items)),
+            str(file.path),
+        )
+        file.headers = {
+            offset: (header, message_length(header) or length)
+            for (offset, length), header in zip(spans, headers, strict=True)
+        }
+        messages = [without_data(header) for header in headers]
+        reader = self.reader._open_like(b"".join(messages))
+        position = 0
+        for message_id, ((offset, _), data) in enumerate(zip(spans, messages, strict=True)):
+            core = reader._core.messageAt(position, message_id)
+            if core is None:
+                raise RangeRequestError(f"{file.path}: the header of the message at offset {offset} can not be read")
+            yield offset, GribMessage(core, reader)
+            position += len(data)
+
+    def _fetch(self, file: _RemoteFile, offset: int) -> GribReader:
+        """A reader of the message at ``offset``."""
+        header, length = file.headers[offset]
+        data = self._client.get(file.location, offset, length)
+        if not data.startswith(header):
+            raise file.changed()
+        return self.reader._open_like(data)
+
+    def _read_index(self, file: _File) -> _Index:
+        columns: dict[str, list[Any]] = {name: [] for name in self.identity}
+        offsets: list[int] = []
+        ids: list[int] = []
+        points: list[int | None] = []
+        for start, message in self._headers(file):
+            reader = message._reader
             if not all(predicate(message) for predicate in reader._predicates):
                 continue
             known = {**_message_identity(message), **reader._export_message(message)}
@@ -295,7 +377,7 @@ class _Scan:
             for name, values in columns.items():
                 values.append(known[name])
             offsets.append(start)
-            ids.append(message_id - 1)
+            ids.append(message.get_grib_message_id())
             count = message.try_get_key("numberOfDataPoints")
             points.append(count if isinstance(count, int) and count >= 0 else None)
         table = pa.table(
@@ -322,8 +404,13 @@ class _Scan:
         )
 
     def _decode(self, index: _Index, row: int) -> pa.Table:
-        reader = self._reader(index.file)
-        core = reader._core.messageAt(index.offsets[row], index.ids[row])
+        offset = index.offsets[row]
+        if isinstance(index.file, _RemoteFile):
+            reader = self._fetch(index.file, offset)
+            core = reader._core.messageAt(0, index.ids[row])
+        else:
+            reader = self._reader(index.file)
+            core = reader._core.messageAt(offset, index.ids[row])
         if core is None:
             raise RuntimeError(f"message {index.ids[row]} of {index.file.path or 'the data'} is no longer there")
         message = GribMessage(core, reader)
@@ -390,17 +477,21 @@ def _open_sources(source: Any, configure: Configure | None) -> tuple[GribReader,
     if configure is not None and any(isinstance(item, GribReader) for item in items):
         raise ValueError("configure= is for files: configure a GribReader before passing it")
 
-    template = _reader_of(items[0])
+    items = [_RemoteFile(item) if _is_url(item) else item for item in items]
+    # a URL is opened message by message: the reader with its configuration is over no data, and never read
+    template = GribReader.from_bytes(b"GRIB") if isinstance(items[0], _RemoteFile) else _reader_of(items[0])
     if configure is not None:
         template = configure(template)
         if not isinstance(template, GribReader):
             raise TypeError(f"configure must return the reader, not {type(template).__name__}")
         _reader_of(template)  # not with_derived
-    if single:
+    if single and not isinstance(items[0], _RemoteFile):
         return template, [_File(template._file_path(), template)]
-    files = []
+    files: list[_File] = []
     for number, item in enumerate(items):
-        if isinstance(item, GribReader):
+        if isinstance(item, _RemoteFile):
+            files.append(item)
+        elif isinstance(item, GribReader):
             reader = _reader_of(item)
             files.append(_File(reader._file_path(), reader))
         elif isinstance(item, (bytes, bytearray, memoryview)):
@@ -411,6 +502,14 @@ def _open_sources(source: Any, configure: Configure | None) -> tuple[GribReader,
                 GribReader(path)  # raises NoSuchGribFileException
             files.append(_File(path))
     return template, files
+
+
+def _is_url(source: Any) -> bool:
+    if not isinstance(source, str) or "://" not in source or source.startswith("file://"):
+        return False
+    if "*" in source:
+        raise ValueError(f"{source!r}: a pattern is for local files, pass a list of URLs")
+    return True
 
 
 def _expand(source: Any) -> list[Any]:
@@ -433,8 +532,7 @@ def _path_of(source: Any) -> str:
     location = os.fspath(source)
     if "://" in location:
         raise ValueError(
-            "a URL can not be scanned directly: choose its messages with GribReader.from_url(url, where=...) and "
-            "pass that reader"
+            f"{location!r}: pass a path for a local file, and a URL as a string"
         )
     return location
 
@@ -503,8 +601,13 @@ def scan_grib(
     ----------
     source : str, os.PathLike, bytes-like or GribReader, or several of them
         A GRIB file, GRIB messages in memory, or a reader, whose ``where``, ``with_locations``, ``with_shapes``,
-        ``with_h3`` and ``with_conversions`` apply. Configure the reader first, and not after. For a URL pass
-        ``GribReader.from_url(url, where=...)``. A reader with ``with_derived`` is not supported.
+        ``with_h3`` and ``with_conversions`` apply. Configure the reader first, and not after. A reader with
+        ``with_derived`` is not supported.
+
+        A URL (``https://``, ``s3://`` and ``gs://`` for public buckets, or one fsspec knows) needs an index file next to
+        the GRIB file, ``.idx`` or ``.index``. The first query fetches the header of every message, some hundred bytes each,
+        and every query the messages it needs, again each time: keep the result. To choose the messages by the index
+        instead, or for a private bucket, pass a ``GribReader.from_url(url, where=...)``.
 
         For several files pass a list, or a pattern such as ``"gfs.t00z.pgrb2.0p25.f*"`` (``**`` matches directories).
         The files of a pattern are read in the order of their names, without ``.idx`` and ``.index`` files.
