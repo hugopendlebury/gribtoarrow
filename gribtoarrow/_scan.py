@@ -31,7 +31,7 @@ import pyarrow.compute as _pc
 import pyarrow.dataset as pads
 import pyarrow.fs as pafs
 
-from . import _longitudes, _missing, _names, _settings
+from . import _longitudes, _missing, _names, _settings, _variables
 from ._longitudes import Longitudes
 from ._missing import Missing
 from ._names import ColumnNames
@@ -43,6 +43,7 @@ from ._reader import (
     _default_workers,
     _message_identity,
 )
+from ._variables import VariableNames
 
 if TYPE_CHECKING:
     import polars as pl
@@ -114,6 +115,7 @@ class _Scan:
         longitudes: Longitudes | None,
         names: ColumnNames | None,
         missing: Missing | None,
+        variable_names: VariableNames | None,
     ) -> None:
         reader = _reader_of(source)
         if max_workers is not None and max_workers < 1:
@@ -123,6 +125,7 @@ class _Scan:
         self.names = _names.resolve(names, reader)
         self.longitudes = _longitudes.resolve(longitudes, reader)
         self.missing = _missing.resolve(missing, reader)
+        self.namer = _variables.resolve(variable_names, reader)
         self.workers: int = _settings.resolve("max_workers", max_workers, reader) or _default_workers()
         self.window: int = _settings.resolve("prefetch", None, reader) or 2 * self.workers
         self.points = reader._selects_points()
@@ -131,13 +134,16 @@ class _Scan:
         empty = reader._empty_table(self.points)
         if identity_columns:
             empty = reader._with_identity_columns(empty)
+        if self.namer is not None:
+            empty = _variables.add_columns(empty, "", "")
         empty = _names.apply(empty, self.names, self.longitudes)
-        self.schema = pa.schema([pa.field(f.name, _plain(f.type)) for f in empty.schema])
+        self.schema = pa.schema([pa.field(f.name, _plain(f.type), metadata=f.metadata) for f in empty.schema])
         #: the columns known from the header of a message. A pass through column of the locations or shapes may have
         #: the name of one: its values are the user's, not the message's
         own = reader._shapes.passthrough if reader._shapes is not None else reader._locations
         taken = set() if own is None else set(own.column_names)
-        self.identity = [n for n in (*_ID_FIELDS, *IDENTITY_COLUMNS) if n in self.schema.names and n not in taken]
+        known = (*_ID_FIELDS, *IDENTITY_COLUMNS, *(() if self.namer is None else _variables.COLUMNS))
+        self.identity = [n for n in known if n in self.schema.names and n not in taken]
 
         self._index: _Index | None = None
         self._index_lock = threading.Lock()
@@ -178,12 +184,17 @@ class _Scan:
             if not all(predicate(message) for predicate in self._predicates):
                 continue
             known = {**_message_identity(message), **reader._export_message(message)}
+            if self.namer is not None:
+                named = reader._named(message, self.points, self.namer)
+                known.update(zip(_variables.COLUMNS, named, strict=True))
             for name, values in columns.items():
                 values.append(known[name])
             offsets.append(start)
             ids.append(message_id - 1)
             count = message.try_get_key("numberOfDataPoints")
             points.append(count if isinstance(count, int) and count >= 0 else None)
+        if self.namer is not None:
+            self.namer.warn()
         table = pa.table(
             {n: pa.array(v, self.schema.field(n).type) for n, v in columns.items()},
             schema=pa.schema([self.schema.field(n) for n in columns]),
@@ -212,7 +223,9 @@ class _Scan:
         if core is None:
             raise RuntimeError(f"message {index.ids[row]} of {self._path or 'the data'} is no longer there")
         message = GribMessage(core, self.reader)
-        table = self.reader._field_table(message, self.points, self.missing, identity_columns=self.identity_columns)
+        table = self.reader._field_table(
+            message, self.points, self.missing, identity_columns=self.identity_columns, namer=self.namer
+        )
         return _names.apply(table, self.names, self.longitudes)
 
     def run(self, rows: Sequence[int], task: Callable[[int], _T]) -> Iterator[_T]:
@@ -301,6 +314,7 @@ def scan_grib(
     longitudes: Longitudes | None = None,
     names: ColumnNames | None = None,
     missing: Missing | None = None,
+    variable_names: VariableNames | None = None,
 ) -> pl.LazyFrame:
     """
     Scans GRIB data lazily into a polars ``LazyFrame``: a filter on the message columns decides which messages are
@@ -316,8 +330,9 @@ def scan_grib(
         Add the ``forecast_date`` and ``modelNo`` (ensemble member) columns, see `GribReader.to_table`.
     max_workers : int, optional
         Number of decoding threads, see `GribReader.map`.
-    longitudes, names, missing : optional
-        As for `GribReader.to_table`.
+    longitudes, names, missing, variable_names : optional
+        As for `GribReader.to_table`. The warning of ``variable_names`` about variables without a name comes with the
+        first query, for all the messages.
 
     Returns
     -------
@@ -332,8 +347,9 @@ def scan_grib(
     Notes
     -----
     Conditions on ``message_id``, ``shortName``, ``parameterId``, ``step``, ``startStep``, ``level``, ``typeOfLevel``,
-    ``datetime``, ``forecast_date`` and ``modelNo`` skip whole messages, also next to (``&``) conditions on values or
-    coordinates. Those are applied to the decoded rows. A query of these columns only decodes nothing.
+    ``datetime``, ``forecast_date``, ``modelNo``, ``variable`` and ``units`` skip whole messages, also next to (``&``)
+    conditions on values or coordinates. Those are applied to the decoded rows. A query of these columns only decodes
+    nothing.
 
     The headers are read once, by the first query. The file must not change while the frame is in use (RuntimeError).
 
@@ -358,6 +374,7 @@ def scan_grib(
         longitudes=longitudes,
         names=names,
         missing=missing,
+        variable_names=variable_names,
     )
 
     def frame(table: pa.Table) -> pl.DataFrame:
@@ -504,6 +521,7 @@ def grib_dataset(
     longitudes: Longitudes | None = None,
     names: ColumnNames | None = None,
     missing: Missing | None = None,
+    variable_names: VariableNames | None = None,
 ) -> GribDataset:
     """
     GRIB data as a ``pyarrow.dataset.Dataset``, to query with SQL in DuckDB: a ``WHERE`` on the message columns decides
@@ -529,5 +547,6 @@ def grib_dataset(
             longitudes=longitudes,
             names=names,
             missing=missing,
+            variable_names=variable_names,
         )
     )
