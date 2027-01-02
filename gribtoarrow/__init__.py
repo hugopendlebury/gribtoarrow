@@ -35,6 +35,7 @@ from ._derived import (
     deaccumulated,
     degree_days,
 )
+from ._ensemble import ensemble_statistics, ensemble_statistics_fields
 from ._longitudes import get_longitudes, longitudes, set_longitudes
 from ._names import column_names, get_column_names, set_column_names
 from ._notebook import table_widget
@@ -191,6 +192,8 @@ __all__ = [
     "deaccumulate_fields",
     "deaccumulated",
     "degree_days",
+    "ensemble_statistics",
+    "ensemble_statistics_fields",
     "time_degree_days",
     "time_degree_days_fields",
     "time_extremes",

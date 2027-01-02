@@ -47,6 +47,18 @@ class ArrowData:
 
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
 
+class EnsembleAccumulator:
+    """Statistics at each point over fields added one at a time (not safe to use from several threads at once)."""
+
+    def __init__(self, points: int, above: list[float], below: list[float], keep: bool) -> None: ...
+
+    def __len__(self) -> int: ...
+
+    def add(self, values: Any) -> None: ...
+
+    def result(self, percentiles: list[float], ddof: int) -> ArrowData: ...
+
+
 class NearestIndex:
     """
     Exact nearest point search over a set of grid points given by their latitudes and longitudes
