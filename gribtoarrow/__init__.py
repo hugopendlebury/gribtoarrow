@@ -85,6 +85,7 @@ from ._thermo import (
     wind_chill_temperature,
 )
 from ._view import TableView
+from ._weighted import weighted_mean
 from ._wind import rotate_wind, wind, wind_fields, wind_from_components
 from ._windows import (
     deaccumulate,
@@ -202,4 +203,5 @@ __all__ = [
     "time_extremes_fields",
     "time_mean",
     "time_mean_fields",
+    "weighted_mean",
 ]

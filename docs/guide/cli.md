@@ -16,6 +16,8 @@ $ gribtoarrow points forecast.grib2 --locations stations.csv --neighbours 4 --in
 - `points` writes the values at the locations of a CSV file (columns `lat` and `lon`, other columns are kept). It takes the
     same options as `with_locations`: `--nearest valid`, `--max-distance`, `--neighbours`, `--interpolate idw` or `bilinear`, `--local-time`, and
     `--height` to correct the 2 m temperature for the [height of the stations](heights.md).
+- `mean` writes one value for each zone: the mean over the locations of a CSV file weighted by one of its columns, or over shapes by
+    area (see [Weighted averages over places](weighted.md)): `--by`, `--weight`, `--statistic sum`, `--shapes`.
 - `heights` adds a column with the height of the ground to a CSV file of locations (see [Heights of stations](heights.md)): `--offline`, `--map-dir`.
 - `summary` prints what the files hold and what looks odd (see [Summary of a file](summary.md)): `--format json`, `--fail-on-warning`.
 - `describe` prints the columns (name and type) of a command's output without the rows, so a script or an agent can read the

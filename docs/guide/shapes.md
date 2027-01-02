@@ -78,6 +78,9 @@ table = ZarrReader(store).extract_shapes("tests/data/shapes/basic.geojson", vari
 
 ## Area-weighted mean
 
+`gribtoarrow.weighted_mean(reader)` gives the area-weighted mean of each shape: see [Weighted averages over places](weighted.md). It also
+knows the area of the cells of projected and reduced grids. The recipe below does the same for regular latitude / longitude grids.
+
 Grid points near the poles are close together, so a plain mean over the points is biased towards high latitudes. Weight each point
 by cos(latitude), and by its `fraction` when there is one:
 

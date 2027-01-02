@@ -9,6 +9,8 @@
     of URLs. `to_table`, `to_parquet`, `map`, `summary` and `with_derived` work as for one file with all the messages. See "Getting started".
 - **Ensemble statistics:** `ensemble_statistics` gives the mean, spread, extremes, percentiles and threshold probabilities over the members of
     an ensemble, from files, tables or Parquet. See "Ensemble statistics".
+- **Weighted averages over places:** `weighted_mean` (`gribtoarrow mean` on the command line) gives one value for each zone, weighted by
+    population, installed MW or any other column of the locations, or by area for shapes, with the share of the weight which had a value. See "Weighted averages over places".
 - **`where` with a range:** `where(member=range(1, 31))` selects those values. Before, it selected nothing.
 - **Heights of stations:** `gribtoarrow heights stations.csv` (`add_heights` in Python) adds the height of the ground to a table of locations,
     from a free map of the world. `with_locations(height="elevation")` then corrects the 2 m

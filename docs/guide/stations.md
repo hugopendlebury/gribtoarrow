@@ -26,6 +26,8 @@ is outside the HRRR grid, so it is dropped.
 The value is that of the model's ground, which in valleys and mountains can be hundreds of metres from the height of the station: see
 [Heights of stations](heights.md).
 
+For one value for a zone or portfolio instead of one for each station, see [Weighted averages over places](weighted.md).
+
 ## Station helpers
 
 The nearest grid point is often the wrong one for a station: a coastal station whose nearest cell is land in a sea only
