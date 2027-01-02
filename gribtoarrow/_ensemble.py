@@ -324,8 +324,8 @@ def ensemble_statistics(
         Thresholds, in the unit of the values (after ``with_conversions``). Each gives the fraction of the members
         which are strictly above / below it, from 0 to 1, as the column ``prob_above_303.15``.
     ddof : int, default 0
-        The divisor of ``std`` is the number of members less this: 0 is the usual spread of an ensemble, 1 the standard
-        deviation of a sample.
+        The divisor of ``std`` is the number of members less this: 0 takes the members as the whole population, as the
+        published spread of ECMWF does, 1 as a sample, as that of NOAA does.
     max_workers : int, optional
         Decoding threads, see ``map``.
     with_locations : bool, optional
@@ -349,7 +349,7 @@ def ensemble_statistics(
     Notes
     -----
     All the members count, the control (often member 0) too: leave it out with ``where(member=range(1, 31))``. Fields
-    without a member, such as a deterministic run or a published ensemble mean, are left out. Members are not required
+    without a member, such as a deterministic run, the control of ECMWF's IFS or a published ensemble mean, are left out. Members are not required
     to be complete: compare ``members`` with the number you expect.
 
     The metadata are read first, then each field is decoded once and added to its statistics. Only percentiles keep the
