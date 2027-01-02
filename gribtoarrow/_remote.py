@@ -7,15 +7,18 @@ installed but is never required.
 from __future__ import annotations
 
 import bisect
+import http.client
 import os
+import random
+import ssl
 import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from typing import IO, Any, Union
-from urllib.parse import urlsplit
+from typing import IO, Any, TypeVar, Union
+from urllib.parse import SplitResult, urlsplit
 
 #: A path, an http(s) / fsspec URL, or a seekable binary file object.
 RangeSource = Union[str, "os.PathLike[str]", IO[bytes]]
@@ -25,6 +28,7 @@ ByteRange = tuple[int, int | None]
 
 _USER_AGENT = "gribtoarrow"
 _RETRIES = 3
+_BUSY_RETRIES = 7
 
 
 class RangeRequestError(OSError):
@@ -63,29 +67,154 @@ def _check_length(got: int, length: int | None, what: str) -> None:
         raise RangeRequestError(f"{what}: expected {length} bytes, got {got}")
 
 
-def _fetch_http(url: str, offset: int, length: int | None, timeout: float) -> bytes:
-    header = f"bytes={offset}-" if length is None else f"bytes={offset}-{offset + length - 1}"
-    request = urllib.request.Request(url, headers={"Range": header, "User-Agent": _USER_AGENT})
-    error: Exception | None = None
-    for attempt in range(_RETRIES):
+_Answer = TypeVar("_Answer")
+
+
+def _persistently(send: Callable[[], _Answer], what: str, not_found: type[RangeRequestError]) -> _Answer:
+    """``send()``, again after a failure which may be transient. A server which asks for fewer requests (429, 503: the
+    public bucket of ECMWF often does) gets more attempts, with longer pauses, than one which can't be reached."""
+    attempt = 0
+    while True:
+        attempt += 1
+        attempts = _RETRIES
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 (http/https only, checked)
-                if response.status != 206:
-                    raise RangeRequestError(
-                        f"{url}: expected 206 Partial Content for Range {header} but got {response.status} "
-                        "(does the server support range requests?)"
-                    )
-                data: bytes = response.read()
-            _check_length(len(data), length, f"{url} Range {header}")
-            return data
+            return send()
         except urllib.error.HTTPError as e:
-            if e.code < 500:
-                raise RangeRequestError(f"{url}: HTTP {e.code} {e.reason} for Range {header}") from None
+            e.close()
+            if e.code in (404, 410):
+                raise not_found(f"{what}: HTTP {e.code} {e.reason}") from None
+            if e.code < 500 and e.code != 429:
+                raise RangeRequestError(f"{what}: HTTP {e.code} {e.reason}") from None
+            if e.code in (429, 503):
+                attempts = _BUSY_RETRIES
+            error: Exception = e
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
             error = e
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            error = e
-        time.sleep(0.25 * 2**attempt)
-    raise RangeRequestError(f"{url}: giving up on Range {header} after {_RETRIES} attempts: {error}") from error
+        if attempt >= attempts:
+            raise RangeRequestError(f"{what}: giving up after {attempt} attempts: {error}") from error
+        time.sleep(min(0.25 * 2 ** (attempt - 1), 4.0) * random.uniform(0.75, 1.25))  # noqa: S311
+
+
+def _range_header(offset: int, length: int | None) -> str:
+    return f"bytes={offset}-" if length is None else f"bytes={offset}-{offset + length - 1}"
+
+
+def _check_partial(status: int, url: str, header: str) -> None:
+    if status != 206:
+        raise RangeRequestError(
+            f"{url}: expected 206 Partial Content for Range {header} but got {status} "
+            "(does the server support range requests?)"
+        )
+
+
+def _fetch_http(url: str, offset: int, length: int | None, timeout: float, exact: bool = True) -> bytes:
+    header = _range_header(offset, length)
+    request = urllib.request.Request(url, headers={"Range": header, "User-Agent": _USER_AGENT})
+
+    def send() -> bytes:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 (http/https only, checked)
+            _check_partial(response.status, url, header)
+            data: bytes = response.read()
+            return data
+
+    data = _persistently(send, f"{url} for Range {header}", RangeRequestError)
+    if exact:
+        _check_length(len(data), length, f"{url} Range {header}")
+    return data
+
+
+class RangeClient:
+    """Reads many small ranges of remote files: an HTTP connection is used again for the next range, where a new one for
+    each costs more than the range itself. Any number of threads may use it."""
+
+    def __init__(self, timeout: float = 30.0) -> None:
+        self.timeout = timeout
+        self._idle: dict[tuple[str, str], list[http.client.HTTPConnection]] = {}
+        self._lock = threading.Lock()
+        self._context: ssl.SSLContext | None = None
+        self._filesystems: dict[str, tuple[Any, str]] = {}
+        #: the hosts read through urllib, which knows proxies and redirects
+        self._by_urllib: dict[str, bool] = {}
+
+    def get(self, url: str, offset: int, length: int | None, exact: bool = True) -> bytes:
+        """``length`` bytes from ``offset``, or to the end of the file. ``exact=False``: fewer if the file ends before."""
+        if not _is_http(url):
+            with self._lock:
+                if url not in self._filesystems:
+                    self._filesystems[url] = _fsspec_filesystem(url, None)
+                fs, path = self._filesystems[url]
+            data = bytes(fs.cat_file(path, start=offset, end=None if length is None else offset + length))
+            if exact:
+                _check_length(len(data), length, f"{url} at offset {offset}")
+            return data
+        parts = urlsplit(url)
+        if parts.netloc not in self._by_urllib:  # asked once: it takes a while on macOS
+            self._by_urllib[parts.netloc] = self._proxied(parts)
+        if self._by_urllib[parts.netloc]:
+            return _fetch_http(url, offset, length, self.timeout, exact)
+        header = _range_header(offset, length)
+
+        def send() -> bytes | None:
+            key = (parts.scheme, parts.netloc)
+            with self._lock:
+                idle = self._idle.get(key)
+                connection = idle.pop() if idle else None
+            used = connection is not None
+            while True:
+                if connection is None:
+                    connection = self._connect(parts.scheme, parts.netloc)
+                try:
+                    target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+                    connection.request("GET", target, headers={"Range": header, "User-Agent": _USER_AGENT})
+                    response = connection.getresponse()
+                    if response.status == 200:  # the whole file: do not read it
+                        _check_partial(response.status, url, header)
+                    data: bytes = response.read()
+                    break
+                except (ConnectionError, http.client.HTTPException):
+                    connection.close()
+                    if not used:
+                        raise
+                    connection, used = None, False  # the server had closed the idle connection: take a new one
+                except BaseException:
+                    connection.close()
+                    raise
+            with self._lock:
+                self._idle.setdefault(key, []).append(connection)
+            if 300 <= response.status < 400:
+                return None
+            if response.status >= 400:
+                raise urllib.error.HTTPError(url, response.status, response.reason, response.headers, None)
+            _check_partial(response.status, url, header)
+            return data
+
+        answer = _persistently(send, f"{url} for Range {header}", RangeRequestError)
+        if answer is None:
+            self._by_urllib[parts.netloc] = True
+            return _fetch_http(url, offset, length, self.timeout, exact)
+        if exact:
+            _check_length(len(answer), length, f"{url} Range {header}")
+        return answer
+
+    @staticmethod
+    def _proxied(parts: SplitResult) -> bool:
+        return parts.scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(parts.hostname or "")
+
+    def _connect(self, scheme: str, netloc: str) -> http.client.HTTPConnection:
+        if scheme == "http":
+            return http.client.HTTPConnection(netloc, timeout=self.timeout)
+        with self._lock:
+            if self._context is None:
+                self._context = ssl.create_default_context()
+        return http.client.HTTPSConnection(netloc, timeout=self.timeout, context=self._context)
+
+    def close(self) -> None:
+        """Closes the idle connections. The client can still be used."""
+        with self._lock:
+            connections = [connection for idle in self._idle.values() for connection in idle]
+            self._idle.clear()
+        for connection in connections:
+            connection.close()
 
 
 def _fetch_path(path: str, offset: int, length: int | None) -> bytes:
@@ -130,22 +259,13 @@ def read_bytes(
     text = os.fspath(source)
     if _is_http(text):
         request = urllib.request.Request(text, headers={"User-Agent": _USER_AGENT})
-        error: Exception | None = None
-        for attempt in range(_RETRIES):
-            try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-                    data: bytes = response.read()
-                    return data
-            except urllib.error.HTTPError as e:
-                if e.code in (404, 410):
-                    raise _NotFoundError(f"{text}: HTTP {e.code} {e.reason}") from None
-                if e.code < 500:
-                    raise RangeRequestError(f"{text}: HTTP {e.code} {e.reason}") from None
-                error = e
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-                error = e
-            time.sleep(0.25 * 2**attempt)
-        raise RangeRequestError(f"{text}: giving up after {_RETRIES} attempts: {error}") from None
+
+        def send() -> bytes:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+                data: bytes = response.read()
+                return data
+
+        return _persistently(send, text, _NotFoundError)
     if _is_other_url(text):
         fs, path = _fsspec_filesystem(text, storage_options)
         return bytes(fs.cat_file(path))

@@ -16,8 +16,8 @@ duckdb.sql("select distinct shortName, level from forecast")      # from the hea
 ```
 
 Both decode one message of the 170. Instead of a path they take a configured reader: `with_locations`, `with_shapes`, `with_h3`,
-`with_conversions` and `where` apply, e.g. `gta.scan_grib(GribReader(path).with_locations(stations))`. For a URL, select the
-messages first: `gta.scan_grib(GribReader.from_url(url, where=...))`.
+`with_conversions` and `where` apply, e.g. `gta.scan_grib(GribReader(path).with_locations(stations))`. A URL works too, see
+[below](#urls).
 
 - **Conditions that skip messages:** those on `message_id`, `shortName`, `parameterId`, `step`, `startStep`, `level`,
     `typeOfLevel` and `datetime` (also `forecast_date` and `modelNo` with `identity_columns=True`, and `variable` and `units` with
@@ -59,6 +59,35 @@ The rows are those of the files one after another, in the order of the list, or 
 - **Open files:** a scan keeps at most 16 open, however long the list is.
 - **Readers:** a list may also hold `GribReader` objects, e.g. one `GribReader.from_url(url, where=...)` for each step. They must have
     the same settings and columns. Configure each of them: `configure=` is for files.
+
+## URLs
+
+The filter of the query decides what is downloaded. This takes 1.3 MB of a file of 536 MB:
+
+```python
+url = "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261201/00/atmos/gfs.t00z.pgrb2.0p25.f024"
+gta.scan_grib(url).filter(pl.col("shortName") == "2t").collect()
+```
+
+`https://` works, and `s3://` and `gs://` for public buckets; other schemes need fsspec. An index file must lie next to the GRIB file,
+`.idx` (NOAA) or `.index` (ECMWF open data).
+
+- **The first query** fetches the start of every message, 512 bytes, because the names in an index are not those of ecCodes: `TMP` can be
+    `2t`, `t` or `avg_t`. Every query then fetches the messages it needs.
+- **Messages are not kept**, so the same query downloads them again. Collect once and work on the result.
+- **Several URLs** go in a list, also next to local files. Patterns are for local files.
+- **Conditions in `configure=`** on keys that depend on the data, such as `where(max=...)`, raise `ValueError`.
+- **`GribReader.from_url(url, where=...)`** chooses by the index instead. It saves the requests for the headers, and takes an index
+    elsewhere or the credentials of a private bucket. `scan_grib` takes such a reader too.
+- **ECMWF's own S3 bucket** often refuses requests (503). Its mirror `gs://ecmwf-open-data/` has the same files.
+
+| file | messages | first query, mean of `2t` | again |
+|---|---|---|---|
+| GFS, 536 MB, from S3 | 743 | 10.9 s (5.1 to 11.5) | 1.2 s |
+| HRRR, 155 MB, from S3 | 173 | 3.9 s (2.9 to 5.6) | 1.6 s |
+| ECMWF open data, from Google | 191 | 2.4 s (2.3 to 2.5) | 0.6 s |
+
+Median and range of 3 runs. The first query is nearly all waiting for the network, so it differs from place to place.
 
 ## Speed
 

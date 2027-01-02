@@ -1359,6 +1359,7 @@ class _BaseReader(Generic[_F]):
         self._location_zones = None
         self._conversions = {}
         self._predicates = []
+        self._where_names: list[str] = []
         # with_derived: the derivations (the plan of an iteration is held by its pass)
         self._derived: Any = None
         # passes: each iter() starts one; only the latest may advance. The pass next(reader) uses (deprecated).
@@ -1981,6 +1982,7 @@ class _BaseReader(Generic[_F]):
         """
         for name, wanted in selection.items():
             self._predicates.append(_predicate(self, name, wanted))
+            self._where_names.append(name)
         return self
 
     def __iter__(self) -> _ReaderPass[_F]:
@@ -2626,6 +2628,7 @@ class GribReader(_BaseReader[GribMessage]):
         other._own_settings = dict(self._own_settings)
         other._conversions = dict(self._conversions)
         other._predicates = list(self._predicates)
+        other._where_names = list(self._where_names)
         other._replay = list(self._replay)
         return other
 

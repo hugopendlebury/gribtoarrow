@@ -405,8 +405,6 @@ def test_a_changed_file_is_refused(tmp_path):
 
 
 def test_errors():
-    with pytest.raises(ValueError, match="from_url"):
-        gta.scan_grib("https://example.com/gfs.grib2")
     with pytest.raises(TypeError, match="GribReader"):
         gta.grib_dataset(12)
     with pytest.raises(ValueError, match="max_workers"):
