@@ -7,6 +7,9 @@
     decides what is downloaded. See "Lazy queries".
 - **Several files as one reader:** `gribtoarrow.open()` and `GribReader` take a list of files or a pattern, and `GribReader.from_url` a list
     of URLs. `to_table`, `to_parquet`, `map`, `summary` and `with_derived` work as for one file with all the messages. See "Getting started".
+- **Ensemble statistics:** `ensemble_statistics` gives the mean, spread, extremes, percentiles and threshold probabilities over the members of
+    an ensemble, from files, tables or Parquet. See "Ensemble statistics".
+- **`where` with a range:** `where(member=range(1, 31))` selects those values. Before, it selected nothing.
 - **Faster `to_parquet`:** 1.5 to 1.9x faster with one worker, and `single_file=True` is now written in parallel: 4 to 9x faster at 8
     workers (HRRR, 324 M rows, from 35.6 to 4.0 s). The tables read from the files are the same.
 - **Faster `to_parquet` for messages that share a grid:** the coordinates, or the locations and their nearest points, are encoded once

@@ -454,7 +454,7 @@ def _predicate(reader: _BaseReader[Any], name: str, wanted: Any) -> Callable[[An
             return (start is None or value >= start) and (stop is None or value < stop)
 
         return in_slice
-    if isinstance(wanted, (list, tuple, set, frozenset)):
+    if isinstance(wanted, (list, tuple, set, frozenset, range)):
         candidates = [_comparable(c) for c in wanted]
         return lambda field: any(same(value_of(field), c) for c in candidates)
     candidate = _comparable(wanted)
@@ -1968,7 +1968,7 @@ class _BaseReader(Generic[_F]):
             such as ``gridType`` or ``paramId``). A value is
 
             * a scalar: the field must equal it (``None`` matches a field which has no such value);
-            * a list, tuple or set: the field must equal one of the values;
+            * a list, tuple, set or range: the field must equal one of the values;
             * a ``slice(start, stop)``: ``start <= value < stop``; either end may be None. Meant for ``valid_time`` /
               ``reference_time`` (naive datetimes holding UTC; timezone aware ones are converted) and numbers.
 
