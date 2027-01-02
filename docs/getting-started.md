@@ -34,6 +34,28 @@ message.get_numeric_parameter_or_default("bitmapPresent", 0)
 message.get_string_parameter_or_default("gridType", "unknown")
 ```
 
+## Read several files
+
+A forecast is often a file for each step. Pass a list, or a pattern (`**` matches directories):
+
+```python
+import gribtoarrow as gta
+
+reader = gta.open("gfs.t00z.pgrb2.0p25.f*")          # or GribReader(["f000.grib2", "f003.grib2"])
+reader.with_locations(stations).to_parquet("out/")
+```
+
+The reader gives what it would for one file with all the messages:
+
+- **`message_id`** runs on from file to file, so it still identifies a message. (In [lazy queries](guide/lazy.md#several-files), which
+    may leave files unread, it starts at 0 in each.)
+- **Order:** that of the list, or of the names for a pattern. A pattern leaves out `.idx` and `.index` files.
+- **The nearest points** of a grid are computed once for all the files, which are opened one at a time.
+- **Derived fields** ([accumulations, means and extremes](guide/accumulations.md)) take their inputs from any file of the list. Files
+    next to them are only looked at with `search="directory"`.
+- **URLs:** `gta.open([url1, url2], where=":TMP:2 m above ground:")` downloads the matching messages of each, and leaves out a file
+    without any.
+
 ## Hand a message to polars, duckdb or pyarrow (zero copy)
 
 A `GribMessage` implements the [Arrow PyCapsule protocol](https://arrow.apache.org/docs/format/CDataInterfacePyCapsules.html)

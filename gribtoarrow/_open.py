@@ -6,14 +6,16 @@ The dispatch rules are in ``docs/plans/zarr.md`` section 4.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from ._longitudes import Longitudes
 from ._missing import Missing
 from ._names import ColumnNames
 from ._reader import GribReader
+from ._sources import expand_all, is_several
 from ._stores import _anonymous_https_url
 from ._summary import Summary
 from ._table import TableReader, open_table
@@ -74,7 +76,7 @@ def _no_kwargs(kwargs: dict[str, Any], what: str) -> None:
 
 
 def open(  # noqa: A001 - the public name, shadowing the builtin in this module only
-    source: str | os.PathLike[str] | bytes | bytearray | memoryview,
+    source: str | os.PathLike[str] | bytes | bytearray | memoryview | Iterable[Any],
     *,
     format: str | None = None,  # noqa: A002 - part of the public signature
     longitudes: Longitudes | None = None,
@@ -99,6 +101,8 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
           ending in ``/zarr.json`` or ``/.zmetadata`` is opened at the store root.
         * a local Parquet file (``.parquet`` / ``.pq``) or a directory of Parquet files (a long export or a
           ``layout="normalized"`` one) is a table, opened with `open_table`.
+        * several GRIB files: a list of paths or a pattern (``"gfs.t00z.pgrb2.0p25.f*"``), see `GribReader`, or a list
+          of URLs, see `GribReader.from_url`. They are one reader, whose ``message_id`` runs on from file to file.
     format : {"grib", "zarr", "table"}, optional
         Forces the format and skips the detection above. ``format="zarr"`` also opens a directory whose name does
         not end in ``.zarr`` and a URL without a Zarr-looking path. ``format="table"`` opens a local path (a Parquet file or directory) as a table whatever its name. Bytes cannot
@@ -142,6 +146,9 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
     if format is not None and format not in _FORMATS:
         raise ValueError(f"format must be 'grib', 'zarr' or 'table', got {format!r}")
 
+    if is_several(source):
+        return _open_several(expand_all(source), format, own, kwargs)
+
     if isinstance(source, (bytes, bytearray, memoryview)):
         if format == "zarr":
             raise ValueError(
@@ -152,7 +159,7 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
         _no_kwargs(kwargs, "bytes")
         return GribReader.from_bytes(source, **own)
 
-    location = os.fspath(source)
+    location = os.fspath(cast("str | os.PathLike[str]", source))
     if isinstance(location, bytes):
         raise TypeError("open() takes str or path-like sources, not bytes paths")
 
@@ -177,6 +184,24 @@ def open(  # noqa: A001 - the public name, shadowing the builtin in this module 
         )
     _no_kwargs(kwargs, "a local GRIB file")
     return GribReader(location, **own)
+
+
+def _open_several(items: list[Any], format: str | None, own: dict[str, Any], kwargs: dict[str, Any]) -> GribReader:  # noqa: A002
+    if format not in (None, "grib"):
+        raise ValueError(f"format={format!r}: several files can only be GRIB")
+    texts = [os.fspath(item) for item in items if isinstance(item, (str, os.PathLike))]
+    urls = [text for text in texts if text.startswith(_URL_PREFIXES)]
+    if urls:
+        if len(urls) < len(items):
+            raise ValueError("URLs and local files can not be opened together: make a reader of each, or use scan_grib")
+        if format is None and any(map(_is_zarr_url, urls)):
+            raise ValueError("several files can only be GRIB: open each Zarr store by itself")
+        return GribReader.from_url([_anonymous_https_url(url) for url in urls], **own, **kwargs)
+    _no_kwargs(kwargs, "local GRIB files")
+    for text in texts:
+        if format is None and os.path.exists(text) and not _is_grib_file(Path(text)):
+            raise ValueError(f"{text!r} is not a GRIB file, and several files can only be GRIB (format='grib' skips this check)")
+    return GribReader(items, **own)
 
 
 def summarize(source: Any, **kwargs: Any) -> Summary:

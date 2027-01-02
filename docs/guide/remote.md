@@ -68,7 +68,7 @@ ds = Herbie("2026-12-01 00:00", model="gfs", product="pgrb2.0p25", fxx=0).xarray
 | Setup step | none | none | none | build and store references, per model run |
 | Extra dependencies | none (stdlib `urllib`) | cfgrib | herbie, cfgrib | kerchunk or virtualizarr, fsspec, zarr |
 | Result | Arrow tables, one row per grid point or location | labelled n-d arrays | labelled n-d arrays | lazy labelled n-d arrays (Dask) |
-| Many files or runs as one dataset | no, one reader per file | via `open_mfdataset` | per call | yes, the main strength |
+| Many files or runs as one dataset | a list of URLs as one reader | via `open_mfdataset` | per call | yes, the main strength |
 
 Use `from_url` to pull a few variables into tables for polars, duckdb or Parquet in one call. Use xarray with
 Kerchunk/VirtualiZarr if you want a whole forecast archive as one lazy n-dimensional dataset. In both cases the

@@ -25,11 +25,12 @@ import collections
 import dataclasses
 import datetime
 import glob
+import itertools
 import math
 import os
 import re
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -456,7 +457,7 @@ def configure(derivations: tuple[Derivation, ...], original: str, search: Search
 class _Header:
     """The metadata of one GRIB message, read without decoding it."""
 
-    offset: int
+    offset: Any  # the place of the message, for `GribReader._message_at`
     message_id: int
     variable: str
     level: float | None
@@ -473,13 +474,11 @@ class _Header:
     param_id: Any = None
 
 
-def _header(message: Any, message_id: int) -> tuple[_Header, int]:
-    """The header of a `GribMessage` and the offset of the next message."""
-    offset = int(message.try_get_key("offset"))
-    length = message.try_get_key("totalLength")
-    header = _Header(
-        offset,
-        message_id,
+def _header(message: Any, place: Any) -> _Header:
+    """The header of a `GribMessage`."""
+    return _Header(
+        place,
+        message.get_grib_message_id(),
         message.variable,
         message.level,
         message.level_type,
@@ -494,23 +493,12 @@ def _header(message: Any, message_id: int) -> tuple[_Header, int]:
         message.try_get_key("centre"),
         message.try_get_key("paramId"),
     )
-    return header, offset + (int(length) if isinstance(length, (int, float)) and length > 0 else 1)
 
 
 def _walk(reader: Any, limit: int | None = None) -> list[_Header]:
     """The headers of the messages of a `GribReader`, by random access: nothing is decoded and an iteration in
     progress is not disturbed."""
-    from ._reader import GribMessage
-
-    headers: list[_Header] = []
-    offset = 0
-    while limit is None or len(headers) < limit:
-        core = reader._core.messageAt(offset, len(headers))
-        if core is None:
-            break
-        header, offset = _header(GribMessage(core, reader), len(headers))
-        headers.append(header)
-    return headers
+    return [_header(message, place) for place, message in itertools.islice(reader._walk(), limit)]
 
 
 _CATALOG: collections.OrderedDict[tuple[str, int, int], list[_Header]] = collections.OrderedDict()
@@ -554,13 +542,10 @@ def _search_paths(reader: Any, search: Search) -> list[str]:
     """The files besides the reader's own to look for the fields of windows in."""
     if search == "file":
         return []
-    own = reader._core.getFilePath() if hasattr(reader._core, "getFilePath") else ""
+    own = reader._file_paths() if hasattr(reader, "_file_paths") else []
     if search == "directory":
-        if not own or not os.path.isfile(own):
-            return []
-        folder = os.path.dirname(os.path.abspath(own))
-        names = sorted(os.listdir(folder))
-        candidates = [os.path.join(folder, name) for name in names]
+        folders = dict.fromkeys(os.path.dirname(os.path.abspath(path)) for path in own)
+        candidates = [os.path.join(folder, name) for folder in folders for name in sorted(os.listdir(folder))]
     else:
         items = [search] if isinstance(search, (str, os.PathLike)) else list(search)  # type: ignore[arg-type]
         candidates = []
@@ -568,11 +553,13 @@ def _search_paths(reader: Any, search: Search) -> list[str]:
             text = os.fspath(item)
             expanded = sorted(glob.glob(text)) if glob.has_magic(text) else [text]
             candidates.extend(expanded)
+    known = {(stat.st_dev, stat.st_ino) for stat in map(os.stat, filter(os.path.isfile, own))}
     paths = []
     for path in candidates:
         if not os.path.isfile(path):
             continue
-        if own and os.path.isfile(own) and os.path.samefile(path, own):
+        stat = os.stat(path)
+        if (stat.st_dev, stat.st_ino) in known:
             continue
         paths.append(path)
     return paths
@@ -643,7 +630,9 @@ def _pattern_locations(pattern: str, headers: list[_Header], config: _Config) ->
     return [pattern.format(step=step) for step in range(low + 1, high)]
 
 
-def _remote_sources(remote: RemoteSource, headers: list[_Header], config: _Config) -> list[tuple[str, Any]]:
+def _remote_sources(
+    remote: RemoteSource, headers: list[_Header], config: _Config, own_locations: Collection[str]
+) -> list[tuple[str, Any]]:
     """Readers of the fields a from_url reader may need besides its own: the rest of its index, then the matching
     rows of the indexes of ``search=`` URLs (a list, or a pattern with ``{step}``). Only index rows of the same run,
     variable, level and member as the reader's statistical rows are fetched; whether they fit is decided from their
@@ -671,7 +660,7 @@ def _remote_sources(remote: RemoteSource, headers: list[_Header], config: _Confi
     else:
         items = [search] if isinstance(search, (str, os.PathLike)) else list(search)  # type: ignore[arg-type]
         locations = [os.fspath(item) for item in items]
-    locations = [loc for loc in dict.fromkeys(locations) if loc != remote.location]
+    locations = [loc for loc in dict.fromkeys(locations) if loc not in own_locations]
 
     def matching(location: str) -> tuple[str, Any] | None:
         try:
@@ -844,8 +833,8 @@ class DerivedState:
         runs = {(h.reference_time, h.centre) for _, found in selected for h in found}
         others: list[tuple[int, _Header]] = []
         searched = 0
-        remote = getattr(reader, "_remote", None)
-        local = [] if remote is not None else _search_paths(reader, config.search)  # from_url: through the indexes
+        remotes = getattr(reader, "_remote", ())
+        local = [] if remotes else _search_paths(reader, config.search)  # from_url: through the indexes
         for path in local:
             first = _first_header(path)
             if first is None or (first.reference_time, first.centre) not in runs:
@@ -854,9 +843,12 @@ class DerivedState:
             index = len(self._paths)
             self._paths.append(path)
             others.extend((index, h) for h in _catalog(path))
-        if remote is not None:
-            found_headers = [h for _, found in selected for h in found]
-            for name, sibling in _remote_sources(remote, found_headers, config):
+        found_headers = [h for _, found in selected for h in found]
+        own_locations = {remote.location for remote in remotes}
+        for number, remote in enumerate(remotes):
+            # the rest of each file, and the files of search= once
+            used = config if number == 0 else dataclasses.replace(config, search="file")
+            for name, sibling in _remote_sources(remote, found_headers, used, own_locations):
                 searched += 1
                 index = len(self._paths)
                 self._paths.append(name)
@@ -960,18 +952,15 @@ class DerivedState:
 
     def source_field(self, field: _Field) -> Any:
         """The message (GRIB) or field (Zarr) of an input of a window, ready to decode."""
-        from ._reader import GribMessage
-
         if not isinstance(field.locator, tuple):
             return field.locator
-        offset, message_id = field.locator
-        reader = self._reader(field.source)
-        core = reader._core.messageAt(offset, message_id)
-        if core is None:
-            raise ValueError(f"no GRIB message at offset {offset} of {self._describe_source(field.source)}")
+        place, message_id = field.locator
+        message = self._reader(field.source)._message_at(place, message_id)
+        if message is None:
+            raise ValueError(f"no GRIB message at offset {place} of {self._describe_source(field.source)}")
         with self._lock:
             self.decoded += 1
-        return GribMessage(core, reader)
+        return message
 
     def _reader(self, index: int) -> Any:
         with self._lock:

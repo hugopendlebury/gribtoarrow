@@ -418,6 +418,7 @@ NB_MODULE(_core, m)
                 }
                 return message;
             }, "offset"_a, "message_id"_a, nb::keep_alive<0, 1>())
+        .def("closeFile", &GribReader::closeFile)
         .def("getFilePath", &GribReader::getFilePath)
         // Number of grids in the nearest point cache
         .def("locationCacheSize", &GribReader::locationCacheSize);

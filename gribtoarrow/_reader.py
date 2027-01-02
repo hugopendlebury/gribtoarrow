@@ -40,6 +40,7 @@ from . import (
     _missing,
     _names,
     _settings,
+    _sources,
     _variables,
 )
 from . import geometry as _geometry
@@ -1566,7 +1567,7 @@ class _BaseReader(Generic[_F]):
         self: _R,
         *derivations: Any,
         original: Literal["retain", "drop"] = "retain",
-        search: Any = "directory",
+        search: Any = None,
     ) -> _R:
         """
         Adds derived fields to the fields this reader yields: de-accumulated amounts, time-weighted means or max / min
@@ -1580,10 +1581,10 @@ class _BaseReader(Generic[_F]):
             Keep the fields the derived ones are computed from, or yield only the derived ones in their place (other
             variables are yielded either way). With "retain", a window which is a field of the source (a GFS
             ``0-3``) is yielded once, as the field.
-        search : "directory", "file", or paths / glob patterns, default "directory"
+        search : "directory", "file", or paths / glob patterns, default "directory" ("file" for a reader of several files)
             Where to look for the fields a window needs that this file lacks (GFS and HRRR publish one file per step):
             the GRIB files of the same directory whose first message is of the same run and centre, this file only,
-            or the given files.
+            or the given files. A reader of several files looks in all of them anyway.
 
         Returns
         -------
@@ -1599,6 +1600,8 @@ class _BaseReader(Generic[_F]):
         """
         from . import _derived
 
+        if search is None:
+            search = "directory" if getattr(self, "_files", None) is None else "file"
         self._derived = _derived.configure(derivations, original, search)
         return self
 
@@ -2551,7 +2554,7 @@ class GribReader(_BaseReader[GribMessage]):
 
     def __init__(
         self,
-        filepath: str | os.PathLike[str],
+        filepath: str | os.PathLike[str] | Iterable[str | os.PathLike[str] | bytes | bytearray | memoryview],
         *,
         longitudes: Longitudes | None = None,
         names: ColumnNames | None = None,
@@ -2563,8 +2566,11 @@ class GribReader(_BaseReader[GribMessage]):
 
         Parameters
         ----------
-        filepath : str or os.PathLike
-            The full path of the grib file.
+        filepath : str or os.PathLike, or several
+            The path of the GRIB file. For several files a list, whose items may also be GRIB in memory, or a pattern
+            such as ``"gfs.t00z.pgrb2.0p25.f*"`` (``**`` matches directories; the files are read in the order of their
+            names, without ``.idx`` and ``.index`` files). The reader gives what it would for one file with all the
+            messages: ``message_id`` runs on from file to file.
         longitudes : {"normalised", "file", "both"}, optional
             The longitudes of everything this reader and its messages produce, unless a call says otherwise; by
             default the ``with gribtoarrow.settings(...)`` / `gribtoarrow.set_defaults` / environment value
@@ -2577,8 +2583,45 @@ class GribReader(_BaseReader[GribMessage]):
         variable_names : {"off", "eccodes", "noaa", "canonical"} or mapping, optional
             Add the ``variable`` and ``units`` columns to the tables of this reader (see `to_table`), as ``longitudes``.
         """
-        self._core = _core.GribReader(os.fspath(filepath))
+        if _sources.is_several(filepath):
+            self._read_several(_sources.expand_all(filepath))
+        else:
+            self._core = _core.GribReader(os.fspath(cast("str | os.PathLike[str]", filepath)))
         self._init_state(longitudes, names, missing, variable_names)
+
+    def _read_several(self, items: list[Any]) -> None:
+        # this core is over no data and never read: it holds the configuration and the caches which the files share
+        core = self._core = _core.GribReader(memoryview(b"GRIB"))
+        self._files = _sources.Files(items, lambda opened: opened.configureLike(core))
+
+    #: the files of a reader of several, whose own `_core` reads nothing
+    _files: _sources.Files | None = None
+    _walking: Iterator[tuple[tuple[int, int], _core.GribMessage]] | None = None
+
+    def _walk(self) -> Iterator[tuple[Any, GribMessage]]:
+        """Every message and its place, for `_message_at`. An iteration in progress is not disturbed."""
+        found = _sources.messages(self._core) if self._files is None else self._files.walk()
+        for place, message in found:
+            yield place, GribMessage(message, self)
+
+    def _message_at(self, place: Any, message_id: int) -> GribMessage | None:
+        source = self._core.messageAt if self._files is None else self._files.message_at
+        message = source(place, message_id)
+        return None if message is None else GribMessage(message, self)
+
+    def _file_paths(self) -> list[str]:
+        """The files this reader reads."""
+        if self._files is not None:
+            return self._files.paths()
+        path = self._file_path()
+        return [] if path is None else [path]
+
+    def _configuration_changed(self) -> None:
+        # new ones, not emptied ones: other readers may share them (`_open_like`)
+        self._passthrough = {}
+        self._nearest_longitudes = {}
+        if self._files is not None:
+            self._files.reconfigure()
 
     def _init_state(
         self,
@@ -2593,13 +2636,18 @@ class GribReader(_BaseReader[GribMessage]):
         # the same id -> the longitudes of its nearest points, which its messages share
         self._nearest_longitudes: dict[int, _longitudes.SharedLongitudes] = {}
         # from_url: the remote file and its index, where with_derived looks for the fields it lacks
-        self._remote: Any = None
+        self._remote: tuple[Any, ...] = ()
 
     def _start_iteration(self) -> None:
+        if self._files is not None:
+            self._walking = self._files.walk()
+            return
         self._core.startIteration()
         self._iterating = True
 
     def _next_field(self) -> GribMessage:
+        if self._walking is not None:
+            return GribMessage(next(self._walking)[1], self)
         message = self._core.next()
         if message is None:
             self._iterating = False
@@ -2611,6 +2659,8 @@ class GribReader(_BaseReader[GribMessage]):
     _iterating = False
 
     def _source_name(self) -> str:
+        if self._files is not None:
+            return f"GribReader({len(self._files.items)} files)"
         path = self._core.getFilePath()
         return f"GribReader({path!r})" if path and path != "<memory>" else "GribReader(<memory>)"
 
@@ -2636,6 +2686,9 @@ class GribReader(_BaseReader[GribMessage]):
         return self._file_path() is not None
 
     def _enumerate_for_summary(self) -> Iterator[GribMessage]:
+        if self._files is not None:
+            yield from (message for _, message in self._walk())
+            return
         path = self._file_path()
         if path is not None:
             # a second reader of the file: this one's iteration (a partial one, or a consumed one) is not touched
@@ -2666,9 +2719,7 @@ class GribReader(_BaseReader[GribMessage]):
     def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: LocationOptions) -> None:
         self._core.setLocations(lat, lon)
         self._core.setLocationOptions(options.valid, options.max_distance, options.neighbours, options.idw, options.bilinear)
-        # new ones, not emptied ones: other readers may share them (`_open_like`)
-        self._passthrough = {}
-        self._nearest_longitudes = {}
+        self._configuration_changed()
 
     def _apply_shapes(self, shape_set: _shapes.ShapeSet, if_empty: str, cells: str) -> None:
         lats, lons = _shapes.representative_points(shape_set)
@@ -2679,9 +2730,7 @@ class GribReader(_BaseReader[GribMessage]):
             pa.array(lats, pa.float64()),
             pa.array(lons, pa.float64()),
         )
-        # new ones, not emptied ones: other readers may share them (`_open_like`)
-        self._passthrough = {}
-        self._nearest_longitudes = {}
+        self._configuration_changed()
 
     def _raw_key(self, field: GribMessage, name: str) -> Any:
         return field.try_get_key(name)
@@ -2809,7 +2858,7 @@ class GribReader(_BaseReader[GribMessage]):
     @classmethod
     def from_url(
         cls,
-        url: str | os.PathLike[str],
+        url: str | os.PathLike[str] | Iterable[str | os.PathLike[str]],
         index: str | os.PathLike[str] | pa.Table | None = None,
         where: Where | None = None,
         *,
@@ -2827,7 +2876,9 @@ class GribReader(_BaseReader[GribMessage]):
         Parameters
         ----------
         url : str or os.PathLike
-            The GRIB file: an http(s) URL (e.g. NOAA GFS / HRRR on AWS), a local path, or an fsspec URL.
+            The GRIB file: an http(s) URL (e.g. NOAA GFS / HRRR on AWS), a local path, or an fsspec URL. Or several, as
+            one reader: those with no message matching ``where`` are left out (a file of step 0 has no precipitation),
+            unless that is all of them.
         index : str, os.PathLike or pyarrow.Table, optional
             The index: a URL or path, or a table from `gribtoarrow.index.read_index`. By default ``url + ".idx"``
             (wgrib2 style) and, if that does not exist, ``.index`` in place of the extension (ECMWF open data).
@@ -2866,34 +2917,52 @@ class GribReader(_BaseReader[GribMessage]):
         RangeRequestError
             If the index or a byte range can't be fetched.
         """
-        location = os.fspath(url)
-        table: pa.Table
-        if isinstance(index, pa.Table):
-            table = index
-        elif index is not None:
-            table = read_index(index, timeout=timeout)
-        else:
-            table = _find_index(location, timeout)
-        rows = select_rows(table, where)
-        if not rows:
-            raise ValueError("No index row matches the where selection")
-        offsets = table.column("offset").to_pylist()
-        lengths = table.column("length").to_pylist()
-        reader = cls.from_ranges(
-            location,
-            [(offsets[i], lengths[i]) for i in rows],
-            max_workers=max_workers,
-            timeout=timeout,
-            storage_options=storage_options,
-            longitudes=longitudes,
-            names=names,
-            missing=missing,
-            variable_names=variable_names,
-        )
         from ._derived import RemoteSource
 
+        def fetch(location: str, workers: int) -> tuple[bytes, RemoteSource] | None:
+            table: pa.Table
+            if isinstance(index, pa.Table):
+                table = index
+            elif index is not None:
+                table = read_index(index, timeout=timeout)
+            else:
+                table = _find_index(location, timeout)
+            rows = select_rows(table, where)
+            if not rows:
+                return None
+            offsets = table.column("offset").to_pylist()
+            lengths = table.column("length").to_pylist()
+            data = fetch_ranges(
+                location,
+                [(offsets[i], lengths[i]) for i in rows],
+                max_workers=workers,
+                timeout=timeout,
+                storage_options=storage_options,
+            )
+            return data, RemoteSource(location, table, tuple(rows), max_workers, timeout, storage_options)
+
+        reader = cls.__new__(cls)
+        if isinstance(url, (str, os.PathLike)):
+            fetched = [fetch(os.fspath(url), max_workers)]
+        else:
+            locations = [os.fspath(one) for one in url]
+            if not locations:
+                raise ValueError("no files to read")
+            if index is not None:
+                raise ValueError("index= is for one URL: the index of each of several is the file next to it")
+            at_once = max(1, min(max_workers, len(locations)))
+            with ThreadPoolExecutor(max_workers=at_once) as pool:
+                fetched = list(pool.map(lambda location: fetch(location, max(1, max_workers // at_once)), locations))
+        found = [one for one in fetched if one is not None]
+        if not found:
+            raise ValueError("No index row matches the where selection")
+        if isinstance(url, (str, os.PathLike)):
+            reader._core = _core.GribReader(memoryview(found[0][0]))
+        else:
+            reader._read_several([data for data, _ in found])
+        reader._init_state(longitudes, names, missing, variable_names)
         # with_derived looks in the rest of the index (and the indexes of search= URLs) for the fields it lacks
-        reader._remote = RemoteSource(location, table, tuple(rows), max_workers, timeout, storage_options)
+        reader._remote = tuple(remote for _, remote in found)
         return reader
 
     @_recorded
@@ -2912,9 +2981,7 @@ class GribReader(_BaseReader[GribMessage]):
             This reader, so calls can be chained.
         """
         self._core.withEnabledStationFiltering(bool(enable_filtering))
-        # new ones, not emptied ones: other readers may share them (`_open_like`)
-        self._passthrough = {}
-        self._nearest_longitudes = {}
+        self._configuration_changed()
         return self
 
     def with_repeatable_iterator(self, repeatable: bool = True) -> GribReader:

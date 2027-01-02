@@ -75,6 +75,23 @@ GribReader::~GribReader() {
     }
 }
 
+void GribReader::closeFile() {
+    std::lock_guard<std::mutex> lock(iterationMutex);
+    pendingMessage.reset();
+    isExhausted = true;
+    if (fin != nullptr) {
+        fclose(fin);
+        fin = nullptr;
+    }
+    std::vector<unsigned char>().swap(memory);
+}
+
+void GribReader::requireOpen() const {
+    if (fin == nullptr) {
+        throw GribException("The reader of " + filepath + " is closed");
+    }
+}
+
 void GribReader::setLocations(std::vector<double> lats, std::vector<double> lons) {
     locationLats = std::move(lats);
     locationLons = std::move(lons);
@@ -133,6 +150,7 @@ std::unique_ptr<GribMessage> GribReader::readMessage(bool failIfNoMessage) {
 
 std::unique_ptr<GribMessage> GribReader::messageAt(long offset, long messageId) {
     std::lock_guard<std::mutex> lock(iterationMutex);
+    requireOpen();
     long position = ftell(fin);
     if (offset < 0 || fseek(fin, offset, SEEK_SET) != 0) {
         std::ostringstream oss;
@@ -155,6 +173,7 @@ std::unique_ptr<GribMessage> GribReader::messageAt(long offset, long messageId) 
 
 void GribReader::startIteration() {
     std::lock_guard<std::mutex> lock(iterationMutex);
+    requireOpen();
     // Every pass starts at the first message. The first pass has nothing to rewind (so a source which can't seek,
     // e.g. a pipe, can still be read once); a later pass over a source which can't seek must fail loudly.
     if (hasStarted) {

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import glob
 import os
 import threading
 from collections import OrderedDict, deque
@@ -48,6 +47,7 @@ from ._reader import (
     _message_identity,
 )
 from ._remote import RangeClient, RangeRequestError
+from ._sources import expand
 from ._stores import _anonymous_https_url
 from ._variables import VariableNames
 
@@ -312,14 +312,7 @@ class _Scan:
             yield from self._remote_headers(file)
             return
         reader = self._reader(file)
-        position, message_id = 0, 0
-        while (core := reader._core.messageAt(position, message_id)) is not None:
-            message = GribMessage(core, reader)
-            offset, length = message.try_get_key("offset"), message.try_get_key("totalLength")
-            start = int(offset) if isinstance(offset, (int, float)) else position
-            position = start + (int(length) if isinstance(length, (int, float)) and length > 0 else 1)
-            message_id += 1
-            yield start, message
+        yield from reader._walk()
 
     def _remote_headers(self, file: _RemoteFile) -> Iterator[tuple[int, GribMessage]]:
         index = _find_index(file.location, self._client.timeout)
@@ -466,10 +459,10 @@ def _open_sources(source: Any, configure: Configure | None) -> tuple[GribReader,
     """The reader with the configuration of the scan, and the files."""
     single = isinstance(source, (GribReader, str, bytes, bytearray, memoryview, os.PathLike))
     if single:
-        items = _expand(source)
+        items = expand(source)
         single = items == [source]
     elif isinstance(source, Iterable):
-        items = [item for given in source for item in _expand(given)]
+        items = [item for given in source for item in expand(given)]
         if not items:
             raise ValueError("no files to scan")
     else:
@@ -512,20 +505,6 @@ def _is_url(source: Any) -> bool:
     return True
 
 
-def _expand(source: Any) -> list[Any]:
-    """The files of a pattern, sorted; anything else as it is. A file whose name looks like a pattern is that file."""
-    if not isinstance(source, (str, os.PathLike)):
-        return [source]
-    pattern = os.fspath(source)
-    if not isinstance(pattern, str) or "://" in pattern or not glob.has_magic(pattern) or os.path.exists(pattern):
-        return [source]
-    # the index files next to GRIB files (wgrib2, ECMWF, cfgrib) also match "gfs.t00z.pgrb2.0p25.f*"
-    found = [p for p in glob.glob(pattern, recursive=True) if os.path.isfile(p) and not p.endswith((".idx", ".index"))]
-    if not found:
-        raise FileNotFoundError(f"no files match {pattern!r}")
-    return sorted(found)
-
-
 def _path_of(source: Any) -> str:
     if not isinstance(source, (str, os.PathLike)):
         raise TypeError(f"expected a GRIB file, GRIB bytes or a GribReader, not {type(source).__name__}")
@@ -539,6 +518,8 @@ def _path_of(source: Any) -> str:
 
 def _reader_of(source: Any) -> GribReader:
     if isinstance(source, GribReader):
+        if source._files is not None:
+            raise ValueError("a reader of several files can not be scanned: pass the files, and configure= to configure it")
         if source._derived is not None:
             raise ValueError(
                 "a reader with with_derived() can not be scanned lazily: use its to_table() or to_parquet()"

@@ -831,8 +831,9 @@ def _derived_tables(
     from ._derived import DerivedField
 
     if search is None:
-        paths = [r._core.getFilePath() for r in readers if hasattr(getattr(r, "_core", None), "getFilePath")]
-        search = [p for p in paths if p and os.path.isfile(p)] if len(readers) > 1 else "directory"
+        # one reader: the default of with_derived
+        paths = [p for r in readers if hasattr(r, "_file_paths") for p in r._file_paths()]
+        search = paths if len(readers) > 1 else None
     for reader in readers:
         saved = reader._derived
         reader.with_derived(derivation, original="drop", search=search)

@@ -122,6 +122,10 @@ public:
     // or a second pass over selected messages: the position of an iteration in progress is kept.
     std::unique_ptr<GribMessage> messageAt(long offset, long messageId);
 
+    // Closes the file (or frees the memory) before the reader is destroyed: its messages stay usable, and keep the reader
+    // alive. Reading another message throws GribException.
+    void closeFile();
+
     bool hasLocations() const;
     bool isFilteringEnabled() const;
     const std::vector<double>& locationLatitudes() const;
@@ -155,6 +159,8 @@ public:
 
     private:
         std::unique_ptr<GribMessage> readMessage(bool failIfNoMessage);
+        // Throws if closeFile was called
+        void requireOpen() const;
 
         std::string filepath;
         // Owned copy of the bytes when reading from memory, `fin` is an fmemopen of it (unused on Windows). Declared before
