@@ -86,6 +86,7 @@ nav:
           - Values at stations: guide/stations.md
           - Heights of stations: guide/heights.md
           - Regions and shapes: guide/shapes.md
+          - Weighted averages: guide/weighted.md
           - H3 hexagons: guide/h3.md
           - Latitude and longitude: guide/coordinates.md
       - Weather variables:

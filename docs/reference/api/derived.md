@@ -20,6 +20,8 @@
 
 ::: gribtoarrow.ensemble_statistics_fields
 
+::: gribtoarrow.weighted_mean
+
 ::: gribtoarrow.time_mean
 
 ::: gribtoarrow.time_mean_fields

@@ -105,6 +105,12 @@ def _is_grid(schema: pa.Schema) -> bool:
     return "point" in names or any(names.issuperset(pair) for pair in _names.GRID_COORDINATES)
 
 
+def _is_weighted(table: pa.Table) -> bool:
+    """Whether a table is of `weighted_mean`: a value for each zone and none of a point."""
+    names = set(table.column_names)
+    return "coverage" in names and not names & {"distance", "nearestlatitude", "latitude", "lat"}
+
+
 def _key(field: Any) -> tuple[Any, ...]:
     """What the members of a field have in common."""
     numbers: tuple[Any, ...] = ()
@@ -195,11 +201,21 @@ def _of_points(
         # in the order of `_key`, which `_described` reads
         return tuple(row.get(name) for name in _KEY_COLUMNS)
 
+    lowest: dict[tuple[Any, ...], pa.Array] = {}
+    if _is_weighted(table):  # of `weighted_mean`: the members may differ in it, so the lowest is given
+        for start, stop, row in zip(starts, [*starts[1:], n], firsts):
+            key, coverage = key_of(row), table["coverage"].slice(start, stop - start).combine_chunks()
+            known = lowest.get(key, coverage)
+            if len(known) == len(coverage):
+                lowest[key] = pc.min_element_wise(known, coverage)
+
     def fields() -> Iterator[tuple[tuple[Any, ...], pa.Table, pa.Array]]:
         seen: dict[tuple[Any, ...], pa.Table] = {}
         for start, stop, row in zip(starts, [*starts[1:], n], firsts):
             key = key_of(row)
             points, values = _split(table.slice(start, stop - start))
+            if key in lowest and len(lowest[key]) == len(points):
+                points = points.set_column(points.column_names.index("coverage"), "coverage", lowest[key])
             first = seen.setdefault(key, points)
             if len(first) == len(points):  # (`_streamed` raises for another number of rows)
                 for name in points.column_names:
@@ -339,7 +355,8 @@ def ensemble_statistics(
     pyarrow.Table
         A row per point of each variable, level, time and run: the columns of ``to_table`` without ``message_id``, the
         member and the value, then those of the statistics, and ``members``, the number of members with a value at the
-        point. A statistic is null where no member has one.
+        point. A statistic is null where no member has one. ``coverage``, in a table of `weighted_mean`, is the lowest of
+        the members.
 
     Raises
     ------

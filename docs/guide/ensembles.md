@@ -39,6 +39,10 @@ reader = gta.open("gep*.f0*").with_derived(gta.deaccumulated("tp"), original="dr
 gta.ensemble_statistics(reader, statistics=(), above=[1, 10])                # prob_above_1, prob_above_10
 ```
 
+## Zones and portfolios
+
+Average over the places for each member first, then combine the members: see [The order matters](weighted.md#the-order-matters).
+
 ## Matching the published mean and spread
 
 The centres count differently:

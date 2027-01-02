@@ -573,6 +573,39 @@ def _cmd_points(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_mean(args: argparse.Namespace) -> int:
+    fmt = _resolve_format(args.format, args.output, "csv")
+    selection = parse_where(args.where)
+    if (args.locations is None) == (args.shapes is None):
+        raise _usage("give one of --locations CSV and --shapes FILE")
+    if args.locations:
+        _locations_path(args)
+        if args.weight is None and args.statistic == "mean":
+            raise _usage("--weight COLUMN is required with --locations")
+    elif not Path(args.shapes).is_file():
+        raise CliError(f"no such file: {args.shapes} (--shapes)", code="no_such_file", status=EXIT_INPUT)
+    elif args.weight is not None or args.statistic != "mean":
+        raise _usage("--weight and --statistic sum are for --locations: shapes are weighted by area")
+    _check_match(_fields_kept(args.inputs, selection), args)
+    by = None if args.by is None else _split_columns(args.by)
+
+    def read(path: str) -> pa.Table:
+        if args.locations:
+            reader = _points_reader(path, selection, args)
+        else:
+            reader = _open(path, selection).with_shapes(
+                args.shapes, label=args.label, properties=True, cells=args.cells
+            )
+        if next(iter(reader), None) is None:  # --where matched nothing in this file, which was noted
+            return pa.table({})
+        return gribtoarrow.weighted_mean(reader, by=by, weight=args.weight, statistic=args.statistic)
+
+    tables = [_read(path, lambda: read(path), points=True) for path in args.inputs]
+    table = _combine(args.inputs, tables)
+    _write(_apply_limit(table, args.limit), args.output, fmt)
+    return EXIT_OK
+
+
 def _cmd_heights(args: argparse.Namespace) -> int:
     from ._heights import NOTICE, fill_heights
     from ._reader import _read_csv
@@ -987,6 +1020,40 @@ def build_parser() -> argparse.ArgumentParser:
     _add_points_options(points, locations_required=True)
     _add_variable_names(points)
     points.set_defaults(handler=_cmd_points)
+
+    mean = commands.add_parser(
+        "mean",
+        help="write one value for each zone: the weighted mean over locations, or the area mean of shapes",
+        description="The mean of each field over the locations of a CSV file, weighted by one of its columns, or over the "
+        "grid points in shapes, weighted by area. The column coverage is the share of the weight which had a value.",
+    )
+    _add_inputs(mean)
+    _add_where(mean)
+    _add_output(mean, default_output="CSV on stdout")
+    _add_limit(mean)
+    mean.add_argument(
+        "--by",
+        metavar="COLUMN[,COLUMN...]",
+        help="a mean for each value of these columns of the locations or properties of the shapes (default: one of all "
+        "the locations, one of each shape)",
+    )
+    mean.add_argument("--weight", metavar="COLUMN", help="the column with the weight of each location")
+    mean.add_argument(
+        "--statistic",
+        choices=("mean", "sum"),
+        default="mean",
+        help="sum: add up value * weight (the values, without --weight) of the locations",
+    )
+    mean.add_argument("--shapes", metavar="FILE", help="GeoJSON or shapefile, instead of --locations")
+    mean.add_argument("--label", metavar="PROPERTY", help="the property with the name of each shape")
+    mean.add_argument(
+        "--cells",
+        choices=("centre", "touched", "fraction"),
+        default="centre",
+        help="which grid cells are in a shape: with their centre in it (default), any they touch, or by the part inside",
+    )
+    _add_points_options(mean, locations_required=False)
+    mean.set_defaults(handler=_cmd_mean)
 
     heights = commands.add_parser(
         "heights",
