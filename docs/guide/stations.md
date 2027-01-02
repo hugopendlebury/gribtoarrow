@@ -23,6 +23,9 @@ Each row has the location's own columns (plus a `surrogate_key`), then `paramete
 the `distance` (km) to the chosen grid point, `nearestlatitude`, `nearestlongitude` and `value`. On the HRRR file above, London
 is outside the HRRR grid, so it is dropped.
 
+The value is that of the model's ground, which in valleys and mountains can be hundreds of metres from the height of the station: see
+[Heights of stations](heights.md).
+
 ## Station helpers
 
 The nearest grid point is often the wrong one for a station: a coastal station whose nearest cell is land in a sea only

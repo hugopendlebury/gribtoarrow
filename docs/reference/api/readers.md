@@ -8,6 +8,8 @@ Open a file with `gribtoarrow.open`, or with the class of its format.
 
 ::: gribtoarrow.GribMessage
 
+::: gribtoarrow.add_heights
+
 ::: gribtoarrow.ZarrReader
 
 ::: gribtoarrow.ZarrField

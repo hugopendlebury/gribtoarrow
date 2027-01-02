@@ -35,6 +35,7 @@ from ._derived import (
     deaccumulated,
     degree_days,
 )
+from ._heights import add_heights
 from ._longitudes import get_longitudes, longitudes, set_longitudes
 from ._names import column_names, get_column_names, set_column_names
 from ._notebook import table_widget
@@ -183,6 +184,7 @@ __all__ = [
     "equivalent_potential_temperature_from",
     "saturation_vapour_pressure",
     "vapour_pressure_from_specific_humidity",
+    "add_heights",
     "Derivation",
     "DerivedField",
     "averaged",
