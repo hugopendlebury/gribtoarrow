@@ -93,6 +93,7 @@ nav:
           - Wind: guide/wind.md
           - Precipitation type and snow: guide/precipitation.md
           - Humidity and temperature indices: guide/humidity.md
+          - Ensemble statistics: guide/ensembles.md
       - Maps:
           - Maps and 2-D grids: guide/grids.md
           - Geometry for maps and GIS: guide/geometry.md

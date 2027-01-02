@@ -7,6 +7,9 @@
     decides what is downloaded. See "Lazy queries".
 - **Several files as one reader:** `gribtoarrow.open()` and `GribReader` take a list of files or a pattern, and `GribReader.from_url` a list
     of URLs. `to_table`, `to_parquet`, `map`, `summary` and `with_derived` work as for one file with all the messages. See "Getting started".
+- **Ensemble statistics:** `ensemble_statistics` gives the mean, spread, extremes, percentiles and threshold probabilities over the members of
+    an ensemble, from files, tables or Parquet. See "Ensemble statistics".
+- **`where` with a range:** `where(member=range(1, 31))` selects those values. Before, it selected nothing.
 - **Heights of stations:** `gribtoarrow heights stations.csv` (`add_heights` in Python) adds the height of the ground to a table of locations,
     from a free map of the world. See "Heights of stations" for why a forecast can be degrees off without it.
 - **Faster `to_parquet`:** 1.5 to 1.9x faster with one worker, and `single_file=True` is now written in parallel: 4 to 9x faster at 8
