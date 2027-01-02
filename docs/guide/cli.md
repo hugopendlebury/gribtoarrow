@@ -1,6 +1,6 @@
 # Command line
 
-The `gribtoarrow` command reads GRIB (or Zarr) and writes tables without any Python code. Every command takes the same
+The `gribtoarrow` command reads GRIB (or Zarr) and writes tables without any Python code. Every command that reads them takes the same
 `--where KEY=VALUE[,VALUE...]` filter, and the output format follows the extension of `-o` (`.csv`, `.json`, `.parquet`,
 `.arrow`), or can be set with `-f`. Without `-o` the output goes to stdout as CSV, or as an aligned table for `info`.
 
@@ -15,6 +15,7 @@ $ gribtoarrow points forecast.grib2 --locations stations.csv --neighbours 4 --in
 - `convert` writes every grid point of every field, one row each.
 - `points` writes the values at the locations of a CSV file (columns `lat` and `lon`, other columns are kept). It takes the
     same options as `with_locations`: `--nearest valid`, `--max-distance`, `--neighbours`, `--interpolate idw` or `bilinear`, and `--local-time`.
+- `heights` adds a column with the height of the ground to a CSV file of locations (see [Heights of stations](heights.md)): `--offline`, `--map-dir`.
 - `summary` prints what the files hold and what looks odd (see [Summary of a file](summary.md)): `--format json`, `--fail-on-warning`.
 - `describe` prints the columns (name and type) of a command's output without the rows, so a script or an agent can read the
     schema first: `gribtoarrow describe convert`, or `gribtoarrow describe points forecast.grib2 --locations stations.csv`.
@@ -23,7 +24,7 @@ Three options keep output small and predictable. `--limit N` writes at most N ro
 out). `--key paramId --key gridType` adds the values of eccodes keys as columns of `info`. `-f jsonl` writes one JSON record per
 line. A `--where` that matches nothing prints a warning, or exits 4 with `--strict`.
 
-Every output starts with a `file` column, so several inputs can be told apart. The same tool runs as `python -m gribtoarrow`.
+Every output from GRIB or Zarr starts with a `file` column, so several inputs can be told apart. The same tool runs as `python -m gribtoarrow`.
 The tests use local files. To download only some messages of a remote file, use `gribtoarrow.open(url, where=...)` from Python,
 which selects byte ranges through the index.
 

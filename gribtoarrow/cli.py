@@ -14,8 +14,10 @@ output of several inputs can be told apart.
 from __future__ import annotations
 
 import argparse
+import csv
 import dataclasses
 import datetime
+import io
 import json
 import math
 import sys
@@ -566,6 +568,54 @@ def _cmd_points(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_heights(args: argparse.Namespace) -> int:
+    from ._heights import NOTICE, fill_heights
+    from ._reader import _read_csv
+
+    fmt = _resolve_format(args.format, args.output, "csv")
+    path = _locations_path(args)
+
+    def note(message: str) -> None:
+        print(f"gribtoarrow: {message}", file=sys.stderr)
+
+    table = _read(str(path), lambda: _read_csv(path))
+    try:
+        filled, rows = fill_heights(
+            table, args.column, map_dir=args.map_dir, offline=args.offline, report=note
+        )
+    except FileNotFoundError as error:
+        raise CliError(str(error), code="no_such_file", status=EXIT_INPUT) from error
+    except ValueError as error:
+        raise CliError(f"{path}: {error}", code="bad_locations", status=EXIT_INPUT) from error
+    except gribtoarrow.RangeRequestError as error:
+        raise CliError(str(error), code="download_failed") from error
+    if fmt == "csv":
+        # the text of the other columns as it is: a station "00123" must not become 123
+        _emit(_csv_with(path, args.column, filled[args.column].to_pylist(), set(rows)), args.output)
+    else:
+        _write(filled, args.output, fmt)
+    if rows:
+        note(f"looked up {len(rows)} height(s) in the Copernicus DEM. If you pass them on, its licence asks for: {NOTICE}")
+    return EXIT_OK
+
+
+def _csv_with(path: Path, column: str, heights: Sequence[float], filled: set[int]) -> bytes:
+    """The CSV file with the heights of the rows ``filled``."""
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        header, *rows = [row for row in csv.reader(f) if row]
+    if len(rows) != len(heights):  # never put a height on another row
+        raise CliError(f"{path}: {len(rows)} rows as text but {len(heights)} as a table", code="bad_locations", status=EXIT_INPUT)
+    if column not in header:
+        header.append(column)
+        rows = [[*row, ""] for row in rows]
+    at = header.index(column)
+    for i in filled:
+        rows[i][at] = repr(heights[i])
+    text = io.StringIO()
+    csv.writer(text, lineterminator="\n").writerows([header, *rows])
+    return text.getvalue().encode()
+
+
 def _schema_table(schema: pa.Schema) -> pa.Table:
     """A table with one row per column of ``schema``: its name and type."""
     return pa.Table.from_pylist(
@@ -914,6 +964,26 @@ def build_parser() -> argparse.ArgumentParser:
     _add_points_options(points, locations_required=True)
     _add_variable_names(points)
     points.set_defaults(handler=_cmd_points)
+
+    heights = commands.add_parser(
+        "heights",
+        help="add the height of the ground to a CSV file of locations",
+        description="Adds a column with the height of each location, in metres, from a free map of the world (Copernicus "
+        "DEM GLO-90). The files of the map which are needed, a few MB for each degree of latitude and longitude, are "
+        "downloaded once and kept. Heights which the file has already are kept. Needs gribtoarrow[geotiff].",
+    )
+    heights.add_argument("locations", metavar="CSV", help="a CSV file with lat and lon columns; other columns are kept")
+    _add_output(heights, default_output="CSV on stdout")
+    heights.add_argument(
+        "--column", default="elevation", metavar="NAME", help="the column of the heights (default: %(default)s)"
+    )
+    heights.add_argument(
+        "--map-dir",
+        metavar="DIR",
+        help="where the files of the map are kept, or are already (default: in the user's cache directory)",
+    )
+    heights.add_argument("--offline", action="store_true", help="download nothing: fail if a file of the map is missing")
+    heights.set_defaults(handler=_cmd_heights)
 
     describe = commands.add_parser(
         "describe",
