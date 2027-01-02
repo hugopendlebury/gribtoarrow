@@ -1164,6 +1164,11 @@ class DerivedField:
         )
         values = _windows._combined_values(output, tables, base.num_rows, rate=self._derivation.rate, clip=clip)
         name = _windows._value_name(base)
+        raw = "uncorrected_value"  # of with_locations(height=...): the same window of the values as forecast
+        if raw in base.column_names and base[raw].null_count < base.num_rows:
+            tables = [table.set_column(table.column_names.index(name), name, table[raw]) for table in tables]
+            before = _windows._combined_values(output, tables, base.num_rows, rate=self._derivation.rate, clip=clip)
+            base = base.set_column(base.column_names.index(raw), raw, before)
         return base.set_column(base.column_names.index(name), name, values)
 
     def _filled(self, table: pa.Table, source: Any, missing: Missing | None) -> pa.Table:

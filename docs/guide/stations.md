@@ -40,6 +40,7 @@ takes the same arguments). These helpers are inspired by polarsgeotools (https:/
 | `interpolate="idw"` | none | one row per location: the inverse distance weighted mean (weights `1 / distance ** 2`) of its neighbours that have a value; if all are masked, a null value at the nearest one (a masked point) |
 | `interpolate="bilinear"` | none | one row per location: interpolated between the corners of the grid cell around it, on lat / lon and Gaussian grids (see below) |
 | `local_time=True` | `False` | adds `timezone` and `local_datetime` columns |
+| `height="elevation"` | none | corrects the 2 m temperature for the height of the station, a column in metres: see [Heights of stations](heights.md) |
 
 `nearest="valid"` takes the value of the nearest of the 48 nearest grid points (or of `neighbours` points, if that is more)
 that has a value, within `max_distance`. It is evaluated per field, as the masks of two fields can differ. The

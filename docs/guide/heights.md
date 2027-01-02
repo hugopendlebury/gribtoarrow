@@ -39,23 +39,47 @@ stations = gta.add_heights("stations.csv")            # or a table, or a DataFra
 
 ## Correcting the temperature
 
-Air is colder higher up, by 6.5 °C per km on average. The height of the ground of GFS is in its files, as `orog`:
+Name the column with the heights, and the 2 m temperature is corrected. Air is colder higher up, by 6.5 °C per km on average:
 
 ```python
-import polars as pl
-
-reader = gta.open("gfs.t00z.pgrb2.0p25.f012").where(variable=["2t", "orog"]).with_locations(stations)
-rows = pl.from_arrow(reader.to_table())
-ground = rows.filter(pl.col("shortName") == "orog").select("name", model_height="value")
-temperature = (
-    rows.filter(pl.col("shortName") == "2t")
-    .join(ground, on="name")
-    .with_columns(corrected=pl.col("value") + 0.0065 * (pl.col("model_height") - pl.col("elevation")))
-)
+reader = gta.open("gfs.t00z.pgrb2.0p25.f012").with_locations(stations, height="elevation")
+table = reader.where(variable="2t").to_table()
 ```
 
-`name` stands for a column which identifies your stations. In the open data of ECMWF the height is the field `z` at the surface, in the `oper` file of step 0 only. It is
-a geopotential: divide it by 9.80665 for metres.
+| name | value | uncorrected_value | height_difference |
+|---|---|---|---|
+| Sion | 282.3 | 275.5 | -1039 |
+| Amsterdam | 282.8 | 282.8 | 7 |
+
+`height_difference` is the height of the station minus that of the model, in metres, and `uncorrected_value` the temperature as forecast. Both are
+null for other variables, which are not changed. `lapse_rate=` takes another rate, in °C per km.
+
+**The height of the model** differs between models, and changes when a model is upgraded, so it is read from the model's own files and not
+kept with your stations:
+
+- **GFS and HRRR** have it in every file, as `orog`. There is nothing to give.
+- **The open data of ECMWF** has it in the `oper` file of step 0 only, as the geopotential `z` at the surface. Give that file, or its URL, of
+    which only this field is downloaded:
+
+    ```python
+    reader = gta.open("20261228000000-12h-oper-fc.grib2").with_locations(
+        stations, height="elevation", model_height="20261228000000-0h-oper-fc.grib2"
+    )
+    ```
+
+`model_height` must be of **the same model** at the same resolution. Another grid is an error, but GFS and ECMWF both have files on the
+same 0.25° grid: the heights of one on the forecasts of the other are wrong without an error.
+
+A station without a height, or a model without one, is an error too, so you never get an uncorrected temperature by accident. It works with
+`neighbours` and `interpolate`, where the height of the model is that of the same grid points with the same weights, but not with
+`nearest="valid"`. On the command line:
+
+```console
+$ gribtoarrow points forecast.grib2 --locations stations_with_heights.csv --height elevation --where variable=2t
+```
+
+If you compute the humidity or the heat index from the temperature and the dewpoint, use `uncorrected_value`: the dewpoint is not corrected, and the two belong
+together.
 
 ## When it helps
 
@@ -71,7 +95,18 @@ this correction:
 
 - **In valleys** it helps most: there the ground of the model is too high, and the forecast too cold.
 - **On passes and peaks,** where the ground of the model is too low, it hardly helped. There were only a few such stations.
-- **It is an average.** On cold, still nights a valley can be colder than the slopes above it, and the correction then makes the forecast worse.
+- **It is an average, and winter days can be the exception.** Cold air can lie in a valley for days, as cold as the slopes above it, and the correction then makes
+    the forecast worse. On 1 January 2026 at 12 UTC the mean error of GFS at the stations over 500 m off went from 1.5 to 5.0 °C. Over the year the
+    correction helped at 105 of 120 forecast times:
+
+    | GFS, stations over 500 m off | 00 UTC | 12 UTC |
+    |---|---|---|
+    | December to February | 4.3 → 2.7 °C | 3.1 → 3.2 °C |
+    | March to May | 5.2 → 1.9 °C | 4.8 → 2.1 °C |
+    | June to August | 5.3 → 2.2 °C | 3.7 → 2.0 °C |
+    | September to November | 4.5 → 2.6 °C | 3.5 → 2.6 °C |
+
+    These are only 10 stations, in the Alps and Colorado. If you have measurements, compare them with `value` and `uncorrected_value` at yours.
 - **Other variables** need formulas of their own. Do not use this one for dewpoint or pressure.
 
 The forecasts are the 00 UTC runs of every sixth day of 2026, 12 and 24 hours ahead, at 0.25°. The measurements are from NOAA's GHCN-Hourly.

@@ -7,6 +7,7 @@ Arrow data through the Arrow PyCapsule protocol. This module uses only pyarrow's
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import datetime
 import functools
@@ -36,6 +37,7 @@ from . import (
     _coords,
     _core,
     _gridio,
+    _height_correction,
     _longitudes,
     _missing,
     _names,
@@ -750,7 +752,11 @@ class GribMessage:
         ]
         if "rank" in nearest.column_names:
             tail.append(("rank", nearest.column("rank")))
-        return reader._with_local_time(self._located_table(passthrough, n, tail))
+        scale = 1.0
+        if conversion is not None:  # what one degree has become: 1.8 after a multiplication by 1.8
+            one, none = (operation(pa.scalar(x), pa.scalar(operand, pa.float64())).as_py() for x in (1.0, 0.0))
+            scale = one - none
+        return reader._finish_located(self._located_table(passthrough, n, tail), self, scale)
 
     def _located_table(self, passthrough: pa.Table, n: int, tail: list[tuple[str, Any]]) -> pa.Table:
         """The pass through columns, parameterId, modelNo, forecast_date, datetime, then `tail` (shared by
@@ -1328,6 +1334,8 @@ class _BaseReader(Generic[_F]):
     _location_options: LocationOptions
     #: with ``local_time``: (surrogate_key, timezone) of every location, the timezone looked up once per location
     _location_zones: tuple[pa.Array, pa.Array] | None
+    #: with ``height``: the correction of the 2 m temperature
+    _height: _height_correction.HeightCorrection | None
     #: parameterId -> (pyarrow.compute function, operand)
     _conversions: dict[int, tuple[Callable[..., Any], float]]
     #: predicates added by `where`, all of which must hold for a field to be yielded
@@ -1358,6 +1366,7 @@ class _BaseReader(Generic[_F]):
         self._shapes = None
         self._location_options = location_options("cell", None, 1, None)
         self._location_zones = None
+        self._height = None
         self._conversions = {}
         self._predicates = []
         self._where_names: list[str] = []
@@ -1561,6 +1570,8 @@ class _BaseReader(Generic[_F]):
         """Configures ``other`` (a reader of another file) with this reader's locations, shapes and conversions."""
         other._own_settings = dict(self._own_settings)
         for name, args, kwargs in self._replay:
+            if name == "with_locations" and self._height is not None and "height" in kwargs:
+                kwargs = {**kwargs, "model_height": self._height}  # read already: the other file may not have it
             getattr(other, name)(*args, **kwargs)
 
     def with_derived(
@@ -1650,7 +1661,7 @@ class _BaseReader(Generic[_F]):
         table = located_columns(
             passthrough, 0, (None, None, None, None), [(name, pa.array([], t)) for name, t in tail.items()]
         )
-        return table if shapes is not None else self._with_local_time(table)
+        return table if shapes is not None else self._finish_located(table, None)
 
     def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: LocationOptions) -> None:
         raise NotImplementedError
@@ -1692,6 +1703,9 @@ class _BaseReader(Generic[_F]):
         interpolate: Literal["idw", "bilinear"] | None = None,
         local_time: bool = False,
         invalid_lat: _coords.InvalidLocationLat = "drop",
+        height: str | None = None,
+        model_height: Any = None,
+        lapse_rate: float = _height_correction.LAPSE_RATE,
     ) -> _R:
         """
         Adds locations which will be filtered in each message.
@@ -1741,6 +1755,18 @@ class _BaseReader(Generic[_F]):
             ``"clamp"``: the latitude is moved to +-90 for the lookup (the ``lat`` column keeps your value).
             Longitudes need no option: any value is wrapped (see `normalise_lonlat`), so -0.13 and 359.87 are
             the same place.
+        height : str, optional
+            The column of the locations with their height in metres (see `gribtoarrow.add_heights`). The **2 m
+            temperature** is then corrected for the difference from the height of the model's ground, and two columns are
+            added after the value: ``uncorrected_value``, as forecast, and ``height_difference``, the height of the location
+            minus that of the model (m). Both are null for all other variables, which are not changed. A location without
+            a height raises ``ValueError``. Not with ``nearest="valid"``.
+        model_height : path, URL or reader, optional
+            Where the height of the model's ground is: a source with the field ``orog``, or ``z`` at the surface, of the
+            **same model** and grid. Default: this reader's own source (GFS has it in every file). It is read now, whatever
+            `where` says. A reader given here must be new; its `where` is followed, and it gets these locations.
+        lapse_rate : float, default 6.5
+            How many °C colder the air is for each km higher up.
 
         Returns
         -------
@@ -1766,6 +1792,7 @@ class _BaseReader(Generic[_F]):
         if self._shapes is not None:
             raise ValueError(_SHAPES_AND_LOCATIONS)
         options = location_options(nearest, max_distance, neighbours, interpolate)
+        _height_correction.check_arguments(height, model_height, lapse_rate, options.valid)
         lat_policy = _coords.location_policy(invalid_lat)
         if not isinstance(local_time, bool):
             raise TypeError(f"local_time must be True or False, got {local_time!r}")
@@ -1783,9 +1810,18 @@ class _BaseReader(Generic[_F]):
             table = table.add_column(0, pa.field("surrogate_key", pa.uint32()), pa.array(range(rows), pa.uint32()))
         table = _cast_columns(table, _LOCATION_FIELDS)
 
+        correction = source = None
+        if height is not None:
+            if isinstance(model_height, _height_correction.HeightCorrection):  # of the reader this call is replayed from
+                correction = model_height
+            else:
+                correction = _height_correction.prepare(table, height, options, lapse_rate)
+                if model_height is not None and model_height is not self:
+                    source = _height_correction.open_source(model_height)
         zones = None
         if local_time:
             zones = location_zones(table)
+        self._height = None
         self._location_options = options
         # The lookups use the coordinates normalised by `normalise_lonlat` (a latitude outside [-90, 90] follows
         # invalid_lat: dropped as a null latitude, raised naming the column, or clamped). The longitude is wrapped into 0..360, the convention of the nearest point search (it measures
@@ -1798,7 +1834,47 @@ class _BaseReader(Generic[_F]):
         self._apply_locations(_combine(lat), _combine(lon), options)
         self._locations = table
         self._location_zones = zones
+        if correction is not None and correction is not model_height:
+            explicit = source is not None
+            try:
+                if source is None:
+                    source = self._height_source()
+                predicates = source._predicates if explicit else ()
+                if source is not self:
+                    source.with_locations(
+                        table, max_distance=max_distance, neighbours=neighbours, interpolate=interpolate, invalid_lat=invalid_lat
+                    )
+                with contextlib.nullcontext() if explicit else source._only_heights():
+                    _height_correction.read_grounds(correction, source, predicates, explicit)
+            except BaseException:
+                self._locations = None  # not a reader which gives uncorrected values
+                raise
+        self._height = correction
         return self
+
+    def _height_source(self) -> Any:
+        """A reader of all the fields of this one's source, for the height of the model; itself if there can be no other."""
+        return self
+
+    def _height_fields(self) -> Iterator[_F]:
+        """The fields among which the height of the model is looked for: a pass which ignores the predicates."""
+        self._pass_generation += 1
+        self._start_iteration()
+        while True:
+            try:
+                yield self._next_field()
+            except StopIteration:
+                return
+
+    def _only_heights(self) -> contextlib.AbstractContextManager[None]:
+        """While a reader looks for the height of the model in its own source: for one whose `where` decides what is read."""
+        return contextlib.nullcontext()
+
+    def _finish_located(self, table: pa.Table, field: Any, scale: float = 1.0) -> pa.Table:
+        """The columns of ``height`` and ``local_time`` for a location result (``field`` None: one with no rows)."""
+        if self._height is not None:
+            table = self._height.without(table) if field is None else self._height.apply(field, table, scale)
+        return self._with_local_time(table)
 
     def _with_local_time(self, table: pa.Table) -> pa.Table:
         """Appends ``timezone`` and ``local_datetime`` to a location result (no-op unless ``local_time`` was set)."""
@@ -2673,7 +2749,7 @@ class GribReader(_BaseReader[GribMessage]):
         points and the geometry of their grids, which are computed once for all."""
         other = GribReader(source) if isinstance(source, str) else GribReader.from_bytes(source)
         other._core.configureLike(self._core)
-        for name in ("_locations", "_shapes", "_location_options", "_location_zones", "_passthrough", "_nearest_longitudes"):
+        for name in ("_locations", "_shapes", "_location_options", "_location_zones", "_height", "_passthrough", "_nearest_longitudes"):
             setattr(other, name, getattr(self, name))
         other._own_settings = dict(self._own_settings)
         other._conversions = dict(self._conversions)
@@ -2681,6 +2757,10 @@ class GribReader(_BaseReader[GribMessage]):
         other._where_names = list(self._where_names)
         other._replay = list(self._replay)
         return other
+
+    def _height_source(self) -> GribReader:
+        path = self._file_path() if self._files is None else None
+        return self if path is None else GribReader(path)
 
     def _cheap_to_scan(self) -> bool:
         return self._file_path() is not None

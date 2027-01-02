@@ -14,7 +14,8 @@ $ gribtoarrow points forecast.grib2 --locations stations.csv --neighbours 4 --in
 - `info` lists one row per field (variable, level, step, valid and reference time, member, grid) without decoding values.
 - `convert` writes every grid point of every field, one row each.
 - `points` writes the values at the locations of a CSV file (columns `lat` and `lon`, other columns are kept). It takes the
-    same options as `with_locations`: `--nearest valid`, `--max-distance`, `--neighbours`, `--interpolate idw` or `bilinear`, and `--local-time`.
+    same options as `with_locations`: `--nearest valid`, `--max-distance`, `--neighbours`, `--interpolate idw` or `bilinear`, `--local-time`, and
+    `--height` to correct the 2 m temperature for the [height of the stations](heights.md).
 - `heights` adds a column with the height of the ground to a CSV file of locations (see [Heights of stations](heights.md)): `--offline`, `--map-dir`.
 - `summary` prints what the files hold and what looks odd (see [Summary of a file](summary.md)): `--format json`, `--fail-on-warning`.
 - `describe` prints the columns (name and type) of a command's output without the rows, so a script or an agent can read the

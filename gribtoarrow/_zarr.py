@@ -1102,7 +1102,7 @@ class ZarrField:
         reader = self._reader
         located = reader._located(self._var)
         table = data_with_locations(located, self._gather, self._head(), reader._location_options)
-        return reader._with_local_time(table)
+        return reader._finish_located(table, self)
 
     def _head(self) -> Head:
         """The values of parameterId, modelNo, forecast_date and datetime of the result columns."""
@@ -1937,6 +1937,9 @@ class ZarrReader(_BaseReader[ZarrField]):
         interpolate: Literal["idw", "bilinear"] | None = None,
         local_time: bool = False,
         invalid_lat: Literal["drop", "raise", "clamp"] = "drop",
+        height: str | None = None,
+        model_height: Any = None,
+        lapse_rate: float = 6.5,
         geometry: Literal["point", "wkb"] | None = None,
         geometry_point: Literal["location", "grid"] = "location",
         names: ColumnNames | None = None,
@@ -1959,7 +1962,7 @@ class ZarrReader(_BaseReader[ZarrField]):
             As in `with_locations`: columns ``lat`` and ``lon`` and any pass through columns.
         variables : str or sequence of str, optional
             Only these variables (as for the constructor); default all the variables of the reader.
-        nearest, max_distance, neighbours, interpolate, local_time, invalid_lat
+        nearest, max_distance, neighbours, interpolate, local_time, invalid_lat, height, model_height, lapse_rate
             As in `with_locations`. Only the blocks holding the candidate grid points of the locations are read.
         geometry : {"point", "wkb"}, optional
             As in `to_table`: append a ``geometry`` column and GeoParquet metadata.
@@ -1986,6 +1989,9 @@ class ZarrReader(_BaseReader[ZarrField]):
             interpolate=interpolate,
             local_time=local_time,
             invalid_lat=invalid_lat,
+            height=height,
+            model_height=model_height if height is None or model_height is not None else self._height_source(),
+            lapse_rate=lapse_rate,
         ).where(**selection)
         return clone._extract(
             geometry,
@@ -2048,6 +2054,12 @@ class ZarrReader(_BaseReader[ZarrField]):
             missing=_missing.resolve(missing, self),
             namer=_variables.resolve(variable_names, self),
         )
+
+    def _height_source(self) -> ZarrReader:
+        source = self._clone(None)
+        source._predicates, source._dim_filters, source._pushed = [], {}, []
+        source._locations = source._shapes = source._height = None
+        return source
 
     def _clone(self, variables: str | Sequence[str] | None) -> ZarrReader:
         """A copy of the reader with its own selection state (and only ``variables``), for `extract_points` /
@@ -2152,6 +2164,13 @@ class ZarrReader(_BaseReader[ZarrField]):
 
     def _enumerate_for_summary(self) -> Iterator[ZarrField]:
         return self._enumerate()
+
+    def _height_fields(self) -> Iterator[ZarrField]:
+        # the first field of each variable: the ground does not move, and there may be a million time steps
+        for var in self._vars:
+            clone = self._clone(None)
+            clone._vars = [var]
+            yield from itertools.islice(clone._enumerate(), 1)
 
 
 _ALL: Any = object()

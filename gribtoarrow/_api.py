@@ -132,6 +132,9 @@ class FieldReader(Protocol[_F_co]):
         interpolate: Literal["idw", "bilinear"] | None = None,
         local_time: bool = False,
         invalid_lat: Literal["drop", "raise", "clamp"] = "drop",
+        height: str | None = None,
+        model_height: Any = None,
+        lapse_rate: float = 6.5,
     ) -> _R: ...
 
     def with_shapes(
