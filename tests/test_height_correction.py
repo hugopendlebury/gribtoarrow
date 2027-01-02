@@ -18,7 +18,7 @@ GROUND = [100.0 * i + 7.0 * (i % 3) for i in range(20)]  # m
 AIR = [270.0 + 0.5 * i for i in range(20)]  # K
 
 
-def message(values, parameter, level=None, step=0, centre=NCEP, lons=LONS, derived=None, mask=None):
+def message(values, parameter, level=None, step=0, centre=NCEP, lons=LONS, derived=None, mask=None, member=None):
     """A GRIB2 message of simple packing: 32 bits, to 0.001."""
     micro = lambda x: round(x * 1e6)  # noqa: E731
     n = len(values)
@@ -32,7 +32,9 @@ def message(values, parameter, level=None, step=0, centre=NCEP, lons=LONS, deriv
     product += struct.pack(">BBIBBI", *surface, 255, 255, 0xFFFFFFFF)
     if derived is not None:
         product += struct.pack(">BB", derived, 30)
-    out += struct.pack(">IBHH", 9 + len(product), 4, 0, 0 if derived is None else 2) + product
+    if member is not None:
+        product += struct.pack(">BBB", 3, member, 30)
+    out += struct.pack(">IBHH", 9 + len(product), 4, 0, 1 if member is not None else 0 if derived is None else 2) + product
     kept = [v for i, v in enumerate(values) if mask is None or i not in mask]
     low = min(kept)
     out += struct.pack(">IBIHfHHBB", 21, 5, len(kept), 0, round(low * 1000), 0, 3, 32, 0)
@@ -151,6 +153,17 @@ def test_the_spread_of_an_ensemble_is_not_a_temperature():
     assert column(table, "height_difference")[2:] == [None, None]
     assert column(table, "value")[2:] == [7.0, 14.0]
     assert column(table, "value")[:2] == pytest.approx(expected(), abs=2e-3)
+
+
+def test_ensemble_statistics_are_of_the_corrected_values():
+    data = b"".join(message([a + k for a in AIR], TMP, 2, 12, member=k + 1) for k in range(3)) + OROGRAPHY
+    reader = gta.open(data).where(variable="2t").with_locations(STATIONS, height="elevation")
+    for source in (reader, reader.to_table()):
+        got = gta.ensemble_statistics(source, statistics=["mean", "min", "max"])
+        for name, shift in (("min", 0), ("mean", 1), ("max", 2)):
+            assert got[name].to_pylist() == pytest.approx([x + shift for x in expected()], abs=2e-3)
+        assert got["height_difference"].to_pylist() == pytest.approx([50 - GROUND[6], 2000 - GROUND[13]], abs=2e-3)
+        assert "uncorrected_value" not in got.column_names  # that of one member
 
 
 def test_no_height_is_an_error_and_not_an_uncorrected_value(gfs):
