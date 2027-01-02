@@ -306,6 +306,7 @@ class Namer:
     def __init__(self, names: Convention | Mapping[int | str, str]) -> None:
         self._names = names
         self._unnamed: dict[str, None] = {}
+        self._warned: set[str] = set()
         self._lock = threading.Lock()
 
     def name(self, short_name: str, param_id: int | None, parameter: Parameter | None, label: str | None = None) -> str:
@@ -325,11 +326,14 @@ class Namer:
         return short_name
 
     def warn(self) -> None:
-        """One warning for all the variables which kept the name of the source."""
-        if self._unnamed:
+        """One warning for the variables which kept the name of the source, without those of an earlier warning."""
+        with self._lock:
+            new = sorted(self._unnamed.keys() - self._warned)
+            self._warned.update(new)
+        if new:
             warnings.warn(
-                f"variable_names={self._names!r} has no name for {len(self._unnamed)} variable(s), which keep their "
-                f"shortName: {', '.join(sorted(self._unnamed))}",
+                f"variable_names={self._names!r} has no name for {len(new)} variable(s), which keep their "
+                f"shortName: {', '.join(new)}",
                 UserWarning,
                 stacklevel=3,
             )

@@ -206,7 +206,7 @@ def test_a_limit_stops_early(decoded):
 def test_the_headers_are_read_once(monkeypatch):
     calls = []
     original = _scan._Scan._read_index
-    monkeypatch.setattr(_scan._Scan, "_read_index", lambda self: calls.append(1) or original(self))
+    monkeypatch.setattr(_scan._Scan, "_read_index", lambda self, file: calls.append(1) or original(self, file))
     frame = gta.scan_grib(MULTI)
     assert calls == []  # not before the first query
     for step in range(3):

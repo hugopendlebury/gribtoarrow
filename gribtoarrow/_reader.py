@@ -2616,6 +2616,19 @@ class GribReader(_BaseReader[GribMessage]):
         path = self._core.getFilePath()
         return path if path and path != "<memory>" and os.path.isfile(path) else None
 
+    def _open_like(self, source: str | bytes | bytearray | memoryview) -> GribReader:
+        """A reader of another file (or GRIB in memory) with the configuration of this one. They share the nearest
+        points and the geometry of their grids, which are computed once for all."""
+        other = GribReader(source) if isinstance(source, str) else GribReader.from_bytes(source)
+        other._core.configureLike(self._core)
+        for name in ("_locations", "_shapes", "_location_options", "_location_zones", "_passthrough", "_nearest_longitudes"):
+            setattr(other, name, getattr(self, name))
+        other._own_settings = dict(self._own_settings)
+        other._conversions = dict(self._conversions)
+        other._predicates = list(self._predicates)
+        other._replay = list(self._replay)
+        return other
+
     def _cheap_to_scan(self) -> bool:
         return self._file_path() is not None
 
@@ -2650,8 +2663,9 @@ class GribReader(_BaseReader[GribMessage]):
     def _apply_locations(self, lat: pa.Array, lon: pa.Array, options: LocationOptions) -> None:
         self._core.setLocations(lat, lon)
         self._core.setLocationOptions(options.valid, options.max_distance, options.neighbours, options.idw, options.bilinear)
-        self._passthrough.clear()
-        self._nearest_longitudes.clear()
+        # new ones, not emptied ones: other readers may share them (`_open_like`)
+        self._passthrough = {}
+        self._nearest_longitudes = {}
 
     def _apply_shapes(self, shape_set: _shapes.ShapeSet, if_empty: str, cells: str) -> None:
         lats, lons = _shapes.representative_points(shape_set)
@@ -2662,8 +2676,9 @@ class GribReader(_BaseReader[GribMessage]):
             pa.array(lats, pa.float64()),
             pa.array(lons, pa.float64()),
         )
-        self._passthrough.clear()
-        self._nearest_longitudes.clear()
+        # new ones, not emptied ones: other readers may share them (`_open_like`)
+        self._passthrough = {}
+        self._nearest_longitudes = {}
 
     def _raw_key(self, field: GribMessage, name: str) -> Any:
         return field.try_get_key(name)
@@ -2894,8 +2909,9 @@ class GribReader(_BaseReader[GribMessage]):
             This reader, so calls can be chained.
         """
         self._core.withEnabledStationFiltering(bool(enable_filtering))
-        self._passthrough.clear()
-        self._nearest_longitudes.clear()
+        # new ones, not emptied ones: other readers may share them (`_open_like`)
+        self._passthrough = {}
+        self._nearest_longitudes = {}
         return self
 
     def with_repeatable_iterator(self, repeatable: bool = True) -> GribReader:

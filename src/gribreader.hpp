@@ -104,6 +104,11 @@ public:
     const shapeselect::ShapeOptions& shapeOptions() const;
     void withEnabledStationFiltering(bool enableFiltering);
 
+    // Takes the locations or shapes, and their options, of `other` and shares its caches: the lookups and the geometry of
+    // a grid are then computed once for the two readers (of two files of one forecast, say). Reconfiguring either
+    // of them afterwards gives it a cache of its own. Call it before decoding, like the other configuration.
+    void configureLike(GribReader& other);
+
     // Prepares iteration: every pass restarts at the first message (a later pass throws GribException if the
     // source can't seek, e.g. a pipe) and reads the first message (throws GribException if the file holds no
     // readable grib messages).
@@ -160,8 +165,6 @@ public:
         bool isExhausted  = false;
         bool locationsSet = false;
         long nextMessageId = 0;
-        // Ids of cache entries are never re-used, even after the cache is cleared
-        std::atomic<long> nextCacheId{0};
         // Serialises startIteration / next (they move the FILE*)
         std::mutex iterationMutex;
         std::unique_ptr<GribMessage> pendingMessage;
@@ -182,8 +185,19 @@ public:
             std::shared_ptr<GridGeometry> data;
         };
         static constexpr size_t maxGeometries = 8;
-        std::mutex geometryMutex;
-        std::list<std::pair<GridArea, std::shared_ptr<GeometrySlot>>> geometries;
-        mutable std::mutex cacheMutex;
-        std::unordered_map<GridArea, std::shared_ptr<CacheSlot>> location_cache;
+        // The caches are held by pointer as the readers made by configureLike share them
+        struct GeometryCache
+        {
+            std::mutex mutex;
+            std::list<std::pair<GridArea, std::shared_ptr<GeometrySlot>>> entries;
+        };
+        struct LocationCache
+        {
+            std::mutex mutex;
+            std::unordered_map<GridArea, std::shared_ptr<CacheSlot>> entries;
+            // Ids of entries are never re-used by a reader, even after its cache is cleared
+            std::atomic<long> nextId{0};
+        };
+        std::shared_ptr<GeometryCache> geometryCache = std::make_shared<GeometryCache>();
+        std::shared_ptr<LocationCache> locationCache = std::make_shared<LocationCache>();
 };

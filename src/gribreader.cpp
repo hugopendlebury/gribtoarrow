@@ -192,8 +192,24 @@ std::unique_ptr<GribMessage> GribReader::next() {
 }
 
 void GribReader::clearCache() {
-    std::lock_guard<std::mutex> lock(cacheMutex);
-    location_cache.clear();
+    // A new cache, not an emptied one: other readers may share it (configureLike), and keep their configuration
+    auto fresh = std::make_shared<LocationCache>();
+    fresh->nextId = locationCache->nextId.load();
+    locationCache = std::move(fresh);
+}
+
+void GribReader::configureLike(GribReader& other) {
+    if (&other == this) {
+        return;
+    }
+    locOptions = other.locOptions;
+    locationLats = other.locationLats;
+    locationLons = other.locationLons;
+    locationsSet = other.locationsSet;
+    shapeSelection = other.shapeSelection;
+    filteringEnabled = other.filteringEnabled;
+    locationCache = other.locationCache;
+    geometryCache = other.geometryCache;
 }
 
 std::shared_ptr<std::vector<double>> normaliseLongitudes(const std::shared_ptr<std::vector<double>>& lons) {
@@ -310,8 +326,8 @@ std::shared_ptr<GridGeometry> GribReader::getOrBuildGeometry(
         const GridArea& area, const std::function<std::unique_ptr<GridGeometry>()>& build) {
     std::shared_ptr<GeometrySlot> slot;
     {
-        std::lock_guard<std::mutex> lock(geometryMutex);
-        for (auto& entry : geometries) {
+        std::lock_guard<std::mutex> lock(geometryCache->mutex);
+        for (auto& entry : geometryCache->entries) {
             if (entry.first == area) {
                 slot = entry.second;
                 break;
@@ -319,10 +335,10 @@ std::shared_ptr<GridGeometry> GribReader::getOrBuildGeometry(
         }
         if (!slot) {
             slot = std::make_shared<GeometrySlot>();
-            if (geometries.size() >= maxGeometries) {
-                geometries.pop_front();
+            if (geometryCache->entries.size() >= maxGeometries) {
+                geometryCache->entries.pop_front();
             }
-            geometries.emplace_back(area, slot);
+            geometryCache->entries.emplace_back(area, slot);
         }
     }
     std::shared_ptr<GridGeometry> data;
@@ -338,15 +354,15 @@ std::shared_ptr<GridGeometry> GribReader::getOrBuildGeometry(
     // The byte budget: the oldest other grids go until the rest fits (the new grid stays, whatever its size). Tables
     // already made keep the arrays they share alive; an evicted grid is rebuilt by the next message that needs it.
     const size_t budget = gridGeometryBudget();
-    std::lock_guard<std::mutex> lock(geometryMutex);
+    std::lock_guard<std::mutex> lock(geometryCache->mutex);
     size_t total = 0;
-    for (auto& entry : geometries) {
+    for (auto& entry : geometryCache->entries) {
         std::unique_lock<std::mutex> slotLock(entry.second->mutex, std::try_to_lock);
         if (slotLock.owns_lock() && entry.second->data) {  // a grid being built isn't counted yet
             total += entry.second->data->bytes();
         }
     }
-    for (auto it = geometries.begin(); total > budget && it != geometries.end();) {
+    for (auto it = geometryCache->entries.begin(); total > budget && it != geometryCache->entries.end();) {
         if (it->second == slot) {
             ++it;
             continue;
@@ -359,15 +375,15 @@ std::shared_ptr<GridGeometry> GribReader::getOrBuildGeometry(
         // a grid built since the sum wasn't counted: never below 0
         total -= std::min(total, it->second->data ? it->second->data->bytes() : size_t(0));
         slotLock.unlock();
-        it = geometries.erase(it);
+        it = geometryCache->entries.erase(it);
     }
     return data;
 }
 
 size_t GribReader::locationCacheSize() const {
-    std::lock_guard<std::mutex> lock(cacheMutex);
+    std::lock_guard<std::mutex> lock(locationCache->mutex);
     size_t n = 0;
-    for (const auto& entry : location_cache) {
+    for (const auto& entry : locationCache->entries) {
         std::lock_guard<std::mutex> slotLock(entry.second->mutex);
         if (entry.second->data) {
             ++n;
@@ -380,8 +396,8 @@ std::shared_ptr<GribLocationData> GribReader::getOrBuildLocationData(
         const GridArea& area, const std::function<std::unique_ptr<GribLocationData>()>& build) {
     std::shared_ptr<CacheSlot> slot;
     {
-        std::lock_guard<std::mutex> lock(cacheMutex);
-        auto& entry = location_cache[area];
+        std::lock_guard<std::mutex> lock(locationCache->mutex);
+        auto& entry = locationCache->entries[area];
         if (!entry) {
             entry = std::make_shared<CacheSlot>();
         }
@@ -391,7 +407,7 @@ std::shared_ptr<GribLocationData> GribReader::getOrBuildLocationData(
     std::lock_guard<std::mutex> slotLock(slot->mutex);
     if (!slot->data) {
         std::unique_ptr<GribLocationData> built = build();
-        built->id = nextCacheId++;
+        built->id = locationCache->nextId++;
         slot->data = std::move(built);
     }
     return slot->data;

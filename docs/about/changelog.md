@@ -2,8 +2,8 @@
 
 ## 0.4 (unreleased)
 
-- **Lazy queries:** `scan_grib` (a polars `LazyFrame`) and `grib_dataset` (for DuckDB) decode only the messages a query needs. See
-    "Query a file lazily".
+- **Lazy queries:** `scan_grib` (a polars `LazyFrame`) and `grib_dataset` (for DuckDB) decode only the messages a query needs. They take one
+    file or several (a list or a pattern such as `"gfs.t00z.pgrb2.0p25.f*"`), with the path of each row if asked. See "Lazy queries".
 - **Faster `to_parquet`:** 1.5 to 1.9x faster with one worker, and `single_file=True` is now written in parallel: 4 to 9x faster at 8
     workers (HRRR, 324 M rows, from 35.6 to 4.0 s). The tables read from the files are the same.
 - **Faster `to_parquet` for messages that share a grid:** the coordinates, or the locations and their nearest points, are encoded once
