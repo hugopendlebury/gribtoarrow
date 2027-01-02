@@ -287,6 +287,8 @@ def _points_reader(
     path: str, selection: dict[str, Any], args: argparse.Namespace
 ) -> Any:
     locations = _locations_path(args)
+    if args.model_height is not None and "://" not in args.model_height and not Path(args.model_height).exists():
+        raise CliError(f"no such file: {args.model_height} (--model-height)", code="no_such_file", status=EXIT_INPUT)
     return _open(path, selection).with_locations(
         str(locations),
         nearest=args.nearest,
@@ -294,6 +296,9 @@ def _points_reader(
         neighbours=args.neighbours,
         interpolate=args.interpolate,
         local_time=args.local_time,
+        height=args.height,
+        model_height=args.model_height,
+        lapse_rate=args.lapse_rate,
     )
 
 
@@ -802,6 +807,24 @@ def _add_points_options(
         "--local-time",
         action="store_true",
         help="add timezone and local_datetime columns (needs gribtoarrow[timezones])",
+    )
+    parser.add_argument(
+        "--height",
+        metavar="COLUMN",
+        help="correct the 2 m temperature for the height of the locations, which this column of the CSV has in metres "
+        "(the heights command adds it); adds uncorrected_value and height_difference columns",
+    )
+    parser.add_argument(
+        "--model-height",
+        metavar="FILE",
+        help="a file with the height of the model's ground, orog or z at the surface (default: the input itself)",
+    )
+    parser.add_argument(
+        "--lapse-rate",
+        type=float,
+        default=6.5,
+        metavar="C_PER_KM",
+        help="how much colder the air is for each km higher up (default: %(default)s)",
     )
 
 

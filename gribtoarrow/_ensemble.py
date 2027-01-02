@@ -20,8 +20,8 @@ __all__ = ["ensemble_statistics", "ensemble_statistics_fields"]
 pc: Any = _pc
 
 _SIMPLE = ("mean", "std", "min", "max")
-#: columns of a field's table which are of one member
-_MEMBER_COLUMNS = ("message_id", "member", "modelNo", "derived")
+#: columns of a field's table which are of one member (``uncorrected_value``: of ``with_locations(height=...)``)
+_MEMBER_COLUMNS = ("message_id", "member", "modelNo", "derived", "uncorrected_value")
 
 
 def _numbers(name: str, values: float | Iterable[float] | None) -> list[float]:

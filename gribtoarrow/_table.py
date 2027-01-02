@@ -46,6 +46,7 @@ import pyarrow.parquet as _pq
 
 from . import (
     _gridmeta,
+    _height_correction,
     _longitudes,
     _missing,
     _parquet,
@@ -1010,7 +1011,7 @@ class TableField:
         reader = self._reader
         located = reader._located(reader._grid_of(self._pos, self._state), self._pos, self._state)
         table = data_with_locations(located, self._gather, self._head(), reader._location_options, self._carry())
-        return reader._with_local_time(table)
+        return reader._finish_located(table, self)
 
     def get_data_in_shapes(self, *, names: ColumnNames | None = None, longitudes: Longitudes | None = None, missing: Missing | None = None) -> pa.Table:
         """The values at the grid points inside the shapes given to `TableReader.with_shapes`; the columns of
@@ -1412,6 +1413,26 @@ class TableReader(_BaseReader[TableField]):
             needs.append(Need(f"{name}(variable_names=...)", None, "units"))  # read back what an export wrote
         self._check([*self._needs(), *needs]).raise_if_missing()
         self._terminal_needs = needs
+
+    @contextlib.contextmanager
+    def _only_heights(self) -> Generator[None]:
+        if self._source.is_once:
+            raise ValueError("height=: a stream can be read only once, so the height of the model can't come from it: give model_height=")
+
+        def forget() -> None:  # the conditions of what is in memory are positions in the list which is exchanged
+            if self._loaded_conds:
+                self._loaded, self._loaded_conds = None, frozenset()
+            self._spec_expressions = {}
+
+        with self._lock:
+            forget()
+            specs, self._where_specs = self._where_specs, [("variable", list(_height_correction.NAMES))]
+        try:
+            yield
+        finally:
+            with self._lock:
+                forget()
+                self._where_specs = specs
 
     @property
     def _has_units(self) -> bool:
@@ -2245,9 +2266,9 @@ class TableReader(_BaseReader[TableField]):
         if not self._value_names:
             table = table.remove_column(table.column_names.index("value"))
         if self._carry_types:
-            # after the value (and the rank), before the local time columns
+            # after the value (and the rank), before the columns of height and local_time
             names = table.column_names
-            at = names.index("timezone") if "timezone" in names else len(names)
+            at = next((names.index(n) for n in ("uncorrected_value", "timezone") if n in names), len(names))
             for name, kind in self._carry_types.items():
                 table = table.add_column(at, name, pa.array([], kind))
                 at += 1

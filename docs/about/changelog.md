@@ -11,7 +11,8 @@
     an ensemble, from files, tables or Parquet. See "Ensemble statistics".
 - **`where` with a range:** `where(member=range(1, 31))` selects those values. Before, it selected nothing.
 - **Heights of stations:** `gribtoarrow heights stations.csv` (`add_heights` in Python) adds the height of the ground to a table of locations,
-    from a free map of the world. See "Heights of stations" for why a forecast can be degrees off without it.
+    from a free map of the world. `with_locations(height="elevation")` then corrects the 2 m
+    temperature for the difference from the height of the model's ground. See "Heights of stations" for why a forecast can be degrees off without it.
 - **Faster `to_parquet`:** 1.5 to 1.9x faster with one worker, and `single_file=True` is now written in parallel: 4 to 9x faster at 8
     workers (HRRR, 324 M rows, from 35.6 to 4.0 s). The tables read from the files are the same.
 - **Faster `to_parquet` for messages that share a grid:** the coordinates, or the locations and their nearest points, are encoded once
