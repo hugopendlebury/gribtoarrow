@@ -39,6 +39,7 @@ std::shared_ptr<const PolygonSet> polygonSetFromPython(nanobind::handle shapes);
 
 #include "arrowdata.hpp"
 #include "arrowimport.hpp"
+#include "ensemble.hpp"
 #include "fastdecode.hpp"
 #include "gribmessage.hpp"
 #include "gribreader.hpp"
@@ -163,6 +164,16 @@ NB_MODULE(_core, m)
     m.def("_setNearestRepack", &setNearestRepackEnabled, "enabled"_a);
     // Test hook: 0 = k-d tree (auto), 1 = eccodes nearest search for grids without a bounding box
     m.def("_setNonRegularNearestMode", &setNonRegularNearestMode, "mode"_a);
+
+    nb::class_<EnsembleAccumulator>(m, "EnsembleAccumulator", "Statistics at each point over fields added one at a time.")
+        .def(nb::init<size_t, std::vector<double>, std::vector<double>, bool>(), "points"_a, "above"_a, "below"_a, "keep"_a)
+        .def("__len__", &EnsembleAccumulator::size)
+        .def("add", [](EnsembleAccumulator& a, nb::object values) {
+                auto imported = importDoubles(values, "values");
+                nb::gil_scoped_release release;
+                a.add(std::move(imported));
+            }, "values"_a)
+        .def("result", &EnsembleAccumulator::result, "percentiles"_a, "ddof"_a, nb::call_guard<nb::gil_scoped_release>());
 
     nb::class_<NearestIndex>(m, "NearestIndex", R"EOL(
             Exact nearest point search over a set of grid points given by their latitudes and longitudes

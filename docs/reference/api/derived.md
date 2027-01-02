@@ -16,6 +16,10 @@
 
 ::: gribtoarrow.deaccumulate_fields
 
+::: gribtoarrow.ensemble_statistics
+
+::: gribtoarrow.ensemble_statistics_fields
+
 ::: gribtoarrow.time_mean
 
 ::: gribtoarrow.time_mean_fields
